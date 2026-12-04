@@ -2954,6 +2954,53 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         self.reachable_from(&[*head])
     }
 
+    /// The revisions whose statement of `file`'s content still stands at
+    /// `at`.
+    ///
+    /// Decision 0097. A statement is a `text`, `edit` or `bytes` line for the
+    /// file, at `at` or in its ancestry, and it stands where no other such
+    /// statement there descends from it. In a history where one line of work
+    /// last changed the file that is one revision, and its `when` says when
+    /// the file was last changed as `at` sees it — which is what a caller
+    /// choosing between a merge's parents by recency asks of each parent.
+    /// Several is `at`'s own ancestry still disagreeing about the file; none
+    /// is a file nothing at or before `at` stated.
+    ///
+    /// A walk of `at`'s ancestry, every time: it is asked at a merge, about
+    /// the few files the parents contest, and nothing is kept.
+    pub fn stated_by(
+        &self,
+        at: &RevisionId,
+        file: &FileId,
+    ) -> Result<Vec<RevisionId>, MaterialiseError> {
+        let stating: BTreeSet<RevisionId> = self
+            .reachable_from(&[*at])?
+            .into_iter()
+            .filter(|(_, document)| {
+                document.text.contains_key(file)
+                    || document.edited.contains_key(file)
+                    || document.bytes.contains_key(file)
+            })
+            .map(|(id, _)| id)
+            .collect();
+        // Everything a statement descends from, which a later statement has
+        // replaced wherever it stated the file too.
+        let mut behind: BTreeSet<RevisionId> = BTreeSet::new();
+        let mut queue: Vec<RevisionId> = stating
+            .iter()
+            .filter_map(|id| self.revision(id))
+            .flat_map(|revision| revision.parents.iter().copied())
+            .collect();
+        while let Some(id) = queue.pop() {
+            if behind.insert(id)
+                && let Some(revision) = self.revision(&id)
+            {
+                queue.extend(revision.parents.iter().copied());
+            }
+        }
+        Ok(stating.difference(&behind).copied().collect())
+    }
+
     /// Every revision several heads descend from, itself included, each beside
     /// its digest.
     ///

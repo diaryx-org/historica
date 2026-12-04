@@ -949,6 +949,7 @@ impl World {
             moves: Vec::new(),
             at: placed,
             accepted,
+            taking: std::collections::BTreeMap::new(),
             only: Restriction::Everything,
             kinds: Default::default(),
             extensions: Default::default(),

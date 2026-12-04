@@ -62,6 +62,7 @@ fn work(directory: &Path) -> Store {
         moves: Vec::new(),
         at: Vec::new(),
         accepted: BTreeSet::new(),
+        taking: std::collections::BTreeMap::new(),
         only: Restriction::Everything,
         kinds: Kinds::default(),
         extensions: BTreeMap::new(),

@@ -758,6 +758,7 @@ impl Conversion<'_> {
             moves,
             at,
             accepted: Default::default(),
+            taking: Default::default(),
             only,
             extensions,
             // Nothing stated, so every added file is sniffed. Git has no

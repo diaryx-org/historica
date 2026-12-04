@@ -54,6 +54,7 @@ fn chain(root: &Path) {
             moves: Vec::new(),
             at: Vec::new(),
             accepted: Default::default(),
+            taking: std::collections::BTreeMap::new(),
             only: Restriction::Everything,
             kinds: Kinds::default(),
             extensions: BTreeMap::new(),

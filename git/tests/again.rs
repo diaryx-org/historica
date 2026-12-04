@@ -110,6 +110,7 @@ fn record(folder: &Path, name: &str, message: &str) -> RevisionId {
         moves: Vec::new(),
         at: Vec::new(),
         accepted: Default::default(),
+        taking: std::collections::BTreeMap::new(),
         only: Restriction::Everything,
         extensions: BTreeMap::new(),
         kinds: Default::default(),

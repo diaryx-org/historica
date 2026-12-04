@@ -429,6 +429,25 @@ pub struct Recording {
     pub at: Vec<(FileId, String)>,
     /// Contested byte payloads a person explicitly accepts from the folder.
     pub accepted: BTreeSet<String>,
+    /// Contested files of bytes a merge takes whole from one of its parents,
+    /// by path, whether or not the folder holds the bytes.
+    ///
+    /// Decision 0097. A merge whose parents state different bytes for one
+    /// file owes a choice (0008), and [`Recording::accepted`] makes it from the
+    /// folder, which needs the chosen bytes to be there. A path named here is
+    /// stated as the named parent states it: its payload's digest and its
+    /// size, which are exactly the lines a recorder holding those bytes would
+    /// write. So the revision is the same, byte for byte, on a device that
+    /// holds the bytes and on one where they are held elsewhere. Naming a path
+    /// here is accepting it.
+    ///
+    /// The parent must be one of [`Recording::parents`], the path a file of
+    /// bytes those parents contest, and the parent's statement of it must give
+    /// a size (decision 0083). A folder that holds the path must hold the
+    /// chosen bytes. Which parent to take is the caller's;
+    /// [`Store::stated_by`] says which revision last stated a file, for a
+    /// caller that chooses by when.
+    pub taking: BTreeMap<String, RevisionId>,
     /// Which paths to look at, where a person named some.
     pub only: Restriction,
     /// Which kind a file being added is, where a person said rather than let
@@ -1497,6 +1516,77 @@ pub fn plan<F: Filesystem, C: Cache>(
     plan_with(store, working, recording, entropy, &BTreeMap::new(), None)
 }
 
+/// Decision 0097: state each contested file of bytes [`Recording::taking`]
+/// names as the parent it names states it.
+///
+/// What is written is a `bytes` line with the parent's digest and a `size`
+/// line with its size, which is what [`survey`] would have put in
+/// `edited` had the folder held those bytes. So nothing here depends on the
+/// bytes being anywhere, and the revision is the one a device holding them
+/// writes. Where the folder does hold the path, it must hold the chosen
+/// bytes, and the survey already states them.
+fn take<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
+    working: &Working<F>,
+    recording: &Recording,
+    surveyed: &mut Survey,
+) -> Result<(), RecordError> {
+    for (path, parent) in &recording.taking {
+        let refuse = |reason| {
+            Err(RecordError::NotTaken {
+                path: path.clone(),
+                reason,
+            })
+        };
+        if !recording.parents.contains(parent) {
+            return refuse(NotTaken::NotAParent(*parent));
+        }
+        let Some(file) = surveyed.held.get(path).copied() else {
+            return refuse(NotTaken::NotContested);
+        };
+        if !surveyed.contested_bytes.contains(path) {
+            return refuse(NotTaken::NotContested);
+        }
+        // The parent's own statement, which in a parent is never contested:
+        // 0008's divergence is between parents, not within one.
+        let stated = store.tree(parent)?.entry(&file).cloned();
+        let Some((payload, size)) = stated
+            .filter(|entry| entry.kind == Kind::Whole)
+            .and_then(|entry| Some((entry.payload?, entry.size)))
+        else {
+            return refuse(NotTaken::NotContested);
+        };
+        // A recorder holding the bytes counts them and writes a size. One
+        // stated before sizes were (0083) gives nothing to write here, and a
+        // revision without the line would not be that recorder's revision.
+        let Some(size) = size else {
+            return refuse(NotTaken::Unsized);
+        };
+        if working.holds(path) {
+            match surveyed.edited.get(path) {
+                Some(Change::Whole { payload: found, .. }) if *found == payload => continue,
+                _ => return refuse(NotTaken::FolderDisagrees),
+            }
+        }
+        // Bytes a forgetting destroyed are not elsewhere: nothing holds them,
+        // and stating them again would undo 0014's promise in a new revision.
+        if !store.holds_payload(&payload)? && !store.held_elsewhere(&payload)? {
+            return refuse(NotTaken::Forgotten);
+        }
+        // The survey read the folder's silence as dropping the file, which
+        // is what `--accept` alone would do. Taken, it is stated instead.
+        surveyed.dropped.remove(&file);
+        surveyed.edited.insert(
+            path.clone(),
+            Change::Whole {
+                payload,
+                size: Some(size),
+            },
+        );
+    }
+    Ok(())
+}
+
 /// The same, keeping identifiers a rewritten revision already minted.
 ///
 /// Decision 0023: an amendment surveys the folder against its predecessor's
@@ -1549,9 +1639,12 @@ fn plan_with<F: Filesystem, C: Cache>(
             paths: surveyed.emptied.clone(),
         });
     }
+    let mut surveyed = surveyed;
+    take(store, working, recording, &mut surveyed)?;
     let unaccepted: Vec<String> = surveyed
         .contested_bytes
-        .difference(&recording.accepted)
+        .iter()
+        .filter(|path| !recording.accepted.contains(*path) && !recording.taking.contains_key(*path))
         .cloned()
         .collect();
     if !unaccepted.is_empty() {
@@ -2086,6 +2179,7 @@ fn rewriting<F: Filesystem, C: Cache>(
         // Decision 0023: an amendment restates the whole of what its
         // predecessor said, so there is no half of the folder it could be
         // asked about.
+        taking: std::collections::BTreeMap::new(),
         only: Restriction::Everything,
         kinds,
         // 0023 again, and 0065: a writer that cannot read a header must not
@@ -2411,6 +2505,14 @@ fn file_content<F: Filesystem, C: Cache>(
                     .paths
                     .get(file)
                     .ok_or(RecordError::NoPathForContent { file: *file })?;
+                // Decision 0097: a file a merge took from a parent without
+                // the folder holding it. The store holds those bytes already,
+                // or they are held elsewhere, and either way there is nothing
+                // here to file: which payloads a store holds is not part of
+                // what the revision says.
+                if !working.holds(at) {
+                    continue;
+                }
                 let on_disk = working.on_disk(at);
                 store.insert_payload_from(
                     working.filesystem(),
@@ -2447,6 +2549,23 @@ fn one_file_at(placed: &BTreeMap<FileId, String>, path: &str) -> Result<FileId, 
             files: several.to_vec(),
         }),
     }
+}
+
+/// Why a path [`Recording::taking`] names cannot be taken. Decision 0097.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotTaken {
+    /// The revision named is not one of the merge's parents.
+    NotAParent(RevisionId),
+    /// The path is not a file of bytes the parents state differently.
+    NotContested,
+    /// The folder holds the path, and holds other bytes there.
+    FolderDisagrees,
+    /// The parent's statement gives no size (decision 0083), so a recorder
+    /// holding the bytes would write a line this one cannot.
+    Unsized,
+    /// The bytes were forgotten (decision 0014), and nothing holds them.
+    Forgotten,
 }
 
 /// Why nothing was recorded.
@@ -2614,6 +2733,13 @@ pub enum RecordError {
     NothingToAccept {
         /// Every unnecessary path.
         paths: Vec<String>,
+    },
+    /// A path [`Recording::taking`] names that cannot be taken as asked.
+    NotTaken {
+        /// The path.
+        path: String,
+        /// Why.
+        reason: NotTaken,
     },
     /// Paths the folder holds that the format cannot take.
     ///
@@ -2991,6 +3117,31 @@ impl fmt::Display for RecordError {
                     .map(|path| format!("\n  --accept {path}"))
                     .collect::<String>()
             ),
+            RecordError::NotTaken { path, reason } => match reason {
+                NotTaken::NotAParent(parent) => write!(
+                    f,
+                    "`{path}` is to be taken from {}, which is not a parent of this merge",
+                    parent.abbreviate(12)
+                ),
+                NotTaken::NotContested => write!(
+                    f,
+                    "`{path}` is not a file of bytes this merge's parents state differently, \
+                     so there is nothing to take"
+                ),
+                NotTaken::FolderDisagrees => write!(
+                    f,
+                    "the folder holds other bytes at `{path}` than the version to be taken"
+                ),
+                NotTaken::Unsized => write!(
+                    f,
+                    "the version of `{path}` to be taken was stated without a size, so only \
+                     a folder holding its bytes can state it again"
+                ),
+                NotTaken::Forgotten => write!(
+                    f,
+                    "the version of `{path}` to be taken was forgotten, and nothing holds it"
+                ),
+            },
             RecordError::NothingToAccept { paths } => write!(
                 f,
                 "{}; remove the unnecessary acceptance:{}",

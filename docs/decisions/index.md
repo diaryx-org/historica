@@ -1059,6 +1059,15 @@ depend on each other in.
   parameter, and the command line's own is `Directory`, writing the formats
   it always did.
 
+- [0097 — A merge takes a file from a parent](0097-a-merge-takes-a-file-from-a-parent.md)
+  A device without the bytes of the version a join chooses for a contested
+  photograph could not record the join, so a replica could stay diverged for
+  good. `Recording::taking` names a parent for such a file, and the merge
+  states it as that parent does: its digest and its size, which is the
+  revision a device holding the bytes writes, byte for byte. The choice
+  stays the caller's; `Store::stated_by` says when each side last changed
+  the file.
+
 Not a decision, but the evaluation one of them rests on:
 [`docs/loro.md`](../loro.md) — the initial Loro evaluation, and the conditions
 that would reverse it.

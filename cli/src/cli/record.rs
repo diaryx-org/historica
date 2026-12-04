@@ -154,6 +154,7 @@ pub fn record(base: &Path, root: PathBuf, arguments: Vec<String>) -> Result<u8, 
         moves: moves.clone(),
         at: at.clone(),
         accepted: accepted.clone(),
+        taking: std::collections::BTreeMap::new(),
         only: only.clone(),
         kinds: kinds.clone(),
         // Decision 0065: the CLI records on historica's own behalf, and a
