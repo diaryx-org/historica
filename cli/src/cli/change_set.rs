@@ -9,12 +9,12 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use super::cache::Store;
 use historica::change_set::{
     self, CHANGE_SETS, ChangeSet, Declining, Part, Proposing, State, tip_name,
 };
 use historica::core::ChangeId;
 use historica::record::{Clock as _, Platform, identity};
-use historica::store::Store;
 
 use super::record::{from_an_editor, warn_about_the_clock};
 use super::{Failure, printing, target};

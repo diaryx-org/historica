@@ -46,7 +46,7 @@
 //! A document is permanent and a store's grammar is a promise; an offer is
 //! neither. It is refetchable, and a reader that meets a spelling it does not
 //! know discards it whole and falls back to fetching the archive, which never
-//! stopped working — the standing `historica-working-1` already has.
+//! stopped working.
 //!
 //! The heads answer *relatedness* and nothing else. Decision 0052 is explicit
 //! that they are not a currency check: a forgetting document changes the set
@@ -167,6 +167,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::cache::Cache;
 use crate::core::RevisionId;
 use crate::fs::Filesystem;
 use crate::working::SKIPPED_DIR;
@@ -270,6 +271,25 @@ pub struct Offered {
     /// filename — which is just as well, since a store and a partial copy of
     /// it genuinely cannot.
     pub path: String,
+}
+
+impl Offered {
+    /// One file, for a caller outside this crate that has to name one: a
+    /// host handing back what a fetch remembered ([`crate::cache::Cache`])
+    /// rebuilds the entries it kept.
+    pub fn new(
+        kind: OfferKind,
+        digest: RevisionId,
+        forgets: Option<RevisionId>,
+        path: String,
+    ) -> Self {
+        Offered {
+            kind,
+            digest,
+            forgets,
+            path,
+        }
+    }
 }
 
 impl fmt::Display for Offered {
@@ -795,7 +815,7 @@ pub struct Published {
 /// it says, and how many bytes it is.
 type Kept = (PageRef, Page, usize);
 
-impl<F: Filesystem> Store<F> {
+impl<F: Filesystem, C: Cache> Store<F, C> {
     /// List every transferable file this store holds, for a reader that cannot
     /// walk the directory it is in.
     ///
@@ -817,8 +837,7 @@ impl<F: Filesystem> Store<F> {
         // an offer is a listing of a directory rather than a lookup.
         let mut payloads: Vec<Offered> = Vec::new();
         let mut documents: Vec<Offered> = Vec::new();
-        for (id, filed) in catalogue::read(&self.files, &self.root, self.cache.as_deref())?.filings
-        {
+        for (id, filed) in catalogue::read(&self.files, &self.root, self.cache.as_ref())?.filings {
             let entry = Offered {
                 kind: match filed.document {
                     true => OfferKind::Operation,
@@ -951,7 +970,7 @@ impl<F: Filesystem> Store<F> {
     }
 }
 
-impl<F: Filesystem> Store<F> {
+impl<F: Filesystem, C: Cache> Store<F, C> {
     /// Keep a paged manifest at `manifest`, beside the copy this store is.
     ///
     /// Decision 0080. The listing is [`Store::offer`]'s, for `prefix`. What is

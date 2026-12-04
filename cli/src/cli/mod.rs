@@ -10,11 +10,12 @@ use std::fmt;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use cache::Store;
 use historica::format::Timestamp;
 use historica::record::{Kinds, Restriction, survey};
 use historica::store::{
     Bookmark, Content, Extent, Forgetting, HEADER_FILE, MutableConflict, Name, Placement,
-    STORE_DIR, Store, StoreError,
+    STORE_DIR, StoreError,
 };
 use historica::working::{Pattern, Rule, SKIPPED_DIR, Scope};
 use historica::wrote::{self, Line, Statement};
@@ -516,7 +517,7 @@ fn init(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
         )));
     }
 
-    let store = Store::init(directory.join(STORE_DIR))?;
+    let store = historica::store::Store::init(directory.join(STORE_DIR))?;
     let root = store
         .root()
         .canonicalize()
@@ -546,7 +547,7 @@ fn check(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
         )));
     }
 
-    let report = Store::check(&root);
+    let report = historica::store::Store::check(&root);
     // Canonical for the report's last line: `check .` should name the store,
     // not repeat the punctuation that found it.
     let shown = root.canonicalize().unwrap_or(root);
@@ -611,7 +612,7 @@ fn prune(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
     // Decision 0013: prune refuses to run on a store `check` calls broken.
     // Deletion is the one act that must not be aimed by files that cannot be
     // trusted, and notes never fail here as they never fail anywhere.
-    let report = Store::check(&root);
+    let report = historica::store::Store::check(&root);
     if !report.is_ok() {
         return Err(Failure::error(
             "this store does not pass `check`, and prune deletes nothing from \
@@ -689,7 +690,7 @@ fn receive(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
     let mut here = cache::open(&root)?;
     // Read and never written, and perhaps on a drive this machine sees once:
     // nothing is kept for it.
-    let there = Store::open(named(base, &source))?;
+    let there = historica::store::Store::open(named(base, &source))?;
 
     if dry_run {
         let plan = here

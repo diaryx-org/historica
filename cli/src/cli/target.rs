@@ -18,7 +18,9 @@ use std::fmt::Write as _;
 use historica::core::{ChangeId, ChangeState, FileId, RevisionId};
 use historica::following::{self, Following, Heads};
 use historica::record::identity;
-use historica::store::{Name, Store};
+use historica::store::Name;
+
+use super::cache::Store;
 use historica::tree::Tree;
 
 use super::Failure;

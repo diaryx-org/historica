@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use crate::cache::Cache;
 use crate::core::{FileId, RevisionId};
 use crate::format::{OperationDocument, Piece};
 use crate::fs::Filesystem;
@@ -115,7 +116,7 @@ impl Forgotten {
     }
 }
 
-impl<F: Filesystem> Store<F> {
+impl<F: Filesystem, C: Cache> Store<F, C> {
     /// What forgetting this would destroy, without destroying anything.
     ///
     /// The two extents meet here and nowhere else. A file's kind decides

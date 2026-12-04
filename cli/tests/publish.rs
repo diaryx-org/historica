@@ -10,6 +10,12 @@
 //! decision 0080 the second was the whole listing, 12.7 KB at 40 revisions
 //! and 120 KB at 400.
 
+/// The command line's own [`historica::cache::Cache`], for a test that opens a
+/// caching store through the library as the command line would.
+#[path = "../src/cli/cache/directory.rs"]
+#[allow(dead_code)]
+mod directory;
+use directory::Directory;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -157,8 +163,13 @@ fn one_snapshot_published(revisions: usize) -> (Vec<String>, usize) {
     let here = base.join("here");
     fs::create_dir_all(&here).expect("a repository");
     out(&here, &["init"]);
-    let fetcher =
-        || Store::open_caching(here.join("history"), base.join("here-caches")).expect("the store");
+    let fetcher = || {
+        Store::open_caching(
+            here.join("history"),
+            Some(Directory::new(base.join("here-caches"))),
+        )
+        .expect("the store")
+    };
     fetcher()
         .fetch(
             &Counting {

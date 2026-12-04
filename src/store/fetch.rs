@@ -144,6 +144,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 
+use crate::cache::{Cache, FetchMemory};
 use crate::core::RevisionId;
 use crate::following::Following;
 use crate::format::{self, OperationDocument, ResolutionDocument, RevisionDocument, digest};
@@ -561,7 +562,7 @@ pub struct Fetched {
     pub left: usize,
 }
 
-impl<F: Filesystem> Store<F> {
+impl<F: Filesystem, C: Cache> Store<F, C> {
     /// Take from `source` everything a manifest names and this store lacks.
     ///
     /// `manifest` is the manifest's own name relative to its own directory —
@@ -1351,50 +1352,13 @@ impl<F: Filesystem> Store<F> {
     /// never took — and, having skipped them, would never be asked whether it
     /// is related to the copy at all.
     ///
-    /// The same file remembers the payloads a fetch left behind, by digest
-    /// and address, since the pages that list them are the ones a later fetch
-    /// skips. `historica-fetched-1` said only the pages, and is still read.
-    fn fetch_memory(&self, base: &RevisionId) -> Option<Memory> {
-        let file = self
-            .cache
-            .as_ref()?
-            .join(FETCHED_DIR)
-            .join(format!("{base}.txt"));
-        let text = String::from_utf8(self.files.read(&file).ok()?).ok()?;
-        let mut lines = text.lines();
-        if !matches!(lines.next(), Some(FETCHED_HEADER | FETCHED_HEADER_1)) {
-            return None;
-        }
-        let mut memory = Memory::default();
-        for line in lines {
-            if let Some(head) = line.strip_prefix("head ") {
-                let head = head.parse().ok()?;
-                if !self.holds(&head) {
-                    return None;
-                }
-                memory.heads.push(head);
-            } else if let Some((kind, left)) = line
-                .strip_prefix("left ")
-                .map(|left| (OfferKind::Payload, left))
-                .or_else(|| {
-                    line.strip_prefix("left-document ")
-                        .map(|left| (OfferKind::Operation, left))
-                })
-            {
-                // The path is last, because it is the one field that may hold
-                // a space (decision 0043).
-                let (digest, path) = left.split_once(' ')?;
-                memory.left.push(Offered {
-                    kind,
-                    digest: digest.parse().ok()?,
-                    forgets: None,
-                    path: path.to_owned(),
-                });
-            } else {
-                memory.pages.push(line.strip_prefix("page ")?.parse().ok()?);
-            }
-        }
-        (!memory.heads.is_empty()).then_some(memory)
+    /// The same memory holds the payloads a fetch left behind, by digest and
+    /// address, since the pages that list them are the ones a later fetch
+    /// skips.
+    fn fetch_memory(&self, base: &RevisionId) -> Option<FetchMemory> {
+        let memory = self.cache.as_ref()?.fetched(base)?;
+        let earned = !memory.heads.is_empty() && memory.heads.iter().all(|head| self.holds(head));
+        earned.then_some(memory)
     }
 
     /// Change what the memory for `base` says was left behind, where there is
@@ -1425,31 +1389,23 @@ impl<F: Filesystem> Store<F> {
         let Some(cache) = &self.cache else {
             return;
         };
-        let directory = cache.join(FETCHED_DIR);
-        let file = directory.join(format!("{base}.txt"));
-        let held: Vec<&RevisionId> = heads.iter().filter(|head| self.holds(head)).collect();
+        let held: Vec<RevisionId> = heads
+            .iter()
+            .filter(|head| self.holds(head))
+            .copied()
+            .collect();
         if held.is_empty() {
-            let _ = self.files.remove_file(&file);
+            cache.keep_fetched(base, None);
             return;
         }
-        let mut text = format!("{FETCHED_HEADER}\n");
-        for head in held {
-            text.push_str(&format!("head {head}\n"));
-        }
-        for page in after {
-            text.push_str(&format!("page {page}\n"));
-        }
-        for entry in left {
-            // A payload is `left`, as it was before content documents could
-            // be; a document is `left-document` (decision 0089).
-            let kind = match entry.kind {
-                OfferKind::Payload => "left",
-                _ => "left-document",
-            };
-            text.push_str(&format!("{kind} {} {}\n", entry.digest, entry.path));
-        }
-        let _ = self.files.create_directory(&directory);
-        let _ = self.files.write(&file, text.as_bytes());
+        cache.keep_fetched(
+            base,
+            Some(&FetchMemory {
+                heads: held,
+                pages: after.to_vec(),
+                left: left.to_vec(),
+            }),
+        );
     }
 
     /// Work out what a manifest would add, without asking for a byte of it.
@@ -1849,27 +1805,6 @@ struct Listing {
     withdrawn: BTreeSet<String>,
 }
 
-/// What a store remembers of one paged manifest, in its cache.
-#[derive(Debug, Default)]
-struct Memory {
-    /// The manifest's heads it held once it had applied them.
-    heads: Vec<RevisionId>,
-    /// The pages after the base it applied.
-    pages: Vec<RevisionId>,
-    /// Payloads it left behind, with where the listing said they were.
-    left: Vec<Offered>,
-}
-
-/// Where in a store's cache directory the pages it has applied are kept, one
-/// file per base.
-const FETCHED_DIR: &str = "fetched";
-
-/// The line that file starts with.
-const FETCHED_HEADER: &str = "historica-fetched-2";
-
-/// The line it started with before it remembered what was left behind.
-const FETCHED_HEADER_1: &str = "historica-fetched-1";
-
 /// Read the manifest, and refuse a spelling this reader does not know.
 fn read_manifest<S: Source + ?Sized>(
     source: &S,
@@ -1994,7 +1929,7 @@ fn named_by(path: &str) -> Option<&str> {
 /// Decision 0052: two of decision 0029's three arms, and the third left out
 /// because a manifest carries no parent edges to answer it with. Failing toward
 /// refusal is deliberate — the escape is a flag somebody typed on purpose.
-fn related_to<F: Filesystem>(here: &Store<F>, offer: &Offer) -> bool {
+fn related_to<F: Filesystem, C: Cache>(here: &Store<F, C>, offer: &Offer) -> bool {
     let theirs: BTreeSet<RevisionId> = offer.of(OfferKind::Revision).map(|e| e.digest).collect();
     // An empty store may always be seeded, in either direction: decision 0029's
     // first arm, and the case a first fetch after `init` is.

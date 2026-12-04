@@ -12,7 +12,6 @@
 //! short-lived token from the hub, as JSON.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
 use std::path::{Path, PathBuf};
 
 use historica::core::RevisionId;
@@ -216,49 +215,16 @@ pub fn token(arguments: &[String]) -> Result<u8, Failure> {
     printing(|out| writeln!(out, "{}", token.to_json()))
 }
 
-/// The store containing `base`, opened with its caches where historica's own
-/// command line keeps them.
+/// The store containing `base`, keeping nothing between commands.
 ///
-/// A fetch remembers the pages of a paged manifest it has applied, and the
-/// payloads it left with the copy, in the store's cache (historica's decision
-/// 0078 gives caches to the host). Finding the same directory historica-cli
-/// finds means `historica fetch` and this command share that memory, so
-/// neither reads again what the other already took. The order is
-/// historica-cli's, less its `--cache-dir` flag, which is that tool's.
+/// historica 1.0 keeps no caches in the library: a host that wants them
+/// implements `historica::cache::Cache`, and historica-cli's own is part of
+/// that binary. So this command reads what it needs, every time, and gives the
+/// same answers; what it no longer does is share historica-cli's memory of
+/// which pages of a paged manifest it already applied, so a fetch here reads
+/// every page.
 fn open_caching(base: &Path) -> Result<Store, Failure> {
-    let store = Store::discover(base)?;
-    let root = store.root().to_path_buf();
-    match cache_for(&root) {
-        Some(cache) => Store::open_caching(&root, cache).map_err(Failure::from),
-        None => Ok(store),
-    }
-}
-
-fn cache_for(root: &Path) -> Option<PathBuf> {
-    let given = |name: &str| {
-        env::var_os(name)
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    };
-    let platform = if cfg!(target_os = "macos") {
-        "Library/Caches/historica"
-    } else {
-        ".cache/historica"
-    };
-    let base = given("HISTORICA_CACHE_DIR")
-        .or_else(|| {
-            given("XDG_CACHE_HOME")
-                .filter(|path| path.is_absolute())
-                .map(|path| path.join("historica"))
-        })
-        .or_else(|| given("HOME").map(|home| home.join(platform)))?;
-    let base = match base.is_absolute() {
-        true => base,
-        false => env::current_dir().ok()?.join(base),
-    };
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let named = format::digest(root.as_os_str().as_encoded_bytes()).to_string();
-    Some(base.join(&named[..16]))
+    Ok(Store::discover(base)?)
 }
 
 /// One path argument, spelled as historica's `record` spells one.

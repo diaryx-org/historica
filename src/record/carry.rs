@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt;
 
+use crate::cache::Cache;
 use crate::core::{FileId, Revision, RevisionId};
 use crate::diff::diff;
 use crate::format::{LinkTarget, OperationDocument, RevisionDocument, Timestamp, digest};
@@ -176,7 +177,10 @@ impl Moving {
 /// With none, it is every revision `check`'s note would name — one nothing
 /// supersedes, standing on one something does — and an empty plan is the
 /// ordinary answer in a store with no rewrite half-delivered.
-pub fn plan<F: Filesystem>(store: &Store<F>, carrying: &Carrying) -> Result<CarryPlan, CarryError> {
+pub fn plan<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
+    carrying: &Carrying,
+) -> Result<CarryPlan, CarryError> {
     // What each withdrawn revision was withdrawn by, exactly as `check`
     // builds it: from the documents that state it, so a supersession nobody
     // delivered is not one this store knows about.
@@ -782,8 +786,8 @@ pub fn plan<F: Filesystem>(store: &Store<F>, carrying: &Carrying) -> Result<Carr
 ///
 /// Walked across the store and the plan alike, because a carried merge's
 /// parents may be revisions this plan has decided on and not yet written.
-fn named_in_past<F: Filesystem>(
-    store: &Store<F>,
+fn named_in_past<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     planned: &BTreeMap<RevisionId, RevisionDocument>,
     heads: &BTreeSet<RevisionId>,
 ) -> Result<BTreeMap<RevisionId, usize>, CarryError> {
@@ -820,8 +824,8 @@ fn named_in_past<F: Filesystem>(
 
 /// What one file set is doing across one rewrite: the store's answer at the
 /// superseded revision, compared with its answer at the successor.
-fn between<F: Filesystem>(
-    store: &Store<F>,
+fn between<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     superseded: &RevisionId,
     successor: &RevisionId,
 ) -> Result<Moving, CarryError> {
@@ -879,8 +883,8 @@ fn between<F: Filesystem>(
 /// arrives with the store untouched. An interrupted carry leaves a store
 /// `check` still accepts — the carried prefix is a finished rewrite, and the
 /// rest is exactly the state `carry` repairs, so running it again resumes.
-pub fn carry<F: Filesystem>(
-    store: &mut Store<F>,
+pub fn carry<F: Filesystem, C: Cache>(
+    store: &mut Store<F, C>,
     carrying: &Carrying,
 ) -> Result<CarryPlan, CarryError> {
     let planned = plan(store, carrying)?;
@@ -893,8 +897,8 @@ pub fn carry<F: Filesystem>(
 /// carries against a rewrite the store is only provisionally holding, and
 /// then write the rewrite and the carries together — so the plan and the
 /// writing of it are two moments there, where the repair has one.
-pub(crate) fn write<F: Filesystem>(
-    store: &mut Store<F>,
+pub(crate) fn write<F: Filesystem, C: Cache>(
+    store: &mut Store<F, C>,
     planned: CarryPlan,
 ) -> Result<CarryPlan, CarryError> {
     for step in &planned.steps {

@@ -15,7 +15,9 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use historica::fs::Disk;
-use historica::store::{STORE_DIR, Store};
+use historica::store::STORE_DIR;
+
+use super::cache::Store;
 
 use super::{Failure, printing, target};
 

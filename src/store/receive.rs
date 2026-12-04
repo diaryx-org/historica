@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::cache::Cache;
 use crate::change_set::{self, Reconciled};
 use crate::core::RevisionId;
 use crate::fs::Filesystem;
@@ -164,11 +165,11 @@ pub struct Received {
     pub destroyed: usize,
 }
 
-impl<F: Filesystem> Store<F> {
+impl<F: Filesystem, C: Cache> Store<F, C> {
     /// Work out what receiving `source` would add, without writing anything.
-    pub fn receive_plan<G: Filesystem>(
+    pub fn receive_plan<G: Filesystem, D: Cache>(
         &self,
-        source: &Store<G>,
+        source: &Store<G, D>,
         join_unrelated: bool,
     ) -> Result<ReceivePlan, ReceiveError> {
         if !Store::check_on(self.filesystem(), self.root()).is_ok() {
@@ -283,9 +284,9 @@ impl<F: Filesystem> Store<F> {
     }
 
     /// Receive `source` according to the same plan a dry run can inspect.
-    pub fn receive<G: Filesystem>(
+    pub fn receive<G: Filesystem, D: Cache>(
         &mut self,
-        source: &Store<G>,
+        source: &Store<G, D>,
         join_unrelated: bool,
     ) -> Result<Received, ReceiveError> {
         let plan = self.receive_plan(source, join_unrelated)?;
@@ -501,7 +502,10 @@ impl<F: Filesystem> Store<F> {
 /// Decision 0052 asks the same question of an export's destination, on the
 /// same terms: a directory holding a store this one is unrelated to is not a
 /// copy to update.
-pub(super) fn related<F: Filesystem, G: Filesystem>(here: &Store<F>, there: &Store<G>) -> bool {
+pub(super) fn related<F: Filesystem, G: Filesystem, C: Cache, D: Cache>(
+    here: &Store<F, C>,
+    there: &Store<G, D>,
+) -> bool {
     if here.is_empty() || there.is_empty() {
         return true;
     }

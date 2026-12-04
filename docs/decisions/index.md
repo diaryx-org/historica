@@ -1049,6 +1049,16 @@ depend on each other in.
   naming write. The first capture of 5,000 files went from 31 s to 0.3 s.
   What a crash can leave is 0075's, unchanged.
 
+- [0096 — The library keeps nothing](0096-the-library-keeps-nothing.md)
+  0078 let a host say where caches go, and left the library owning five
+  file formats and the rules for reading them back. The library now keeps
+  nothing between commands, and is built and measured for that path. A host
+  keeps what it wants through the `Cache` trait, which speaks in library
+  types; the hashes, stamp checks and racy-mtime rule that keep a cache from
+  changing an answer stay in the library. `Store` takes the cache as a type
+  parameter, and the command line's own is `Directory`, writing the formats
+  it always did.
+
 Not a decision, but the evaluation one of them rests on:
 [`docs/loro.md`](../loro.md) — the initial Loro evaluation, and the conditions
 that would reverse it.

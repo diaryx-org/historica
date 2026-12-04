@@ -22,9 +22,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use super::cache::Store;
 use historica::core::{FileId, RevisionId};
 use historica::replay::State;
-use historica::store::Store;
 use historica::tree::{Kind, Tree};
 
 use super::diff::laid;

@@ -5,6 +5,12 @@
 //! available, because it was hand-arranged before any of this code existed —
 //! "the corpus is not a stand-in for a store, it *is* one".
 
+/// The command line's [`historica::cache::Cache`], used here as the host a
+/// test opens a caching store with: the library keeps no cache of its own.
+#[path = "../cli/src/cli/cache/directory.rs"]
+#[allow(dead_code)]
+mod directory;
+use directory::Directory;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -79,35 +85,31 @@ fn init_creates_the_layout_and_open_finds_it() {
     assert!(Store::init(&root).is_err(), "twice is an error");
 }
 
-/// Decision 0078: a store keeps its caches in the directory its host names,
-/// and in itself never. One opened with nowhere named keeps nothing at all.
+/// Decision 0078: the library keeps nothing, and a store hands what is worth
+/// keeping to the host it was given. One opened with no host keeps nothing at
+/// all, anywhere.
 #[test]
 fn a_store_keeps_its_caches_where_the_host_says_and_nowhere_else() {
     let (root, _) = corpus_store("caching-where-told");
     let cache = root.parent().expect("the folder").join("elsewhere/cache");
 
-    let store = Store::open_caching(&root, &cache).expect("a store that caches");
-    assert_eq!(store.cache_directory(), Some(cache.as_path()));
+    let store =
+        Store::open_caching(&root, Some(Directory::new(&cache))).expect("a store that caches");
+    assert_eq!(store.cache().map(Directory::path), Some(cache.as_path()));
     assert!(
         cache.join("revisions.txt").is_file(),
-        "opening read the revisions and kept nothing of them"
+        "opening read the revisions and handed the host nothing to keep"
     );
-    let again = Store::open_caching(&root, &cache).expect("the store again");
+    let again = Store::open_caching(&root, Some(Directory::new(&cache))).expect("the store again");
     assert_eq!(again.len(), store.len());
 
     let plain = Store::open(&root).expect("a store that caches nothing");
-    assert_eq!(plain.cache_directory(), None);
+    assert!(plain.cache().is_none());
     assert_eq!(plain.len(), store.len());
     assert!(
         !root.join("cache").exists(),
         "a cache was kept in the store"
     );
-
-    // A cache inside the store is one a sync would carry, so it is not kept.
-    let inside = root.join("mine");
-    let store = Store::open_caching(&root, &inside).expect("the store");
-    assert_eq!(store.cache_directory(), None);
-    assert!(!inside.exists(), "a cache was kept inside the store");
 }
 
 /// A store written before decision 0078 kept its caches in `cache/`, where a

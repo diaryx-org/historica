@@ -26,7 +26,9 @@ use historica::core::{FileId, RevisionId};
 use historica::diff;
 use historica::format::{Mode, digest};
 use historica::replay::State;
-use historica::store::{Content, Store};
+use historica::store::Content;
+
+use super::cache::Store;
 use historica::tree::{Kind, Tree};
 use similar::{Algorithm, DiffOp, capture_diff_slices};
 

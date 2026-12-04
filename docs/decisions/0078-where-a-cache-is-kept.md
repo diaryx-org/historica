@@ -1,5 +1,11 @@
 # 0078 — Where a cache is kept
 
+> **Amended 2026-12-03.** [0096](0096-the-library-keeps-nothing.md) goes a
+> step further: the library keeps nothing at all, and a host keeps what it
+> wants through the `Cache` trait. `Store::open_caching_on` now takes a
+> cache, not a directory. Where a cache may be, and why, is unchanged and
+> argued here.
+
 [0003](0003-store.md) reserved `cache/` inside the store, and
 [0035](0035-the-cache-is-a-file-already-named.md) put the first cache there:
 files as they stood at a revision, named by their digest. Four more followed

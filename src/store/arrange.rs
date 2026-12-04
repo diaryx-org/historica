@@ -36,6 +36,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use crate::cache::Cache;
 use crate::core::RevisionId;
 use crate::fs::Filesystem;
 use crate::naming::{self, Filing};
@@ -192,7 +193,7 @@ pub struct Tally {
     pub unnamed: usize,
 }
 
-impl<F: Filesystem> Store<F> {
+impl<F: Filesystem, C: Cache> Store<F, C> {
     /// What `arrange` would rename, without renaming anything.
     pub fn arrangement(&self, placement: Placement) -> Result<Arrangement, ArrangeError> {
         let documents = self.documents()?;

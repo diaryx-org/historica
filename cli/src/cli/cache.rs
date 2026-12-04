@@ -1,9 +1,9 @@
 //! Where this machine keeps what a store has already read.
 //!
-//! Decision 0078 takes caches out of the store and gives them to the host,
-//! and a store opened with nowhere named caches nothing. The command line is a
-//! host, and it names one directory per store below a base it finds in this
-//! order:
+//! The library keeps nothing between commands; a host keeps what it wants
+//! through [`historica::cache::Cache`] (decision 0078). The command line is a
+//! host, and [`Directory`] is what it keeps: readable files in one directory
+//! per store, below a base it finds in this order:
 //!
 //! 1. `--cache-dir <dir>`, before the command
 //! 2. `HISTORICA_CACHE_DIR`
@@ -22,8 +22,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use historica::format::digest;
-use historica::store::{Store, StoreError};
+use historica::fs::Disk;
+use historica::store::StoreError;
 use historica::working::{Working, WorkingError};
+
+mod directory;
+
+pub use directory::Directory;
+
+/// A store as the command line opens it: keeping its caches in a
+/// [`Directory`] where this run found a base, and keeping nothing where it
+/// found none. One type for both, so every command is written once.
+pub type Store = historica::store::Store<Disk, Directory>;
 
 /// The base the command line decided on, for this run.
 ///
@@ -79,17 +89,26 @@ pub(super) fn for_store(root: &Path) -> Option<PathBuf> {
 }
 
 /// Open the store at `root`, caching where this run decided.
+///
+/// Never inside the store: a cache there is one a sync carries to devices it
+/// was never true for, which is what decision 0078 moved it out of. A base
+/// that would put it there keeps nothing.
 pub(super) fn open(root: &Path) -> Result<Store, StoreError> {
-    match for_store(root) {
-        Some(cache) => Store::open_caching(root, cache),
-        None => Store::open(root),
-    }
+    let directory = for_store(root)
+        .filter(|cache| !cache.starts_with(root))
+        .map(Directory::new);
+    Store::open_caching(root, directory)
 }
 
-/// Walk the folder beside `store`, keeping what it hashes where `store` keeps
-/// its own caches.
+/// The directory `store` keeps its caches in, where it keeps any.
+pub(super) fn directory(store: &Store) -> Option<&Directory> {
+    store.cache()
+}
+
+/// Walk the folder beside `store`, believing what the store's cache kept of
+/// it. Never a cache inside the folder, which would be walked.
 pub(super) fn working(repository: &Path, store: &Store) -> Result<Working, WorkingError> {
-    match store.cache_directory() {
+    match directory(store).filter(|cache| !cache.path().starts_with(repository)) {
         Some(cache) => Working::read_caching(repository, store.skipped(), cache),
         None => Working::read(repository, store.skipped()),
     }

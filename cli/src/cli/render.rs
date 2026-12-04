@@ -15,7 +15,9 @@ use historica::core::{ChangeId, ChangeState, FileId, History, RevisionId};
 use historica::following::{Following, Heads};
 use historica::format::{RevisionDocument, Timestamp};
 use historica::record::Survey;
-use historica::store::{Name, Report, Store};
+use historica::store::{Name, Report};
+
+use super::cache::Store;
 use historica::tree::{Tree, TreeContest};
 use historica::wrote::Statement;
 
