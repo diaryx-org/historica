@@ -7,11 +7,11 @@
 //!
 //! Decision 0043 leaves that sentence standing and makes it cheaper to keep.
 //! [`Working::digest`] is what a comparison against the store actually asks
-//! for, and a catalogue in the host's cache directory (decision 0078) says
+//! for, and a catalogue a host keeps ([`crate::cache`], decision 0078) says
 //! what each path hashed to last time — believed only where the directory
 //! still reports the size and the modification time that digest was taken
 //! at, and only where that time is
-//! strictly older than the catalogue's own. It is not an index and holds no
+//! strictly older than when the host kept it. It is not an index and holds no
 //! content: delete it and every command says exactly what it said before,
 //! having read the folder, which is what it would have done anyway.
 
@@ -21,6 +21,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::cache::{Cache, NoCache};
 use crate::core::RevisionId;
 use crate::format::check_path;
 use crate::fs::{Disk, Entry, Filesystem, Stamp, read_to_string};
@@ -844,9 +845,6 @@ pub struct Working<F = Disk> {
     filesystem: F,
     /// The folder this is.
     root: PathBuf,
-    /// Where the catalogue of what the folder hashed to is kept, or `None`
-    /// where the host named nowhere and nothing is kept (decision 0078).
-    cache: Option<PathBuf>,
     files: BTreeMap<String, PathBuf>,
     /// Which tracked paths are links, and what each points at.
     ///
@@ -864,7 +862,7 @@ pub struct Working<F = Disk> {
     stamps: BTreeMap<String, Stamp>,
     /// The digest of each tracked file, once anything has asked for it.
     ///
-    /// Seeded from `working.txt` in the cache directory with the entries the
+    /// Seeded from what a host kept of the folder with the entries the
     /// stamps above allow, and filled in by reading for everything else. Behind a
     /// cell because a working copy is read through a shared reference while it
     /// answers questions about itself — the same reason the store's own reads
@@ -897,13 +895,14 @@ impl Working<Disk> {
         Self::read_on(Disk, root, skipped)
     }
 
-    /// The same, keeping what it hashed in `cache`.
+    /// The same, believing what `cache` kept of the folder where it still
+    /// stands.
     ///
-    /// [`Working::read_caching_on`] says what `cache` has to be.
-    pub fn read_caching(
+    /// [`Working::read_caching_on`] says what that means.
+    pub fn read_caching<C: Cache + ?Sized>(
         root: &Path,
         skipped: &Skipped,
-        cache: impl AsRef<Path>,
+        cache: &C,
     ) -> Result<Self, WorkingError> {
         Self::read_caching_on(Disk, root, skipped, cache)
     }
@@ -925,7 +924,6 @@ impl<F: Filesystem> Working<F> {
         Self {
             filesystem,
             root: root.to_path_buf(),
-            cache: None,
             files: BTreeMap::new(),
             links: BTreeMap::new(),
             stamps: BTreeMap::new(),
@@ -956,40 +954,39 @@ impl<F: Filesystem> Working<F> {
     /// describe a folder while quietly missing part of it.
     ///
     /// Every file is hashed where a question needs its digest, since nothing
-    /// is kept from one walk to the next: [`Working::read_caching_on`] keeps
-    /// what it hashed.
+    /// is kept from one walk to the next: [`Working::read_caching_on`] takes
+    /// what a host kept.
     pub fn read_on(filesystem: F, root: &Path, skipped: &Skipped) -> Result<Self, WorkingError> {
-        Self::read_with(filesystem, root, skipped, None)
+        Self::read_with(filesystem, root, skipped, None::<&NoCache>)
     }
 
-    /// The same, keeping what it hashed in `cache` on the same filesystem.
+    /// The same, believing what `cache` kept of the folder where it still
+    /// stands.
     ///
-    /// Decision 0078, on the terms [`Store::open_caching_on`] states for a
-    /// store's caches, and the same directory as the store's is the one to
-    /// give it: [`Store::cache_directory`] says which that is. What is kept is
-    /// the size and modification time each file had when it was hashed, which
-    /// is true of this device's copy of the folder and no other.
+    /// Decision 0043, and [`crate::cache`] for the whole of what a host owes.
+    /// An entry the host kept is believed only where the filesystem still
+    /// reports the size and modification time it was kept with, and only if
+    /// that time is older than when the host kept it; every other file is
+    /// hashed where a question needs it. [`Working::remember`] hands the host
+    /// what this walk worked out, so the next one need not.
     ///
-    /// [`Store::open_caching_on`]: crate::store::Store::open_caching_on
-    /// [`Store::cache_directory`]: crate::store::Store::cache_directory
-    pub fn read_caching_on(
+    /// The host keeps it outside the folder and outside the store: a cache
+    /// inside either is walked, or carried by a sync to devices whose copy of
+    /// the folder it says nothing true about.
+    pub fn read_caching_on<C: Cache + ?Sized>(
         filesystem: F,
         root: &Path,
         skipped: &Skipped,
-        cache: impl AsRef<Path>,
+        cache: &C,
     ) -> Result<Self, WorkingError> {
-        let cache = cache.as_ref().to_path_buf();
-        // A cache inside the folder would be walked, or skipped as part of
-        // the store, and carried by any sync of either.
-        let cache = (!cache.starts_with(root)).then_some(cache);
-        Self::read_with(filesystem, root, skipped, cache)
+        Self::read_with(filesystem, root, skipped, Some(cache))
     }
 
-    fn read_with(
+    fn read_with<C: Cache + ?Sized>(
         filesystem: F,
         root: &Path,
         skipped: &Skipped,
-        cache: Option<PathBuf>,
+        cache: Option<&C>,
     ) -> Result<Self, WorkingError> {
         let mut found = Found::default();
         walk(&filesystem, root, "", skipped, &mut found)?;
@@ -999,14 +996,13 @@ impl<F: Filesystem> Working<F> {
         // filesystem that reports neither hands back nothing here, and every
         // digest below is worked out by reading — which is what every command
         // did before this existed.
-        let digests = match &cache {
-            Some(cache) => catalogue::believed(&filesystem, cache, &found.stamps),
+        let digests = match cache {
+            Some(cache) => catalogue::believed(cache, &found.stamps),
             None => BTreeMap::new(),
         };
         Ok(Self {
             filesystem,
             root: root.to_path_buf(),
-            cache,
             files: found.files,
             links: found.links,
             stamps: found.stamps,
@@ -1125,7 +1121,7 @@ impl<F: Filesystem> Working<F> {
     /// changed* is a comparison of digests, and the digest the store already
     /// states is on the other side of it.
     ///
-    /// Answered from the catalogue in the cache directory where the directory
+    /// Answered from the catalogue a host kept where the directory
     /// says the file has not been written to since that digest was taken, and
     /// by reading the file otherwise — in pieces where the filesystem offers
     /// them, so a photograph costs a buffer rather than its own size. Which of
@@ -1160,7 +1156,7 @@ impl<F: Filesystem> Working<F> {
 
     /// One file's digest, taken by reading it whatever the catalogue thinks.
     ///
-    /// [`Working::digest`] answers from `cache/working.txt` where the
+    /// [`Working::digest`] answers from what a host kept where the
     /// directory allows it; this is the same number worked out afresh, in
     /// pieces, and written back over whatever was believed. Decision 0036's
     /// rule for a caller that is about to act on the answer: a catalogue that
@@ -1250,26 +1246,22 @@ impl<F: Filesystem> Working<F> {
         }
     }
 
-    /// Write down what this pass worked out, so the next one need not.
+    /// Hand `cache` what this pass worked out, so the next one need not.
     ///
-    /// Called once, by whatever has finished asking — the catalogue is
-    /// rewritten whole, and a caller that wrote it after every question would
-    /// be quadratic in the size of the folder. Nothing is reported: a folder
-    /// on a read-only filesystem and a cache somebody deleted mid-command
-    /// are both conditions under which describing a folder must still succeed,
-    /// and nothing was lost, because nothing here was information.
+    /// Called once, by whatever has finished asking — the catalogue is handed
+    /// over whole, and a caller that handed it over after every question
+    /// would be quadratic in the size of the folder. Nothing is reported: a
+    /// host that could not keep it costs the next command time, and nothing
+    /// was lost, because nothing here was information.
     ///
-    /// A folder that learned nothing writes nothing, so a `status` on a folder
-    /// nobody has touched leaves the cache exactly as it found it.
-    pub fn remember(&self) {
+    /// A folder that learned nothing hands over nothing, so a `status` on a
+    /// folder nobody has touched leaves the host's catalogue as it was.
+    pub fn remember<C: Cache + ?Sized>(&self, cache: &C) {
         let known = self.known.borrow();
-        let Some(cache) = &self.cache else {
-            return;
-        };
         if !known.learned || self.stamps.is_empty() {
             return;
         }
-        catalogue::write(&self.filesystem, cache, &known.digests, &self.stamps);
+        cache.keep_folder(&catalogue::entries(&known.digests, &self.stamps));
     }
 
     /// Whether one tracked file can be run, or `None` where this filesystem

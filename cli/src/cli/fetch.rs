@@ -24,7 +24,9 @@ use std::time::Duration;
 
 use historica::core::RevisionId;
 use historica::format;
-use historica::store::{Fetching, Keeping, Name, Source, Store, Unreachable};
+use historica::store::{Fetching, Keeping, Name, Source, Unreachable};
+
+use super::cache::Store;
 use historica::tree::Kind;
 use historica::update;
 use historica::wrote::{Line, Statement};

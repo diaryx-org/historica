@@ -38,6 +38,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::cache::Cache;
 use crate::core::RevisionId;
 use crate::fs::Filesystem;
 
@@ -62,7 +63,7 @@ impl Eviction {
     }
 }
 
-impl<F: Filesystem> Store<F> {
+impl<F: Filesystem, C: Cache> Store<F, C> {
     /// Whether these payloads may be let go of, and where the copy at
     /// `manifest` offers each.
     ///

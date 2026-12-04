@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::cache::Cache;
 use crate::core::{FileId, RevisionId};
 use crate::fs::Filesystem;
 use crate::tree::Kind;
@@ -45,7 +46,7 @@ impl TextElsewhere {
     }
 }
 
-impl<F: Filesystem> Store<F> {
+impl<F: Filesystem, C: Cache> Store<F, C> {
     /// The files of lines at `revisions` this store cannot read on its own,
     /// and the content each lacks.
     ///

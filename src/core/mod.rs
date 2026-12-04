@@ -588,14 +588,24 @@ impl History {
     ///
     /// A caller rendering history needs this to mark divergence rather than to
     /// silently show one of several answers.
+    ///
+    /// [`History::change_state`]'s rule, applied to every change in one pass:
+    /// asked change by change, each answer re-derived the superseded set and
+    /// scanned every revision, which is quadratic in the history and was most
+    /// of what `log` cost on a store of a few thousand revisions.
     pub fn divergent_changes(&self) -> BTreeMap<ChangeId, BTreeSet<RevisionId>> {
-        self.changes()
-            .into_iter()
-            .filter_map(|change| match self.change_state(&change) {
-                ChangeState::Divergent(revisions) => Some((change, revisions)),
-                _ => None,
-            })
-            .collect()
+        let superseded = self.superseded();
+        let mut current: BTreeMap<ChangeId, BTreeSet<RevisionId>> = BTreeMap::new();
+        for revision in self.revisions.values() {
+            if !superseded.contains(&revision.id) {
+                current
+                    .entry(revision.change)
+                    .or_default()
+                    .insert(revision.id);
+            }
+        }
+        current.retain(|_, revisions| revisions.len() > 1);
+        current
     }
 }
 
@@ -814,6 +824,48 @@ mod tests {
         );
         assert_eq!(history.change_state(&chg("fixup")), ChangeState::Abandoned);
         assert_eq!(history.change_state(&chg("never")), ChangeState::Unknown);
+    }
+
+    #[test]
+    fn every_divergent_change_is_one_change_state_calls_divergent() {
+        // Every state at once: resolved, abandoned, divergent two ways and
+        // three ways, and a divergence one side of which was later settled.
+        let mut history = History::new();
+        for revision in [
+            Revision::new(rev("r1"), chg("resolved"), "kept"),
+            Revision::new(rev("r2"), chg("resolved"), "kept again").superseding([rev("r1")]),
+            Revision::new(rev("f1"), chg("folded"), "absorbed"),
+            Revision::new(rev("k1"), chg("keeper"), "absorbs").superseding([rev("f1")]),
+            Revision::new(rev("t1"), chg("two"), "base"),
+            Revision::new(rev("t2"), chg("two"), "mine").superseding([rev("t1")]),
+            Revision::new(rev("t3"), chg("two"), "yours").superseding([rev("t1")]),
+            Revision::new(rev("h1"), chg("three"), "one"),
+            Revision::new(rev("h2"), chg("three"), "two"),
+            Revision::new(rev("h3"), chg("three"), "three"),
+            Revision::new(rev("s1"), chg("settled"), "mine"),
+            Revision::new(rev("s2"), chg("settled"), "yours"),
+            Revision::new(rev("s3"), chg("settled"), "ours").superseding([rev("s1"), rev("s2")]),
+        ] {
+            history.insert(revision).unwrap();
+        }
+
+        let asked: BTreeMap<ChangeId, BTreeSet<RevisionId>> = history
+            .changes()
+            .into_iter()
+            .filter_map(|change| match history.change_state(&change) {
+                ChangeState::Divergent(revisions) => Some((change, revisions)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(history.divergent_changes(), asked);
+        assert_eq!(
+            asked.keys().collect::<Vec<_>>(),
+            [&chg("three"), &chg("two")]
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

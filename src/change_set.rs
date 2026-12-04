@@ -30,6 +30,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::cache::Cache;
 use crate::core::{ChangeId, History, RevisionId};
 use crate::format::{self, RevisionDocument, Timestamp};
 use crate::fs::Filesystem;
@@ -519,7 +520,7 @@ fn descends(history: &History, later: &RevisionId, earlier: &RevisionId) -> bool
 /// Whether a revision is a tombstone: it supersedes work of other changes and
 /// records nothing (decision 0013). A retitled opening records nothing and
 /// supersedes too, but what it supersedes is its own change.
-fn is_tombstone<F: Filesystem>(store: &Store<F>, document: &RevisionDocument) -> bool {
+fn is_tombstone<F: Filesystem, C: Cache>(store: &Store<F, C>, document: &RevisionDocument) -> bool {
     !document.supersedes.is_empty()
         && document.supersedes.iter().all(|revision| {
             store
@@ -580,7 +581,7 @@ fn ancestry(history: &History, tip: &RevisionId, opening: &ChangeId) -> Vec<Revi
     order
 }
 
-impl<F: Filesystem> Store<F> {
+impl<F: Filesystem, C: Cache> Store<F, C> {
     /// Every change set this store can read, newest first.
     ///
     /// A `change-sets/<id>` bookmark whose opening has not arrived yet is
@@ -746,8 +747,8 @@ fn undecided(change_set: &ChangeSet) -> Result<(), ChangeSetError> {
 /// The opening records nothing. Like a tombstone (decision 0013), its message
 /// is what it says, so a message is required. Its change is minted, and that
 /// change is the change set's identity from then on.
-pub fn propose<F: Filesystem>(
-    store: &mut Store<F>,
+pub fn propose<F: Filesystem, C: Cache>(
+    store: &mut Store<F, C>,
     proposing: &Proposing,
     entropy: &mut impl Entropy,
 ) -> Result<ChangeSet, ChangeSetError> {
@@ -809,8 +810,8 @@ pub fn propose<F: Filesystem>(
 /// `record` does this itself for a revision whose one parent is the tip.
 /// This is for a step that has other parents, such as the proposer merging in
 /// what the base has gained since.
-pub fn advance<F: Filesystem>(
-    store: &mut Store<F>,
+pub fn advance<F: Filesystem, C: Cache>(
+    store: &mut Store<F, C>,
     id: &ChangeId,
     to: RevisionId,
 ) -> Result<ChangeSet, ChangeSetError> {
@@ -837,8 +838,8 @@ pub fn advance<F: Filesystem>(
 ///
 /// Submitting again after adding to it moves `submitted` forward to the new
 /// tip.
-pub fn submit<F: Filesystem>(
-    store: &mut Store<F>,
+pub fn submit<F: Filesystem, C: Cache>(
+    store: &mut Store<F, C>,
     id: &ChangeId,
 ) -> Result<ChangeSet, ChangeSetError> {
     let change_set = store.change_set(id)?;
@@ -858,8 +859,8 @@ pub fn submit<F: Filesystem>(
 /// recorded after the review refuses the acceptance while nothing has been
 /// written yet. `seen` is the tip the reviewer read. Undecided, and its tip
 /// still `seen`, or [`ChangeSetError::TipMoved`].
-pub fn acceptable<F: Filesystem>(
-    store: &Store<F>,
+pub fn acceptable<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     id: &ChangeId,
     seen: RevisionId,
 ) -> Result<ChangeSet, ChangeSetError> {
@@ -880,8 +881,8 @@ pub fn acceptable<F: Filesystem>(
 /// `submitted` behind the tip, and such a change set is not approvable until
 /// its proposer submits again, so nothing the proposer did not finish can be
 /// approved.
-pub fn approvable<F: Filesystem>(
-    store: &Store<F>,
+pub fn approvable<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     id: &ChangeId,
     seen: RevisionId,
 ) -> Result<ChangeSet, ChangeSetError> {
@@ -904,8 +905,8 @@ pub fn approvable<F: Filesystem>(
 /// A tool that signs its revisions signs the merge, which vouches for the
 /// line beneath it (decision 0046). Ask [`acceptable`] before recording the
 /// merge: this asks it again, and refuses a tip that moved since `seen`.
-pub fn accept<F: Filesystem>(
-    store: &mut Store<F>,
+pub fn accept<F: Filesystem, C: Cache>(
+    store: &mut Store<F, C>,
     id: &ChangeId,
     acceptance: RevisionId,
     seen: RevisionId,
@@ -939,8 +940,8 @@ pub fn accept<F: Filesystem>(
 /// stands on it. And where the opening was retitled, the tombstone
 /// supersedes the current revision of the opening's change, not the one the
 /// line stands on, which its retitling already superseded.
-pub fn decline<F: Filesystem>(
-    store: &mut Store<F>,
+pub fn decline<F: Filesystem, C: Cache>(
+    store: &mut Store<F, C>,
     id: &ChangeId,
     declining: &Declining,
     entropy: &mut impl Entropy,
@@ -1041,7 +1042,10 @@ pub fn decline<F: Filesystem>(
 ///
 /// What `record` asks after writing, so that recording onto a change set adds
 /// to it the way recording onto a bookmarked change moves the bookmark.
-pub(crate) fn stepped_on<F: Filesystem>(store: &Store<F>, parents: &[RevisionId]) -> Vec<String> {
+pub(crate) fn stepped_on<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
+    parents: &[RevisionId],
+) -> Vec<String> {
     let [parent] = parents else {
         return Vec::new();
     };
@@ -1195,7 +1199,7 @@ pub enum Kept {
     Conflict,
 }
 
-impl<F: Filesystem> Store<F> {
+impl<F: Filesystem, C: Cache> Store<F, C> {
     /// This store's change-set names, as the object a host syncs.
     pub fn change_set_names(&self) -> Names {
         let names = self
@@ -1219,8 +1223,8 @@ impl<F: Filesystem> Store<F> {
 /// every thirty seconds cannot stop at a disagreement a person has to settle,
 /// and no reading is lost by keeping one: the other device still holds its
 /// own, and says it again next time.
-pub fn take_names<F: Filesystem>(
-    store: &mut Store<F>,
+pub fn take_names<F: Filesystem, C: Cache>(
+    store: &mut Store<F, C>,
     names: &Names,
 ) -> Result<TakenNames, StoreError> {
     let history = store.history();

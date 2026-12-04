@@ -29,6 +29,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::cache::Cache;
 use crate::core::{FileId, RevisionId};
 use crate::diff::diff;
 use crate::format::{LinkTarget, Mode, OperationDocument, digest};
@@ -233,8 +234,8 @@ impl Held {
 /// undoing moves, which is re-pointed so that it still names that file.
 ///
 /// A merge is refused here; [`plan_against`] undoes one against a side.
-pub fn plan<F: Filesystem, G: Filesystem>(
-    store: &Store<F>,
+pub fn plan<F: Filesystem, G: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     working: &Working<G>,
     target: &RevisionId,
     head: &RevisionId,
@@ -252,8 +253,8 @@ pub fn plan<F: Filesystem, G: Filesystem>(
 /// change set, a colleague's line of work — is what is taken back, in one
 /// undoing, under the same rules as any other. A parent the revision does
 /// not have is refused.
-pub fn plan_against<F: Filesystem, G: Filesystem>(
-    store: &Store<F>,
+pub fn plan_against<F: Filesystem, G: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     working: &Working<G>,
     target: &RevisionId,
     mainline: Option<&RevisionId>,
@@ -383,8 +384,8 @@ pub fn plan_against<F: Filesystem, G: Filesystem>(
 /// Every file two trees hold differently: added or dropped between them, or
 /// held at another path, kind, payload, mode or target, or holding other
 /// lines.
-fn differing<F: Filesystem>(
-    store: &Store<F>,
+fn differing<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     from: &RevisionId,
     before: &Tree,
     to: &RevisionId,
@@ -438,8 +439,8 @@ struct Pointing {
 }
 
 /// The three readings a reversal compares, and the folder it plans for.
-struct Sides<'a, F: Filesystem, G: Filesystem> {
-    store: &'a Store<F>,
+struct Sides<'a, F: Filesystem, G: Filesystem, C: Cache> {
+    store: &'a Store<F, C>,
     working: &'a Working<G>,
     target: RevisionId,
     parent: Option<RevisionId>,
@@ -452,7 +453,7 @@ struct Sides<'a, F: Filesystem, G: Filesystem> {
     now: &'a Tree,
 }
 
-impl<F: Filesystem, G: Filesystem> Sides<'_, F, G> {
+impl<F: Filesystem, G: Filesystem, C: Cache> Sides<'_, F, G, C> {
     /// What one file holds at one revision, given that revision's tree.
     fn held(&self, tree: &Tree, at: &RevisionId, file: &FileId) -> Result<Held, RevertError> {
         let entry = tree

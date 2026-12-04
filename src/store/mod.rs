@@ -21,9 +21,6 @@
 //! ├── operations/     # what each revision did, per file — decisions 0007, 0017
 //! ├── names/          # bookmarks, `<name>.txt` at any depth (0071) — the only
 //! │                   #   mutable files: one line and an optional `private` (0062)
-//! ├── cache/          # derived, disposable, deletable without loss:
-//! │                   #   states by digest (0035), and `operations.txt`,
-//! │                   #   which says where each digest is (0036)
 //! └── skipped/       # what recording does not take, one rule to a file:
 //!                     #   four keys on two axes (0045, 0051)
 //! ```
@@ -58,6 +55,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
+use crate::cache::{Cache, NoCache};
 use crate::core::{ChangeId, FileId, History, Revision, RevisionId};
 use crate::format::{
     self, ForgottenPayload, Item, OperationDocument, ParseError, ResolutionDocument,
@@ -1285,7 +1283,7 @@ impl Content {
 /// none of those is none of those, without the trait having had to demand them
 /// of anybody. Decision 0025.
 #[derive(Debug, Clone)]
-pub struct Store<F = Disk> {
+pub struct Store<F = Disk, C = NoCache> {
     /// Where the folder is asked for. The store never reaches `std::fs`, it
     /// reaches whatever the caller handed it.
     files: F,
@@ -1332,8 +1330,8 @@ pub struct Store<F = Disk> {
     /// rather than the result — and 0036 makes a catalogue's account of what
     /// forgets what the one thing a reader believes without re-reading it, so
     /// the command that holds a store to its own rules must not take it.
-    cache: Option<PathBuf>,
-    /// Whether a writer has filed something the catalogue in the cache does
+    cache: Option<C>,
+    /// Whether a writer has filed something the catalogue a host keeps does
     /// not name yet. Decision 0077: set by the writers, cleared by
     /// [`Store::keep_catalogue`].
     unkept: Cell<bool>,
@@ -1534,16 +1532,6 @@ impl Store<Disk> {
         Self::open_on(Disk, root)
     }
 
-    /// Open the store rooted at `root`, keeping its caches in `cache`.
-    ///
-    /// [`Store::open_caching_on`] says what `cache` has to be.
-    pub fn open_caching(
-        root: impl AsRef<Path>,
-        cache: impl AsRef<Path>,
-    ) -> Result<Self, StoreError> {
-        Self::open_caching_on(Disk, root, cache)
-    }
-
     /// Examine a store without loading it, reporting every fault at once.
     pub fn check(root: impl AsRef<Path>) -> Report {
         check::check(&Disk, root.as_ref())
@@ -1572,6 +1560,17 @@ impl Store<Disk> {
             }
         }
         Err(StoreError::NotAStore { path: start })
+    }
+}
+
+#[cfg(feature = "disk")]
+impl<C: Cache> Store<Disk, C> {
+    /// Open the store rooted at `root`, keeping what it reads in `cache`
+    /// where there is one.
+    ///
+    /// [`Store::open_caching_on`] says what a cache is owed.
+    pub fn open_caching(root: impl AsRef<Path>, cache: Option<C>) -> Result<Self, StoreError> {
+        Self::open_caching_on(Disk, root, cache)
     }
 }
 
@@ -1636,39 +1635,6 @@ impl<F: Filesystem> Store<F> {
         Self::open_with(files, root, None)
     }
 
-    /// Open the store rooted at `root` on `files`, keeping its caches in
-    /// `cache` on the same filesystem.
-    ///
-    /// Decision 0078. What is kept there — the files already read, and
-    /// catalogues of `revisions/` and `operations/` — is derived, and true of
-    /// this device: a catalogue is believed against the times this
-    /// filesystem reports, and a kept file against what this device has
-    /// forgotten. So `cache` is a directory the host owns and nothing syncs,
-    /// an application's caches directory, say, and it is made where it is
-    /// missing. Three obligations come with it, all the caller's:
-    ///
-    /// - **One directory, one store.** Nothing records which store a cache
-    ///   was for, and two stores sharing one would each read the other's
-    ///   catalogues. Every answer would still be right — a catalogue is
-    ///   checked before it is believed — but slowly.
-    /// - **Not inside the store.** A cache there is one a sync carries, which
-    ///   is what 0078 moved it out of.
-    /// - **The store's clock.** A catalogue is believed only where it is
-    ///   strictly newer than what it describes, measured by the times this
-    ///   filesystem reports for both. A directory on a volume stamped by
-    ///   another clock — one local, one on a server — weakens that rule for
-    ///   a file edited in place in the moment the catalogue was written.
-    ///
-    /// Every failure to keep a cache there is ignored, as 0035 ignores every
-    /// one: a directory that cannot be written costs time and nothing else.
-    pub fn open_caching_on(
-        files: F,
-        root: impl AsRef<Path>,
-        cache: impl AsRef<Path>,
-    ) -> Result<Self, StoreError> {
-        Self::open_with(files, root, Some(cache.as_ref().to_path_buf()))
-    }
-
     /// The same, reading every document itself rather than taking the cache.
     ///
     /// Decision 0058, on the rule 0035 set and 0036 restated: the command that
@@ -1686,11 +1652,39 @@ impl<F: Filesystem> Store<F> {
         Ok(Self::opened(files, root, None)?.reading_everything())
     }
 
-    fn open_with(
+    /// Examine the store at `root` on `files`, reporting every fault at once.
+    ///
+    /// Errors mean the store cannot be trusted; notes are observations that
+    /// never fail. See `docs/decisions/0006-store-questions.md`.
+    pub fn check_on(files: &F, root: impl AsRef<Path>) -> Report {
+        check::check(files, root.as_ref())
+    }
+}
+
+impl<F: Filesystem, C: Cache> Store<F, C> {
+    /// Open the store rooted at `root` on `files`, keeping what it reads in
+    /// `cache` where there is one.
+    ///
+    /// Decision 0078, and [`crate::cache`] for the whole of it. The library
+    /// keeps nothing; a host that wants the next command to read less hands
+    /// over somewhere to keep it, and the store hands it what is worth
+    /// keeping and checks what comes back before believing a byte of it. The
+    /// module documentation says what a host owes, and the first of those is
+    /// that the cache is this store's alone and kept outside it.
+    ///
+    /// `None` opens the store exactly as [`Store::open_on`] does, keeping
+    /// nothing, for a host that decides at run time whether it has somewhere
+    /// to keep anything: one type for both, and no work done for a cache
+    /// that is not there.
+    pub fn open_caching_on(
         files: F,
         root: impl AsRef<Path>,
-        cache: Option<PathBuf>,
+        cache: Option<C>,
     ) -> Result<Self, StoreError> {
+        Self::open_with(files, root, cache)
+    }
+
+    fn open_with(files: F, root: impl AsRef<Path>, cache: Option<C>) -> Result<Self, StoreError> {
         let root = root.as_ref().to_path_buf();
         check_header(&files, &root)?;
         // Decision 0078: what a store kept before caches left it is deleted
@@ -1700,14 +1694,11 @@ impl<F: Filesystem> Store<F> {
         // stays. `check` opens by the path above and leaves it, since `check`
         // writes nothing.
         clear_legacy_cache(&files, &root);
-        // The second obligation `open_caching_on` states, where it can be
-        // seen: a cache inside the store is one a sync carries.
-        let cache = cache.filter(|cache| !cache.starts_with(&root));
         Self::opened(files, root, cache)
     }
 
-    fn opened(files: F, root: PathBuf, cache: Option<PathBuf>) -> Result<Self, StoreError> {
-        let documents = revisions::load(&files, &root, cache.as_deref())?;
+    fn opened(files: F, root: PathBuf, cache: Option<C>) -> Result<Self, StoreError> {
+        let documents = revisions::load(&files, &root, cache.as_ref())?;
 
         let mut names = BTreeMap::new();
         for (name, path) in name_files(&files, &root)? {
@@ -1740,14 +1731,6 @@ impl<F: Filesystem> Store<F> {
         })
     }
 
-    /// Examine the store at `root` on `files`, reporting every fault at once.
-    ///
-    /// Errors mean the store cannot be trusted; notes are observations that
-    /// never fail. See `docs/decisions/0006-store-questions.md`.
-    pub fn check_on(files: &F, root: impl AsRef<Path>) -> Report {
-        check::check(files, root.as_ref())
-    }
-
     /// The same store, reading `operations/` itself rather than the cache.
     ///
     /// Decision 0035 keeps `check` away from every cached answer, because it
@@ -1766,13 +1749,15 @@ impl<F: Filesystem> Store<F> {
         &self.root
     }
 
-    /// Where this store keeps its caches, or `None` where it keeps none.
+    /// What this store keeps its caches in, or `None` where it keeps none.
     ///
     /// What [`Store::open_caching_on`] was given, for a caller that reads the
     /// folder beside the store and would keep that folder's catalogue in the
     /// same place: [`Working::read_caching_on`](crate::working::Working::read_caching_on).
-    pub fn cache_directory(&self) -> Option<&Path> {
-        self.cache.as_deref()
+    /// `None` for a store [`Store::reading_everything`] made, which believes
+    /// no cache.
+    pub fn cache(&self) -> Option<&C> {
+        self.cache.as_ref()
     }
 
     /// The filesystem this store was opened on.
@@ -1887,12 +1872,12 @@ impl<F: Filesystem> Store<F> {
         // costs the fallback every reader already has. The walk is what
         // *absence* needs, and absence is what `scan` is for.
         if let Some(cache) = &self.cache
-            && let Some(mut catalogue) = catalogue::cached(&self.files, cache)
+            && let Some(mut catalogue) = catalogue::cached(cache)
         {
             self.read_the_top(&mut catalogue, cache)?;
             return Ok(self.catalogue.get_or_init(|| catalogue));
         }
-        let pass = catalogue::read(&self.files, &self.root, self.cache.as_deref())?;
+        let pass = catalogue::read(&self.files, &self.root, self.cache.as_ref())?;
         // Whatever cataloguing had to parse is already the answer to a
         // question this store is about to be asked, so it is kept rather than
         // dropped and read again.
@@ -1925,7 +1910,7 @@ impl<F: Filesystem> Store<F> {
     /// about, and a file is believed for what its bytes hash to. A stand-in
     /// filed anywhere else — by a hand, or by `arrange` — is found by the pass
     /// and by `check`, as before.
-    fn read_the_top(&self, catalogue: &mut Catalogue, cache: &Path) -> Result<(), StoreError> {
+    fn read_the_top(&self, catalogue: &mut Catalogue, cache: &C) -> Result<(), StoreError> {
         let operations = self.root.join(OPERATIONS_DIR);
         let entries = match self.files.entries(&operations) {
             Ok(entries) => entries,
@@ -1993,10 +1978,10 @@ impl<F: Filesystem> Store<F> {
         // and the catalogue that would stop the next reader seeing it arrive
         // is written after.
         if arrived {
-            clear_states(&self.files, cache);
+            cache.forget_states();
         }
         if learned {
-            catalogue::write(&self.files, cache, catalogue);
+            cache.keep_catalogue(&catalogue.filings());
         }
         Ok(())
     }
@@ -2012,7 +1997,7 @@ impl<F: Filesystem> Store<F> {
         if self.walked.get().is_some() {
             return Ok(());
         }
-        let pass = catalogue::read(&self.files, &self.root, self.cache.as_deref())?;
+        let pass = catalogue::read(&self.files, &self.root, self.cache.as_ref())?;
         let mut read = self.read.borrow_mut();
         read.operations.extend(pass.parsed);
         read.resolutions.extend(pass.resolutions);
@@ -2067,7 +2052,7 @@ impl<F: Filesystem> Store<F> {
         if let Some(cache) = &self.cache
             && let Some(catalogue) = self.walked.get().or_else(|| self.catalogue.get())
         {
-            catalogue::write(&self.files, cache, catalogue);
+            cache.keep_catalogue(&catalogue.filings());
         }
     }
 
@@ -2931,7 +2916,7 @@ impl<F: Filesystem> Store<F> {
         if let Some(cache) = &self.cache
             && let Some(walked) = self.walked.get()
         {
-            catalogue::write(&self.files, cache, walked);
+            cache.keep_catalogue(&walked.filings());
         }
         self.catalogue.take();
         self.walked.take();
@@ -2967,6 +2952,53 @@ impl<F: Filesystem> Store<F> {
         head: &RevisionId,
     ) -> Result<Vec<(RevisionId, &RevisionDocument)>, MaterialiseError> {
         self.reachable_from(&[*head])
+    }
+
+    /// The revisions whose statement of `file`'s content still stands at
+    /// `at`.
+    ///
+    /// Decision 0097. A statement is a `text`, `edit` or `bytes` line for the
+    /// file, at `at` or in its ancestry, and it stands where no other such
+    /// statement there descends from it. In a history where one line of work
+    /// last changed the file that is one revision, and its `when` says when
+    /// the file was last changed as `at` sees it — which is what a caller
+    /// choosing between a merge's parents by recency asks of each parent.
+    /// Several is `at`'s own ancestry still disagreeing about the file; none
+    /// is a file nothing at or before `at` stated.
+    ///
+    /// A walk of `at`'s ancestry, every time: it is asked at a merge, about
+    /// the few files the parents contest, and nothing is kept.
+    pub fn stated_by(
+        &self,
+        at: &RevisionId,
+        file: &FileId,
+    ) -> Result<Vec<RevisionId>, MaterialiseError> {
+        let stating: BTreeSet<RevisionId> = self
+            .reachable_from(&[*at])?
+            .into_iter()
+            .filter(|(_, document)| {
+                document.text.contains_key(file)
+                    || document.edited.contains_key(file)
+                    || document.bytes.contains_key(file)
+            })
+            .map(|(id, _)| id)
+            .collect();
+        // Everything a statement descends from, which a later statement has
+        // replaced wherever it stated the file too.
+        let mut behind: BTreeSet<RevisionId> = BTreeSet::new();
+        let mut queue: Vec<RevisionId> = stating
+            .iter()
+            .filter_map(|id| self.revision(id))
+            .flat_map(|revision| revision.parents.iter().copied())
+            .collect();
+        while let Some(id) = queue.pop() {
+            if behind.insert(id)
+                && let Some(revision) = self.revision(&id)
+            {
+                queue.extend(revision.parents.iter().copied());
+            }
+        }
+        Ok(stating.difference(&behind).copied().collect())
     }
 
     /// Every revision several heads descend from, itself included, each beside
@@ -3799,8 +3831,7 @@ impl<F: Filesystem> Store<F> {
         if let Some(state) = self.states.borrow().get(digest) {
             return Some(state);
         }
-        let cache = self.cache.as_ref()?;
-        let bytes = self.files.read(&cache.join(digest.to_string())).ok()?;
+        let bytes = self.cache.as_ref()?.state(digest)?;
         if format::digest(&bytes) != *digest {
             return None;
         }
@@ -3854,16 +3885,9 @@ impl<F: Filesystem> Store<F> {
         self.states
             .borrow_mut()
             .hold(found, std::sync::Arc::new(State::clone(state)));
-        let Some(cache) = &self.cache else {
-            return;
-        };
-        let path = cache.join(found.to_string());
-        // `create_new`, so two commands racing to cache one state cannot meet
-        // half a file: the loser's write fails and the bytes were identical
-        // anyway. The directory may be missing — nothing makes it but this,
-        // and a person is free to delete it — so it is made first.
-        let _ = self.files.create_directory(cache);
-        let _ = self.files.create_new(&path, text.as_bytes());
+        if let Some(cache) = &self.cache {
+            cache.keep_state(&found, text.as_bytes());
+        }
     }
 
     /// Empty the cache, and say nothing about it.
@@ -3883,7 +3907,7 @@ impl<F: Filesystem> Store<F> {
         self.states.borrow_mut().clear();
         self.settled.borrow_mut().clear();
         if let Some(cache) = &self.cache {
-            clear_states(&self.files, cache);
+            cache.forget_states();
         }
     }
 
@@ -4434,7 +4458,7 @@ impl<F: Filesystem> Store<F> {
     /// photograph is the only one that has to exist, so it is read once,
     /// hashed on the way past, and written where the revision will name it.
     /// `id` is what the file was already found to hash to — by
-    /// `cache/working.txt` or by a read of its own — and a file that no longer
+    /// what a host kept of the folder or by a read of its own — and a file that no longer
     /// hashes to it is reported rather than filed.
     ///
     /// `files` is where `from` is, which need not be where this store is.
@@ -4726,29 +4750,6 @@ impl<F: Filesystem> Store<F> {
 }
 
 /// One of the store's directories, joined with a name that may carry `/`.
-/// Remove every state a cache directory holds, which is
-/// [`Store::clear_cache`] for a caller that has the directory and no store:
-/// the catalogue pass, which finds a forgetting document the states were
-/// derived before.
-///
-/// The catalogues stay. They say where bytes are and what forgets what,
-/// never what a file read, and the pass is what keeps them true.
-fn clear_states<F: Filesystem + ?Sized>(files: &F, cache: &Path) {
-    let Ok(entries) = files.entries(cache) else {
-        return;
-    };
-    for entry in entries {
-        if entry.kind == fs::Kind::File
-            // A person's own note in the cache directory is not a cache
-            // entry: an entry is named by a digest and nothing else is.
-            && let Some(name) = entry.path.file_name().and_then(|name| name.to_str())
-            && name.parse::<RevisionId>().is_ok()
-        {
-            let _ = files.remove_file(&entry.path);
-        }
-    }
-}
-
 /// Delete the `cache/` a store written before decision 0078 kept inside
 /// itself, and say nothing about it.
 ///

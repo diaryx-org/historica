@@ -1040,6 +1040,34 @@ depend on each other in.
   the rest of the command, in memory and bounded, and emptied wherever the
   cache is. Answers and what is on disk are unchanged.
 
+- [0095 — A set ends in one flush](0095-a-set-ends-in-one-flush.md)
+  0075's push per file and barrier per set was measured on Apple, where a
+  push hands bytes over and returns. On Linux a push is `fsync(2)`, which
+  waits for the drive, and a capture paid two per payload. On Linux `Disk`
+  now creates without flushing, marks the filesystem as owing a flush, and
+  pays every debt with one `syncfs(2)` at the barrier or before the next
+  naming write. The first capture of 5,000 files went from 31 s to 0.3 s.
+  What a crash can leave is 0075's, unchanged.
+
+- [0096 — The library keeps nothing](0096-the-library-keeps-nothing.md)
+  0078 let a host say where caches go, and left the library owning five
+  file formats and the rules for reading them back. The library now keeps
+  nothing between commands, and is built and measured for that path. A host
+  keeps what it wants through the `Cache` trait, which speaks in library
+  types; the hashes, stamp checks and racy-mtime rule that keep a cache from
+  changing an answer stay in the library. `Store` takes the cache as a type
+  parameter, and the command line's own is `Directory`, writing the formats
+  it always did.
+
+- [0097 — A merge takes a file from a parent](0097-a-merge-takes-a-file-from-a-parent.md)
+  A device without the bytes of the version a join chooses for a contested
+  photograph could not record the join, so a replica could stay diverged for
+  good. `Recording::taking` names a parent for such a file, and the merge
+  states it as that parent does: its digest and its size, which is the
+  revision a device holding the bytes writes, byte for byte. The choice
+  stays the caller's; `Store::stated_by` says when each side last changed
+  the file.
+
 Not a decision, but the evaluation one of them rests on:
 [`docs/loro.md`](../loro.md) — the initial Loro evaluation, and the conditions
 that would reverse it.

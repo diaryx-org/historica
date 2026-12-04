@@ -419,6 +419,42 @@ fn log_over_a_range_composes_with_the_filters() {
 
 /// Both ends are said outright, and the refusal prints what to type instead.
 #[test]
+fn log_parses_what_it_reaches_and_refuses_a_broken_revision_there() {
+    let directory = store_from("log-parses-what-it-reaches", "tree");
+    // A second root whose graph facts read and whose moment does not: opening
+    // the store takes it (decision 0061 defers the value), and only a command
+    // that wants its `when` finds out. It sorts behind every head that has a
+    // moment, so a listing stopped after one entry never reaches it.
+    fs::write(
+        directory.join("history/revisions/broken.rev.txt"),
+        "historica\nchange zyxwvutsrqponmlkzyxwvuts\nauthor Someone <someone@example.com>\n\
+         when the day before yesterday\n\nA moment nobody can read\n",
+    )
+    .unwrap();
+
+    let one = run(&directory, &["log", "--limit", "1"]);
+    assert!(
+        one.status.success(),
+        "{}",
+        String::from_utf8_lossy(&one.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&one.stdout).is_empty());
+
+    let all = run(&directory, &["log"]);
+    assert!(!all.status.success());
+    assert!(
+        all.stdout.is_empty(),
+        "nothing is printed before the refusal: {}",
+        String::from_utf8_lossy(&all.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&all.stderr).contains("broken.rev.txt"),
+        "{}",
+        String::from_utf8_lossy(&all.stderr)
+    );
+}
+
+#[test]
 fn log_refuses_a_range_missing_an_end() {
     let directory = store_from("log-range-refusals", "tree");
 

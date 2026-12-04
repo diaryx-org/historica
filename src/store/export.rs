@@ -132,6 +132,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::cache::Cache;
 use crate::core::RevisionId;
 use crate::format::{Mode, Piece, RevisionDocument};
 #[cfg(feature = "disk")]
@@ -380,7 +381,7 @@ pub struct Exported {
     pub files: Vec<String>,
 }
 
-impl<F: Filesystem> Store<F> {
+impl<F: Filesystem, C: Cache> Store<F, C> {
     /// What exporting `target` would write, without writing anything.
     pub fn export_plan(&self, target: &RevisionId) -> Result<ExportPlan, ExportError> {
         if !Store::check_on(self.filesystem(), self.root()).is_ok() {
@@ -1080,7 +1081,7 @@ pub struct ExportedFiles {
     pub folded: Vec<String>,
 }
 
-impl<F: Filesystem> Store<F> {
+impl<F: Filesystem, C: Cache> Store<F, C> {
     /// Refuse a target whose folder holds files of bytes this store does not.
     ///
     /// The proposal *Bytes held elsewhere*. `update` leaves such a path

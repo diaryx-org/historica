@@ -10,11 +10,12 @@ use std::fmt;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use cache::Store;
 use historica::format::Timestamp;
 use historica::record::{Kinds, Restriction, survey};
 use historica::store::{
     Bookmark, Content, Extent, Forgetting, HEADER_FILE, MutableConflict, Name, Placement,
-    STORE_DIR, Store, StoreError,
+    STORE_DIR, StoreError,
 };
 use historica::working::{Pattern, Rule, SKIPPED_DIR, Scope};
 use historica::wrote::{self, Line, Statement};
@@ -516,7 +517,7 @@ fn init(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
         )));
     }
 
-    let store = Store::init(directory.join(STORE_DIR))?;
+    let store = historica::store::Store::init(directory.join(STORE_DIR))?;
     let root = store
         .root()
         .canonicalize()
@@ -546,7 +547,7 @@ fn check(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
         )));
     }
 
-    let report = Store::check(&root);
+    let report = historica::store::Store::check(&root);
     // Canonical for the report's last line: `check .` should name the store,
     // not repeat the punctuation that found it.
     let shown = root.canonicalize().unwrap_or(root);
@@ -611,7 +612,7 @@ fn prune(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
     // Decision 0013: prune refuses to run on a store `check` calls broken.
     // Deletion is the one act that must not be aimed by files that cannot be
     // trusted, and notes never fail here as they never fail anywhere.
-    let report = Store::check(&root);
+    let report = historica::store::Store::check(&root);
     if !report.is_ok() {
         return Err(Failure::error(
             "this store does not pass `check`, and prune deletes nothing from \
@@ -689,7 +690,7 @@ fn receive(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
     let mut here = cache::open(&root)?;
     // Read and never written, and perhaps on a drive this machine sees once:
     // nothing is kept for it.
-    let there = Store::open(named(base, &source))?;
+    let there = historica::store::Store::open(named(base, &source))?;
 
     if dry_run {
         let plan = here
@@ -1105,16 +1106,16 @@ fn log(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
 
     // Decision 0061: an author, a moment and a message all live in the part of
     // a document that opening the store no longer reads, so `log` is where
-    // they are parsed. Every document it covers is held to the parser here,
+    // they are parsed. Every document it reaches is held to the parser here,
     // before a byte is printed — a history rendered with a revision quietly
-    // missing from it would be the tool disagreeing with the files.
-    for id in &shown {
-        store.get(id)?;
-    }
+    // missing from it would be the tool disagreeing with the files. What it
+    // reaches is what it prints and what it tested to choose them, so a limit
+    // is also a limit on the parsing.
+    let chosen = render::chosen(&store, &shown, &filter)?;
     if fields {
-        return printing(|out| render::fields(out, &store, &shown, &filter));
+        return printing(|out| render::fields(out, &store, &chosen));
     }
-    printing(|out| render::log(out, &store, &shown, &filter))
+    printing(|out| render::log(out, &store, &chosen, &filter))
 }
 
 /// The revision a target argument names, where it named one at all.

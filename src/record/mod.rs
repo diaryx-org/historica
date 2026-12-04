@@ -16,6 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::cache::Cache;
 use crate::core::{ChangeId, FileId, RevisionId};
 use crate::diff::{diff, resolve};
 use crate::format::{
@@ -428,6 +429,25 @@ pub struct Recording {
     pub at: Vec<(FileId, String)>,
     /// Contested byte payloads a person explicitly accepts from the folder.
     pub accepted: BTreeSet<String>,
+    /// Contested files of bytes a merge takes whole from one of its parents,
+    /// by path, whether or not the folder holds the bytes.
+    ///
+    /// Decision 0097. A merge whose parents state different bytes for one
+    /// file owes a choice (0008), and [`Recording::accepted`] makes it from the
+    /// folder, which needs the chosen bytes to be there. A path named here is
+    /// stated as the named parent states it: its payload's digest and its
+    /// size, which are exactly the lines a recorder holding those bytes would
+    /// write. So the revision is the same, byte for byte, on a device that
+    /// holds the bytes and on one where they are held elsewhere. Naming a path
+    /// here is accepting it.
+    ///
+    /// The parent must be one of [`Recording::parents`], the path a file of
+    /// bytes those parents contest, and the parent's statement of it must give
+    /// a size (decision 0083). A folder that holds the path must hold the
+    /// chosen bytes. Which parent to take is the caller's;
+    /// [`Store::stated_by`] says which revision last stated a file, for a
+    /// caller that chooses by when.
+    pub taking: BTreeMap<String, RevisionId>,
     /// Which paths to look at, where a person named some.
     pub only: Restriction,
     /// Which kind a file being added is, where a person said rather than let
@@ -606,8 +626,8 @@ fn restricted(
 /// own. What a person stated — the parents, the renames, where a contested
 /// file goes, and which paths to look at — is passed in, because those are the
 /// things that cannot be observed.
-pub fn survey<F: Filesystem>(
-    store: &Store<F>,
+pub fn survey<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     working: &Working<F>,
     parents: &[RevisionId],
     moves: &[(String, String)],
@@ -625,8 +645,8 @@ pub fn survey<F: Filesystem>(
 /// What a file of bytes the folder lacks means is a question about the
 /// revision the folder was laid out from, since `update` left it out there.
 #[allow(clippy::too_many_arguments)]
-fn survey_laid<F: Filesystem>(
-    store: &Store<F>,
+fn survey_laid<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     working: &Working<F>,
     parents: &[RevisionId],
     moves: &[(String, String)],
@@ -964,7 +984,7 @@ fn survey_laid<F: Filesystem>(
                 continue;
             }
             // Read, and then asked again: what the folder holds is what the
-            // read found, whatever `cache/working.txt` said about it. So a
+            // read found, whatever a host's catalogue said about it. So a
             // catalogue that was wrong about this file costs this one read and
             // states nothing. Decision 0067: the read is a hash of the pieces,
             // so a changed photograph is settled without a copy of it existing
@@ -1268,8 +1288,11 @@ fn survey_laid<F: Filesystem>(
     // asked. A survey that wrote after every question would rewrite the whole
     // catalogue once per file, which is quadratic in the size of the folder —
     // and a survey that never wrote one would leave the next command doing
-    // exactly this work again.
-    working.remember();
+    // exactly this work again. Kept where the store keeps its own, which is
+    // the one place a host has said this folder's records belong.
+    if let Some(cache) = store.cache() {
+        working.remember(cache);
+    }
     Ok(survey)
 }
 
@@ -1365,8 +1388,8 @@ enum Joined {
 ///
 /// Decision 0081's comparison, made of each parent in turn. `false` wherever
 /// one of them states no single digest, which leaves the file to the reader.
-fn unchanged_by_digest<F: Filesystem>(
-    store: &Store<F>,
+fn unchanged_by_digest<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     parents: &[RevisionId],
     file: &FileId,
     found: RevisionId,
@@ -1385,8 +1408,8 @@ fn unchanged_by_digest<F: Filesystem>(
 /// reference-following — rather than from the walk, because "where the
 /// parents' states for a file are identical" is a claim about what each side
 /// *is*, which is exactly what the reader answers.
-fn joined_content<F: Filesystem>(
-    store: &Store<F>,
+fn joined_content<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     parents: &[RevisionId],
     file: &FileId,
 ) -> Result<Joined, RecordError> {
@@ -1429,8 +1452,8 @@ fn joined_content<F: Filesystem>(
 /// memory to confirm what two numbers said would be the arithmetic done twice.
 ///
 /// `tree` is the one the parents leave, which the survey has already merged.
-fn renames<F: Filesystem>(
-    store: &Store<F>,
+fn renames<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     parents: &[RevisionId],
     tree: &Tree,
     dropped: &BTreeMap<FileId, String>,
@@ -1484,13 +1507,84 @@ fn renames<F: Filesystem>(
 ///
 /// The survey with an identifier minted per added path, which is the whole of
 /// the difference between describing a folder and recording one.
-pub fn plan<F: Filesystem>(
-    store: &Store<F>,
+pub fn plan<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     working: &Working<F>,
     recording: &Recording,
     entropy: &mut impl Entropy,
 ) -> Result<Plan, RecordError> {
     plan_with(store, working, recording, entropy, &BTreeMap::new(), None)
+}
+
+/// Decision 0097: state each contested file of bytes [`Recording::taking`]
+/// names as the parent it names states it.
+///
+/// What is written is a `bytes` line with the parent's digest and a `size`
+/// line with its size, which is what [`survey`] would have put in
+/// `edited` had the folder held those bytes. So nothing here depends on the
+/// bytes being anywhere, and the revision is the one a device holding them
+/// writes. Where the folder does hold the path, it must hold the chosen
+/// bytes, and the survey already states them.
+fn take<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
+    working: &Working<F>,
+    recording: &Recording,
+    surveyed: &mut Survey,
+) -> Result<(), RecordError> {
+    for (path, parent) in &recording.taking {
+        let refuse = |reason| {
+            Err(RecordError::NotTaken {
+                path: path.clone(),
+                reason,
+            })
+        };
+        if !recording.parents.contains(parent) {
+            return refuse(NotTaken::NotAParent(*parent));
+        }
+        let Some(file) = surveyed.held.get(path).copied() else {
+            return refuse(NotTaken::NotContested);
+        };
+        if !surveyed.contested_bytes.contains(path) {
+            return refuse(NotTaken::NotContested);
+        }
+        // The parent's own statement, which in a parent is never contested:
+        // 0008's divergence is between parents, not within one.
+        let stated = store.tree(parent)?.entry(&file).cloned();
+        let Some((payload, size)) = stated
+            .filter(|entry| entry.kind == Kind::Whole)
+            .and_then(|entry| Some((entry.payload?, entry.size)))
+        else {
+            return refuse(NotTaken::NotContested);
+        };
+        // A recorder holding the bytes counts them and writes a size. One
+        // stated before sizes were (0083) gives nothing to write here, and a
+        // revision without the line would not be that recorder's revision.
+        let Some(size) = size else {
+            return refuse(NotTaken::Unsized);
+        };
+        if working.holds(path) {
+            match surveyed.edited.get(path) {
+                Some(Change::Whole { payload: found, .. }) if *found == payload => continue,
+                _ => return refuse(NotTaken::FolderDisagrees),
+            }
+        }
+        // Bytes a forgetting destroyed are not elsewhere: nothing holds them,
+        // and stating them again would undo 0014's promise in a new revision.
+        if !store.holds_payload(&payload)? && !store.held_elsewhere(&payload)? {
+            return refuse(NotTaken::Forgotten);
+        }
+        // The survey read the folder's silence as dropping the file, which
+        // is what `--accept` alone would do. Taken, it is stated instead.
+        surveyed.dropped.remove(&file);
+        surveyed.edited.insert(
+            path.clone(),
+            Change::Whole {
+                payload,
+                size: Some(size),
+            },
+        );
+    }
+    Ok(())
 }
 
 /// The same, keeping identifiers a rewritten revision already minted.
@@ -1502,8 +1596,8 @@ pub fn plan<F: Filesystem>(
 /// every amendment. `kept` is that predecessor's `add` lines, by path, and
 /// minting happens only for a path it does not name. `laid` is that
 /// predecessor, which the folder holds.
-fn plan_with<F: Filesystem>(
-    store: &Store<F>,
+fn plan_with<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     working: &Working<F>,
     recording: &Recording,
     entropy: &mut impl Entropy,
@@ -1545,9 +1639,12 @@ fn plan_with<F: Filesystem>(
             paths: surveyed.emptied.clone(),
         });
     }
+    let mut surveyed = surveyed;
+    take(store, working, recording, &mut surveyed)?;
     let unaccepted: Vec<String> = surveyed
         .contested_bytes
-        .difference(&recording.accepted)
+        .iter()
+        .filter(|path| !recording.accepted.contains(*path) && !recording.taking.contains_key(*path))
         .cloned()
         .collect();
     if !unaccepted.is_empty() {
@@ -1647,8 +1744,8 @@ fn plan_with<F: Filesystem>(
 /// An interrupted record therefore leaves operation documents nothing points
 /// at, which `check` reports as a note, rather than a revision naming a
 /// document that is not there, which it reports as an error.
-pub fn record<F: Filesystem>(
-    store: &mut Store<F>,
+pub fn record<F: Filesystem, C: Cache>(
+    store: &mut Store<F, C>,
     working: &Working<F>,
     recording: &Recording,
     entropy: &mut impl Entropy,
@@ -1749,8 +1846,8 @@ pub fn record<F: Filesystem>(
 ///
 /// The refusals decision 0023 names happen here, so `--dry-run` meets them at
 /// the same moment the real thing would.
-pub fn amendment_plan<F: Filesystem>(
-    store: &Store<F>,
+pub fn amendment_plan<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     working: &Working<F>,
     amendment: &Amendment,
     entropy: &mut impl Entropy,
@@ -1764,8 +1861,8 @@ pub fn amendment_plan<F: Filesystem>(
 /// recorded, and the parents are the amended revision's; `revised` is now;
 /// everything else is worked out again from the folder against those parents,
 /// by the survey `record` performs for the same reason.
-pub fn amend<F: Filesystem>(
-    store: &mut Store<F>,
+pub fn amend<F: Filesystem, C: Cache>(
+    store: &mut Store<F, C>,
     working: &Working<F>,
     amendment: &Amendment,
     entropy: &mut impl Entropy,
@@ -1824,8 +1921,8 @@ pub fn amend<F: Filesystem>(
 /// The plan reaches exactly what this rewrite stranded. A half-delivered
 /// rewrite somebody else's transport left in the store is `carry`'s to
 /// repair, and sweeping it into this act would make one command mean two.
-fn carrying_for<F: Filesystem>(
-    store: &mut Store<F>,
+fn carrying_for<F: Filesystem, C: Cache>(
+    store: &mut Store<F, C>,
     document: &RevisionDocument,
 ) -> Result<carry::CarryPlan, RecordError> {
     let provisional = store.provisionally(document);
@@ -1848,8 +1945,8 @@ struct Rewrite {
     previous: RevisionDocument,
 }
 
-fn rewrite<F: Filesystem>(
-    store: &Store<F>,
+fn rewrite<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     working: &Working<F>,
     amendment: &Amendment,
     entropy: &mut impl Entropy,
@@ -1919,7 +2016,10 @@ fn rewrite<F: Filesystem>(
 /// it touches the folder: decision 0059 makes `amend` a reword where this is
 /// not empty, and a reword that renamed a file on disk before refusing would
 /// have rearranged a repository to say no.
-pub fn standing_on<F: Filesystem>(store: &Store<F>, revision: &RevisionId) -> Vec<RevisionId> {
+pub fn standing_on<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
+    revision: &RevisionId,
+) -> Vec<RevisionId> {
     store
         .revisions()
         .filter(|(_, held)| held.parents.contains(revision))
@@ -1932,8 +2032,8 @@ pub fn standing_on<F: Filesystem>(store: &Store<F>, revision: &RevisionId) -> Ve
 /// Superseding a revision something already superseded would leave one piece
 /// of work rewritten twice, which is the divergence `carry` refuses to choose
 /// between — manufactured here rather than received.
-fn already_rewritten<F: Filesystem>(
-    store: &Store<F>,
+fn already_rewritten<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     revision: &RevisionId,
 ) -> Result<(), RecordError> {
     let successors: Vec<RevisionId> = store
@@ -1959,8 +2059,8 @@ fn already_rewritten<F: Filesystem>(
 /// named again exactly as the predecessor named them, which is what makes the
 /// carries a reword forces verbatim: no base moves, so the stack re-digests
 /// and not one operation document is written.
-fn reword<F: Filesystem>(
-    store: &Store<F>,
+fn reword<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     amendment: &Amendment,
     standing: Vec<RevisionId>,
 ) -> Result<Rewrite, RecordError> {
@@ -2017,8 +2117,8 @@ fn reword<F: Filesystem>(
 /// anything reads the folder: a revision this store does not hold, and one
 /// something has already rewritten. A revision work stands on is no longer
 /// among them — it is a reword, decided one level up in [`rewrite`].
-fn rewriting<F: Filesystem>(
-    store: &Store<F>,
+fn rewriting<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     amendment: &Amendment,
 ) -> Result<(RevisionDocument, Recording, BTreeMap<String, FileId>), RecordError> {
     let previous = store
@@ -2079,6 +2179,7 @@ fn rewriting<F: Filesystem>(
         // Decision 0023: an amendment restates the whole of what its
         // predecessor said, so there is no half of the folder it could be
         // asked about.
+        taking: std::collections::BTreeMap::new(),
         only: Restriction::Everything,
         kinds,
         // 0023 again, and 0065: a writer that cannot read a header must not
@@ -2107,8 +2208,8 @@ fn rewriting<F: Filesystem>(
 /// down: a tombstone standing where a merge stood would keep both parents
 /// and drop the resolution that joined them, leaving every descendant owing
 /// an agreement nothing recomputed.
-pub fn abandonment_plan<F: Filesystem>(
-    store: &Store<F>,
+pub fn abandonment_plan<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     revision: &RevisionId,
     only: bool,
 ) -> Result<Vec<RevisionId>, RecordError> {
@@ -2189,8 +2290,8 @@ pub fn abandonment_plan<F: Filesystem>(
 /// the ancestry with nothing to undo. Its change is minted rather than
 /// reused, which is what makes the old change `Abandoned` rather than merely
 /// empty.
-pub fn abandon<F: Filesystem>(
-    store: &mut Store<F>,
+pub fn abandon<F: Filesystem, C: Cache>(
+    store: &mut Store<F, C>,
     abandoning: &Abandoning,
     entropy: &mut impl Entropy,
 ) -> Result<Abandoned, RecordError> {
@@ -2372,8 +2473,8 @@ fn content_of(plan: &Plan) -> Content {
 /// store at this moment, hashed on the way past, and never assembled. That is
 /// why this takes the working copy — the survey said which digest each file
 /// holds, and the file holding it is still where the survey found it.
-fn file_content<F: Filesystem>(
-    store: &mut Store<F>,
+fn file_content<F: Filesystem, C: Cache>(
+    store: &mut Store<F, C>,
     working: &Working<F>,
     plan: &Plan,
     content: &Content,
@@ -2404,6 +2505,14 @@ fn file_content<F: Filesystem>(
                     .paths
                     .get(file)
                     .ok_or(RecordError::NoPathForContent { file: *file })?;
+                // Decision 0097: a file a merge took from a parent without
+                // the folder holding it. The store holds those bytes already,
+                // or they are held elsewhere, and either way there is nothing
+                // here to file: which payloads a store holds is not part of
+                // what the revision says.
+                if !working.holds(at) {
+                    continue;
+                }
                 let on_disk = working.on_disk(at);
                 store.insert_payload_from(
                     working.filesystem(),
@@ -2440,6 +2549,23 @@ fn one_file_at(placed: &BTreeMap<FileId, String>, path: &str) -> Result<FileId, 
             files: several.to_vec(),
         }),
     }
+}
+
+/// Why a path [`Recording::taking`] names cannot be taken. Decision 0097.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotTaken {
+    /// The revision named is not one of the merge's parents.
+    NotAParent(RevisionId),
+    /// The path is not a file of bytes the parents state differently.
+    NotContested,
+    /// The folder holds the path, and holds other bytes there.
+    FolderDisagrees,
+    /// The parent's statement gives no size (decision 0083), so a recorder
+    /// holding the bytes would write a line this one cannot.
+    Unsized,
+    /// The bytes were forgotten (decision 0014), and nothing holds them.
+    Forgotten,
 }
 
 /// Why nothing was recorded.
@@ -2607,6 +2733,13 @@ pub enum RecordError {
     NothingToAccept {
         /// Every unnecessary path.
         paths: Vec<String>,
+    },
+    /// A path [`Recording::taking`] names that cannot be taken as asked.
+    NotTaken {
+        /// The path.
+        path: String,
+        /// Why.
+        reason: NotTaken,
     },
     /// Paths the folder holds that the format cannot take.
     ///
@@ -2984,6 +3117,31 @@ impl fmt::Display for RecordError {
                     .map(|path| format!("\n  --accept {path}"))
                     .collect::<String>()
             ),
+            RecordError::NotTaken { path, reason } => match reason {
+                NotTaken::NotAParent(parent) => write!(
+                    f,
+                    "`{path}` is to be taken from {}, which is not a parent of this merge",
+                    parent.abbreviate(12)
+                ),
+                NotTaken::NotContested => write!(
+                    f,
+                    "`{path}` is not a file of bytes this merge's parents state differently, \
+                     so there is nothing to take"
+                ),
+                NotTaken::FolderDisagrees => write!(
+                    f,
+                    "the folder holds other bytes at `{path}` than the version to be taken"
+                ),
+                NotTaken::Unsized => write!(
+                    f,
+                    "the version of `{path}` to be taken was stated without a size, so only \
+                     a folder holding its bytes can state it again"
+                ),
+                NotTaken::Forgotten => write!(
+                    f,
+                    "the version of `{path}` to be taken was forgotten, and nothing holds it"
+                ),
+            },
             RecordError::NothingToAccept { paths } => write!(
                 f,
                 "{}; remove the unnecessary acceptance:{}",

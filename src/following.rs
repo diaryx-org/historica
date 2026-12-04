@@ -15,6 +15,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use crate::cache::Cache;
 use crate::core::{History, RevisionId};
 use crate::format::RevisionDocument;
 use crate::fs::Filesystem;
@@ -72,7 +73,7 @@ impl Following {
     ///
     /// A document that will not parse names no writer, so a rule that reads
     /// one does not accept it. [`Following::Everything`] never parses.
-    fn accepts<F: Filesystem>(&self, store: &Store<F>, id: &RevisionId) -> bool {
+    fn accepts<F: Filesystem, C: Cache>(&self, store: &Store<F, C>, id: &RevisionId) -> bool {
         let read = || store.get(id).ok().flatten();
         match self {
             Self::Everything => true,
@@ -82,7 +83,7 @@ impl Following {
     }
 
     /// The heads of this store under this rule, and the tips it holds.
-    pub fn heads<F: Filesystem>(&self, store: &Store<F>) -> Heads {
+    pub fn heads<F: Filesystem, C: Cache>(&self, store: &Store<F, C>) -> Heads {
         let history = store.history();
         let followed = self.followed(store, &history);
         Heads::derive(&history, followed)
@@ -95,7 +96,11 @@ impl Following {
     /// without being asked about, so only revisions above every accepted one
     /// are read in full, and decision 0061's causal read stays the path the
     /// rest of the store takes.
-    fn followed<F: Filesystem>(&self, store: &Store<F>, history: &History) -> BTreeSet<RevisionId> {
+    fn followed<F: Filesystem, C: Cache>(
+        &self,
+        store: &Store<F, C>,
+        history: &History,
+    ) -> BTreeSet<RevisionId> {
         if matches!(self, Self::Everything) {
             return history.iter().map(|revision| revision.id).collect();
         }

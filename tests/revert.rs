@@ -33,6 +33,7 @@ fn recording(parents: Vec<RevisionId>, message: &str, only: Restriction) -> Reco
         moves: Vec::new(),
         at: Vec::new(),
         accepted: BTreeSet::new(),
+        taking: Default::default(),
         only,
         kinds: Default::default(),
         extensions: Default::default(),

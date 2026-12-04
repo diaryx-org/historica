@@ -13,10 +13,11 @@
 //! person did not fetch from first.
 
 use historica::core::RevisionId;
-use historica::store::{Store, TextElsewhere};
+use historica::store::TextElsewhere;
 use historica::working::Working;
 
-use super::{Failure, cache};
+use super::Failure;
+use super::cache::{self, Store};
 
 /// The file in a store's cache directory that names the copy it last fetched
 /// from.
@@ -25,15 +26,15 @@ const SOURCE: &str = "source.txt";
 /// Remember `url` as the copy this store last fetched from. A failure is
 /// ignored, as every failure to keep a cache is: the cost is a refusal later.
 pub fn remember_source(store: &Store, url: &str) {
-    if let Some(cache) = store.cache_directory() {
-        let _ = std::fs::create_dir_all(cache);
-        let _ = std::fs::write(cache.join(SOURCE), format!("{url}\n"));
+    if let Some(cache) = cache::directory(store) {
+        let _ = std::fs::create_dir_all(cache.path());
+        let _ = std::fs::write(cache.path().join(SOURCE), format!("{url}\n"));
     }
 }
 
 /// The copy this store last fetched from, where the cache still says.
 pub fn remembered_source(store: &Store) -> Option<String> {
-    let text = std::fs::read_to_string(store.cache_directory()?.join(SOURCE)).ok()?;
+    let text = std::fs::read_to_string(cache::directory(store)?.path().join(SOURCE)).ok()?;
     let url = text.trim();
     (!url.is_empty()).then(|| url.to_owned())
 }

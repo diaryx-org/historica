@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::cache::Cache;
 use crate::core::RevisionId;
 use crate::fs::{Entry, Filesystem};
 
@@ -43,7 +44,7 @@ impl Pruned {
     }
 }
 
-impl<F: Filesystem> Store<F> {
+impl<F: Filesystem, C: Cache> Store<F, C> {
     /// What `prune` would remove, without removing anything.
     ///
     /// `prune` acts on exactly this, so `--dry-run` and the real thing can

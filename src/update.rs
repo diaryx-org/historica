@@ -29,6 +29,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::cache::Cache;
 use crate::core::{FileId, RevisionId};
 use crate::following::Following;
 use crate::format::{LinkTarget, Mode};
@@ -531,9 +532,9 @@ fn host_separators(spelling: &str) -> String {
 
 /// The bytes of a regular file at a path, where this store holds what some
 /// revision records there, or why they may not be written over.
-fn recorded_at<F: Filesystem, G: Filesystem>(
+fn recorded_at<F: Filesystem, G: Filesystem, C: Cache>(
     working: &Working<G>,
-    recorded: &RecordedBytes<'_, F>,
+    recorded: &RecordedBytes<'_, F, C>,
     path: &str,
 ) -> Result<Result<RevisionId, &'static str>, UpdateError> {
     if !working.holds(path) || working.is_link(path) {
@@ -553,9 +554,9 @@ fn recorded_at<F: Filesystem, G: Filesystem>(
 /// of bytes. A `file:` target is materialised at the revision that stated it,
 /// because that is where the target's path was what it was — the same
 /// arithmetic `update` does now, done then.
-fn recorded_link<F: Filesystem>(
-    store: &Store<F>,
-    recorded: &RecordedBytes<'_, F>,
+fn recorded_link<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
+    recorded: &RecordedBytes<'_, F, C>,
     path: &str,
     held: &str,
 ) -> Result<bool, UpdateError> {
@@ -594,8 +595,8 @@ fn recorded_link<F: Filesystem>(
 ///
 /// Which revisions are heads is the copy's rule, `following` (decision 0086):
 /// held work is never given to the folder.
-pub fn plan<F: Filesystem, G: Filesystem>(
-    store: &Store<F>,
+pub fn plan<F: Filesystem, G: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     working: &Working<G>,
     repository: &Path,
     target: &RevisionId,
@@ -627,8 +628,8 @@ pub fn plan<F: Filesystem, G: Filesystem>(
 /// A store with no revisions, or with more than one tip, answers `false`:
 /// neither is a folder an export left, and the recoverable way to be wrong
 /// about somebody's folder is to refuse to touch it.
-pub(crate) fn undisturbed<F: Filesystem, G: Filesystem>(
-    store: &Store<F>,
+pub(crate) fn undisturbed<F: Filesystem, G: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     working: &Working<G>,
     repository: &Path,
 ) -> Result<bool, UpdateError> {
@@ -674,8 +675,8 @@ pub(crate) fn undisturbed<F: Filesystem, G: Filesystem>(
 /// states about the tree is stated here too, the `skip` rules included: a
 /// caller reading that directory back through the origin's rules would not be
 /// offered a file one covers, and would record its absence as a deletion.
-pub fn plan_into<F: Filesystem, G: Filesystem>(
-    store: &Store<F>,
+pub fn plan_into<F: Filesystem, G: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     into: &Working<G>,
     directory: &Path,
     target: &RevisionId,
@@ -711,8 +712,8 @@ pub fn plan_into<F: Filesystem, G: Filesystem>(
 /// Applied with [`apply`] *before* [`Store::evict`], so that an interruption
 /// leaves the store holding what the folder no longer does, which is a folder
 /// `update` fills again, rather than the other way round.
-pub fn plan_eviction<F: Filesystem, G: Filesystem>(
-    store: &Store<F>,
+pub fn plan_eviction<F: Filesystem, G: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     working: &Working<G>,
     payloads: &BTreeSet<RevisionId>,
 ) -> Result<Update, UpdateError> {
@@ -780,8 +781,8 @@ pub(crate) enum Overwrite {
 /// the folder's current bytes are explained by exactly the revisions being
 /// withdrawn, and decision 0030's overwrite rule reads them while they are
 /// still there. Nothing writes a position anywhere, here or there.
-pub(crate) fn plan_at<F: Filesystem, G: Filesystem>(
-    store: &Store<F>,
+pub(crate) fn plan_at<F: Filesystem, G: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     working: &Working<G>,
     repository: &Path,
     target: &RevisionId,
@@ -1201,8 +1202,8 @@ fn set_mode<F: Filesystem + ?Sized>(
 /// planning and acting is left alone and reported, per decision 0025, and a
 /// written path is read back so that a folder folding two paths onto one file
 /// — decision 0027's case — is discovered and named rather than silent.
-pub fn apply<F: Filesystem, G: Filesystem>(
-    store: &Store<G>,
+pub fn apply<F: Filesystem, G: Filesystem, C: Cache>(
+    store: &Store<G, C>,
     working: &Working<F>,
     repository: &Path,
     update: &Update,
@@ -1451,8 +1452,8 @@ pub fn apply<F: Filesystem, G: Filesystem>(
 /// about the store's files, not about which tips of the graph are current;
 /// after a `prune` deletes the documents, the bytes stop counting, and a
 /// folder still holding them holds the last copy.
-struct RecordedBytes<'a, F> {
-    store: &'a Store<F>,
+struct RecordedBytes<'a, F, C> {
+    store: &'a Store<F, C>,
     ever_at: BTreeMap<&'a str, BTreeSet<FileId>>,
     overwrite: Overwrite,
 }
@@ -1469,8 +1470,8 @@ enum Standing {
     Unrecorded,
 }
 
-impl<'a, F: Filesystem> RecordedBytes<'a, F> {
-    fn over(store: &'a Store<F>, overwrite: Overwrite) -> Self {
+impl<'a, F: Filesystem, C: Cache> RecordedBytes<'a, F, C> {
+    fn over(store: &'a Store<F, C>, overwrite: Overwrite) -> Self {
         let mut ever_at: BTreeMap<&str, BTreeSet<FileId>> = BTreeMap::new();
         // A document that will not parse states no path anything is known to
         // have held, which leaves every path it named looking unrecorded —

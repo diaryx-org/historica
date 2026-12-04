@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::cache::Cache;
 use crate::core::{ChangeId, RevisionId};
 use crate::diff::diff;
 use crate::format::{OperationKind, RevisionDocument, Timestamp};
@@ -68,8 +69,8 @@ pub struct Squashed {
 /// Decision 0063's range: everything the tip has behind it that the base does
 /// not. Every refusal is here, so `--dry-run` meets each of them at the moment
 /// the real thing would.
-pub fn squash_plan<F: Filesystem>(
-    store: &Store<F>,
+pub fn squash_plan<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     base: &RevisionId,
     tip: &RevisionId,
 ) -> Result<Vec<RevisionId>, RecordError> {
@@ -207,8 +208,8 @@ fn instant(document: &RevisionDocument) -> Option<jiff::Timestamp> {
 /// change in the run is then squashed, 0001's word for it — and supersedes
 /// every revision in the run. What stood on the tip is carried onto it in
 /// the same act (0059), verbatim, since the two hold the same files.
-pub fn squash<F: Filesystem>(
-    store: &mut Store<F>,
+pub fn squash<F: Filesystem, C: Cache>(
+    store: &mut Store<F, C>,
     squashing: &Squashing,
     entropy: &mut impl Entropy,
 ) -> Result<Squashed, RecordError> {
@@ -341,7 +342,7 @@ pub fn squash<F: Filesystem>(
 
 /// The run's messages, in order, each once: what a squash says when nobody
 /// said anything else. Empty where the run said nothing, which 0002 allows.
-fn messages<F: Filesystem>(store: &Store<F>, run: &[RevisionId]) -> String {
+fn messages<F: Filesystem, C: Cache>(store: &Store<F, C>, run: &[RevisionId]) -> String {
     let mut said: Vec<&str> = Vec::new();
     for id in run {
         let Ok(Some(held)) = store.get(id) else {
@@ -364,8 +365,8 @@ fn messages<F: Filesystem>(store: &Store<F>, run: &[RevisionId]) -> String {
 /// to its content at the tip, which is 0007's diff; one being added states
 /// its lines outright, as 0017 has `record` do; bytes and links state what the
 /// tip states.
-fn stating<F: Filesystem>(
-    store: &Store<F>,
+fn stating<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     base: &RevisionId,
     tip: &RevisionId,
 ) -> Result<Plan, RecordError> {
@@ -477,8 +478,8 @@ fn lines(
 
 /// A squash's plan is the same answer whether asked for its own sake or
 /// before writing, and `--dry-run` wants it without a change minted.
-pub fn squash_statement<F: Filesystem>(
-    store: &Store<F>,
+pub fn squash_statement<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     base: &RevisionId,
     tip: &RevisionId,
 ) -> Result<Plan, RecordError> {

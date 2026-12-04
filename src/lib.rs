@@ -18,6 +18,7 @@
 #![cfg_attr(verus_keep_ghost, verifier::allow(autoderive_clone_without_spec))]
 
 mod ancestry;
+pub mod cache;
 
 #[cfg(verus_keep_ghost)]
 #[allow(unused_imports)]

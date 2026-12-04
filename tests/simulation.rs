@@ -55,6 +55,12 @@
 //! and `fetch` — the transports historica wrote, as opposed to the one it
 //! did not.
 
+/// The command line's [`historica::cache::Cache`], used here as the host a
+/// test opens a caching store with: the library keeps no cache of its own.
+#[path = "../cli/src/cli/cache/directory.rs"]
+#[allow(dead_code)]
+mod directory;
+use directory::Directory;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -656,7 +662,7 @@ impl historica::store::Source for Server {
     }
 }
 
-type SimStore = Store<Arc<Disk>>;
+type SimStore = Store<Arc<Disk>, Directory<Arc<Disk>>>;
 
 struct Replica {
     disk: Arc<Disk>,
@@ -751,8 +757,12 @@ impl World {
     }
 
     fn open(&self, at: usize) -> Result<SimStore, String> {
-        Store::open_caching_on(self.replicas[at].disk.clone(), STORE, CACHE)
-            .map_err(|error| format!("open: {error}"))
+        Store::open_caching_on(
+            self.replicas[at].disk.clone(),
+            STORE,
+            Some(Directory::on(self.replicas[at].disk.clone(), CACHE)),
+        )
+        .map_err(|error| format!("open: {error}"))
     }
 
     fn working(&self, at: usize, store: &SimStore) -> Result<Working<Arc<Disk>>, String> {
@@ -760,7 +770,7 @@ impl World {
             self.replicas[at].disk.clone(),
             Path::new(REPOSITORY),
             store.skipped(),
-            CACHE,
+            &Directory::on(self.replicas[at].disk.clone(), CACHE),
         )
         .map_err(|error| format!("working: {error}"))
     }
@@ -939,6 +949,7 @@ impl World {
             moves: Vec::new(),
             at: placed,
             accepted,
+            taking: std::collections::BTreeMap::new(),
             only: Restriction::Everything,
             kinds: Default::default(),
             extensions: Default::default(),
@@ -948,7 +959,7 @@ impl World {
         // or a success leaves behind, which the checks after it look at.
         let outcome = record(store, &working, &recording, &mut self.replicas[at].minting);
         self.count(message, &outcome);
-        working.remember();
+        working.remember(&Directory::on(self.replicas[at].disk.clone(), CACHE));
         Ok(())
     }
 
@@ -1392,7 +1403,7 @@ fn scrub(disk: &Disk, marks: &[String]) {
 /// `check` reports the difference as corruption. Until that task is closed,
 /// `ContentDisagrees`, `ResolvedWithoutDisagreement` and their kin in such a
 /// history are it, and `HISTORICA_SIMULATION_STRICT` reports them anyway.
-fn agreed_by_text(store: &SimStore) -> bool {
+fn agreed_by_text<C: historica::cache::Cache>(store: &Store<Arc<Disk>, C>) -> bool {
     for (_, revision) in store.revisions() {
         let parents: Vec<RevisionId> = revision.parents.iter().copied().collect();
         if parents.len() < 2 {
@@ -1494,7 +1505,7 @@ thread_local! {
 
 /// The heads a person works against: decision 0086's, under the rule that
 /// follows everything, which is every tip.
-fn current_heads(store: &SimStore) -> BTreeSet<RevisionId> {
+fn current_heads<C: historica::cache::Cache>(store: &Store<Arc<Disk>, C>) -> BTreeSet<RevisionId> {
     historica::following::Following::Everything
         .heads(store)
         .heads
@@ -1530,7 +1541,7 @@ struct Answers {
 }
 
 impl Answers {
-    fn of(store: &SimStore) -> Self {
+    fn of<C: historica::cache::Cache>(store: &Store<Arc<Disk>, C>) -> Self {
         let mut items = BTreeMap::new();
         let mut payloads = BTreeSet::new();
         let mut named = |label: String, heads: &[RevisionId], file: &FileId| {
@@ -1620,8 +1631,8 @@ impl Answers {
 
 /// What a reader prints for one file at one revision: its lines, or the
 /// bytes of its payload, or why there are none.
-fn shown(
-    store: &SimStore,
+fn shown<C: historica::cache::Cache>(
+    store: &Store<Arc<Disk>, C>,
     revision: &RevisionId,
     file: &FileId,
     payloads: &mut BTreeSet<RevisionId>,

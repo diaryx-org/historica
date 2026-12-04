@@ -6,6 +6,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use super::cache::Store;
 use historica::conflict;
 use historica::core::{FileId, RevisionId};
 use historica::format::{self, Mode};
@@ -17,7 +18,6 @@ use historica::record::{
     abandon as abandon_revision, abandonment_plan, amend as amend_revision, amendment_plan,
     check_restriction, identity, plan as plan_for, record as record_revision, standing_on,
 };
-use historica::store::Store;
 use historica::tree::{Kind, TreeContest};
 use historica::working::Working;
 
@@ -154,6 +154,7 @@ pub fn record(base: &Path, root: PathBuf, arguments: Vec<String>) -> Result<u8, 
         moves: moves.clone(),
         at: at.clone(),
         accepted: accepted.clone(),
+        taking: std::collections::BTreeMap::new(),
         only: only.clone(),
         kinds: kinds.clone(),
         // Decision 0065: the CLI records on historica's own behalf, and a
@@ -441,11 +442,7 @@ pub fn amend(root: PathBuf, arguments: Vec<String>) -> Result<u8, Failure> {
 /// The graph alone: `--dry-run` writes nothing, so it cannot hold the
 /// rewrite provisionally and plan against it. What it can say honestly is
 /// which revisions would be restated, which is the stack above the target.
-fn would_carry<F: historica::fs::Filesystem>(
-    store: &Store<F>,
-    revision: &RevisionId,
-    standing: &[RevisionId],
-) -> Vec<RevisionId> {
+fn would_carry(store: &Store, revision: &RevisionId, standing: &[RevisionId]) -> Vec<RevisionId> {
     let mut carrying: Vec<RevisionId> = standing.to_vec();
     let mut seen: BTreeSet<RevisionId> = carrying.iter().copied().collect();
     seen.insert(*revision);

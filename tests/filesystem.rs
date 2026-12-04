@@ -13,6 +13,12 @@
 //! file is where that would show, because a test that has to reach around the
 //! abstraction has found a hole in it.
 
+/// The command line's [`historica::cache::Cache`], used here as the host a
+/// test opens a caching store with: the library keeps no cache of its own.
+#[path = "../cli/src/cli/cache/directory.rs"]
+#[allow(dead_code)]
+mod directory;
+use directory::Directory;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -231,6 +237,7 @@ fn record_folder(
             moves: Vec::new(),
             at: Vec::new(),
             accepted: BTreeSet::new(),
+            taking: std::collections::BTreeMap::new(),
             only: Restriction::Everything,
             kinds: Default::default(),
             extensions: Default::default(),
@@ -825,14 +832,27 @@ fn a_folder_nobody_has_touched_is_not_read_a_second_time() {
         .expect("a picture");
     let root = record_at(&files, &mut store, Vec::new(), "a picture");
 
-    let working = Working::read_caching_on(files.clone(), Path::new(ROOT), store.skipped(), CACHE)
-        .expect("the folder in memory");
+    let working = Working::read_caching_on(
+        files.clone(),
+        Path::new(ROOT),
+        store.skipped(),
+        &Directory::on(files.clone(), CACHE),
+    )
+    .expect("the folder in memory");
     let first = describe(&store, &working, vec![root]);
     let reads = files.reads_of("photo.png");
     assert!(reads > 0, "the first pass has to read it");
+    // The store here keeps nothing, so nothing hands the folder's catalogue to
+    // the host but the host: a survey keeps it where the store keeps its own.
+    working.remember(&Directory::on(files.clone(), CACHE));
 
-    let working = Working::read_caching_on(files.clone(), Path::new(ROOT), store.skipped(), CACHE)
-        .expect("the folder again");
+    let working = Working::read_caching_on(
+        files.clone(),
+        Path::new(ROOT),
+        store.skipped(),
+        &Directory::on(files.clone(), CACHE),
+    )
+    .expect("the folder again");
     assert_eq!(describe(&store, &working, vec![root]), first);
     assert_eq!(
         files.reads_of("photo.png"),
@@ -845,8 +865,13 @@ fn a_folder_nobody_has_touched_is_not_read_a_second_time() {
     files
         .write(&photograph, &[0u8, 1, 2, 0, 255, 4])
         .expect("editing the picture");
-    let working = Working::read_caching_on(files.clone(), Path::new(ROOT), store.skipped(), CACHE)
-        .expect("the folder once more");
+    let working = Working::read_caching_on(
+        files.clone(),
+        Path::new(ROOT),
+        store.skipped(),
+        &Directory::on(files.clone(), CACHE),
+    )
+    .expect("the folder once more");
     let said = describe(&store, &working, vec![root]);
     assert!(said.contains("edited [\"photo.png\"]"), "{said}");
     assert!(files.reads_of("photo.png") > reads);
@@ -882,13 +907,23 @@ fn a_filesystem_that_reports_no_stamp_answers_alike_and_writes_no_catalogue() {
         "a filesystem with nothing to report must say so rather than guess"
     );
 
-    let working = Working::read_caching_on(plain.clone(), Path::new(ROOT), store.skipped(), CACHE)
-        .expect("the folder in memory");
+    let working = Working::read_caching_on(
+        plain.clone(),
+        Path::new(ROOT),
+        store.skipped(),
+        &Directory::on(plain.clone(), CACHE),
+    )
+    .expect("the folder in memory");
     let said = describe(&store, &working, vec![root]);
     // Twice, because a folder that reads the same twice is the property, and
     // because the second pass is where a catalogue would have been consulted.
-    let working = Working::read_caching_on(plain.clone(), Path::new(ROOT), store.skipped(), CACHE)
-        .expect("the folder again");
+    let working = Working::read_caching_on(
+        plain.clone(),
+        Path::new(ROOT),
+        store.skipped(),
+        &Directory::on(plain.clone(), CACHE),
+    )
+    .expect("the folder again");
     assert_eq!(describe(&store, &working, vec![root]), said);
     assert!(said.contains("edited []"), "nothing differs: {said}");
 
@@ -905,9 +940,9 @@ fn a_filesystem_that_reports_no_stamp_answers_alike_and_writes_no_catalogue() {
 }
 
 /// The same as `record_folder`, for a filesystem that is not `Memory`.
-fn record_at<F: Filesystem + Clone>(
+fn record_at<F: Filesystem + Clone, C: historica::cache::Cache>(
     files: &F,
-    store: &mut Store<F>,
+    store: &mut Store<F, C>,
     parents: Vec<RevisionId>,
     message: &str,
 ) -> RevisionId {
@@ -925,6 +960,7 @@ fn record_at<F: Filesystem + Clone>(
             moves: Vec::new(),
             at: Vec::new(),
             accepted: BTreeSet::new(),
+            taking: std::collections::BTreeMap::new(),
             only: Restriction::Everything,
             kinds: Default::default(),
             extensions: Default::default(),
@@ -1156,14 +1192,22 @@ fn a_content_read_does_not_list_the_directory_the_catalogue_places_it_in() {
 
     // One read first, for the answer to compare against, and to catalogue
     // what a store that cached nothing recorded.
-    let opened = Store::open_caching_on(files.clone(), Path::new(ROOT).join("history"), CACHE)
-        .expect("the store");
+    let opened = Store::open_caching_on(
+        files.clone(),
+        Path::new(ROOT).join("history"),
+        Some(Directory::on(files.clone(), CACHE)),
+    )
+    .expect("the store");
     let first = opened.content(&second, &file).expect("the content");
     drop(opened);
 
     let listings = files.listings_under("history/operations");
-    let opened = Store::open_caching_on(files.clone(), Path::new(ROOT).join("history"), CACHE)
-        .expect("the store");
+    let opened = Store::open_caching_on(
+        files.clone(),
+        Path::new(ROOT).join("history"),
+        Some(Directory::on(files.clone(), CACHE)),
+    )
+    .expect("the store");
     assert_eq!(
         opened.content(&second, &file).expect("the content"),
         first,
@@ -1205,7 +1249,12 @@ fn a_record_lists_nothing_its_catalogue_already_names() {
     let history = Path::new(ROOT).join("history");
     let notes = Path::new(ROOT).join("notes.md");
     Store::init_on(files.clone(), &history).expect("a new store");
-    let mut store = Store::open_caching_on(files.clone(), &history, CACHE).expect("the store");
+    let mut store = Store::open_caching_on(
+        files.clone(),
+        &history,
+        Some(Directory::on(files.clone(), CACHE)),
+    )
+    .expect("the store");
     files.write(&notes, b"First thought.\n").expect("a journal");
     let first = record_at(&files, &mut store, Vec::new(), "a journal");
     drop(store);
@@ -1215,7 +1264,12 @@ fn a_record_lists_nothing_its_catalogue_already_names() {
     files
         .write(&notes, b"First thought.\nSecond thought.\n")
         .expect("a second thought");
-    let mut store = Store::open_caching_on(files.clone(), &history, CACHE).expect("the store");
+    let mut store = Store::open_caching_on(
+        files.clone(),
+        &history,
+        Some(Directory::on(files.clone(), CACHE)),
+    )
+    .expect("the store");
     let listings = files.listings_under("history/operations");
     let second = record_at(&files, &mut store, vec![first], "a second thought");
     // The top of `operations/` once, for decision 0079, and nothing below it.
@@ -1227,7 +1281,12 @@ fn a_record_lists_nothing_its_catalogue_already_names() {
     let listings = listings + 1;
     drop(store);
 
-    let store = Store::open_caching_on(files.clone(), &history, CACHE).expect("the store");
+    let store = Store::open_caching_on(
+        files.clone(),
+        &history,
+        Some(Directory::on(files.clone(), CACHE)),
+    )
+    .expect("the store");
     let file = *store
         .tree(&second)
         .expect("a tree")
@@ -1282,8 +1341,12 @@ fn bytes_the_catalogue_does_not_name_are_filed_again_and_only_noted() {
     drop(store);
     // A store that caches, whose first read catalogues what the recording
     // left.
-    let store = Store::open_caching_on(memory.clone(), Path::new(ROOT).join("history"), CACHE)
-        .expect("the store");
+    let store = Store::open_caching_on(
+        memory.clone(),
+        Path::new(ROOT).join("history"),
+        Some(Directory::on(memory.clone(), CACHE)),
+    )
+    .expect("the store");
     let before = store.content(&second, &file).expect("the content");
     drop(store);
 
@@ -1305,8 +1368,12 @@ fn bytes_the_catalogue_does_not_name_are_filed_again_and_only_noted() {
         .write(&catalogue, stale.as_bytes())
         .expect("a stale catalogue");
 
-    let mut store = Store::open_caching_on(memory.clone(), Path::new(ROOT).join("history"), CACHE)
-        .expect("the store");
+    let mut store = Store::open_caching_on(
+        memory.clone(),
+        Path::new(ROOT).join("history"),
+        Some(Directory::on(memory.clone(), CACHE)),
+    )
+    .expect("the store");
     let files_before = memory.count();
     let filed = store
         .insert_operation_at(
@@ -1357,7 +1424,12 @@ fn a_tool_that_files_stand_ins_itself_complies_with_them_without_a_walk() {
     let history = Path::new(ROOT).join("history");
     let notes = Path::new(ROOT).join("notes.md");
     Store::init_on(files.clone(), &history).expect("a new store");
-    let mut store = Store::open_caching_on(files.clone(), &history, CACHE).expect("the store");
+    let mut store = Store::open_caching_on(
+        files.clone(),
+        &history,
+        Some(Directory::on(files.clone(), CACHE)),
+    )
+    .expect("the store");
     files.write(&notes, b"secret\nkept\n").expect("a journal");
     files
         .write(
@@ -1409,7 +1481,12 @@ fn a_tool_that_files_stand_ins_itself_complies_with_them_without_a_walk() {
     drop(store);
 
     // A later exchange: the store opened afresh over the cache it kept.
-    let mut store = Store::open_caching_on(files.clone(), &history, CACHE).expect("the store");
+    let mut store = Store::open_caching_on(
+        files.clone(),
+        &history,
+        Some(Directory::on(files.clone(), CACHE)),
+    )
+    .expect("the store");
     assert!(
         store
             .content(&second, &text)
@@ -1465,7 +1542,12 @@ fn a_tool_that_files_stand_ins_itself_complies_with_them_without_a_walk() {
 
     // The next reader, over the catalogue this kept, reads the redaction and
     // finds no original beside it.
-    let store = Store::open_caching_on(files.clone(), &history, CACHE).expect("the store");
+    let store = Store::open_caching_on(
+        files.clone(),
+        &history,
+        Some(Directory::on(files.clone(), CACHE)),
+    )
+    .expect("the store");
     let shown = store.content(&second, &text).expect("the content").text();
     assert!(
         !shown.contains("secret") && shown.contains("kept"),

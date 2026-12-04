@@ -11,6 +11,12 @@
 //! gave, every file lands under the name this store derives, and a publisher
 //! moving underneath a fetch costs a request rather than a wrong store.
 
+/// The command line's own [`historica::cache::Cache`], for a test that opens a
+/// caching store through the library as the command line would.
+#[path = "../src/cli/cache/directory.rs"]
+#[allow(dead_code)]
+mod directory;
+use directory::Directory as Caches;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fs;
@@ -1197,8 +1203,12 @@ fn publish_paged(origin: &Path, root: &Path) -> String {
 
 /// Where a test's fetcher keeps its caches: somewhere of its own, so that what
 /// it remembers is what this test did.
-fn caching(repository: &Path) -> Store {
-    Store::open_caching(repository.join("history"), repository.join(".caches")).expect("a store")
+fn caching(repository: &Path) -> Store<historica::fs::Disk, Caches> {
+    Store::open_caching(
+        repository.join("history"),
+        Some(Caches::new(repository.join(".caches"))),
+    )
+    .expect("a store")
 }
 
 /// What the manifest's pages state, composed, as the whole listing would say

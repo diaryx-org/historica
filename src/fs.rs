@@ -885,6 +885,11 @@ impl Filesystem for Disk {
         // `write_in_pieces` left behind: once a record's own write returns,
         // nothing it names can be lost to a power cut it survived. Decision
         // 0075 is the whole of that bargain, write by write.
+        //
+        // On Linux there was nothing to cap: decision 0095 creates there
+        // without flushing, so what a name stands for is settled first, and
+        // this write's own flushes then order the name after it.
+        owed::settle()?;
         fs_transaction::exec::block_on(fs_transaction::StdFs.write_atomic(path, bytes))
     }
 
@@ -910,6 +915,20 @@ impl Filesystem for Disk {
         // durable flush, which carries everything ordered before it. Decision
         // 0075 is the whole of that bargain, write by write.
         let directory = path.parent().filter(|held| !held.as_os_str().is_empty());
+        if owed::CREATES_UNFLUSHED {
+            // Decision 0095: Linux has no barrier to hand a push to, so a
+            // push is the whole drain. The file and every directory made for
+            // it are left to the one `syncfs` that settles the set, and the
+            // filesystem they are on is marked as owing it — the mark taken
+            // before the bytes, so the flush that pays it reports anything
+            // that went wrong writing them.
+            let directory = directory.unwrap_or(Path::new("."));
+            std::fs::create_dir_all(directory)?;
+            let device = owed::device(directory)?;
+            let created = block_on(StdFs.create_new(path, bytes));
+            device.owe();
+            return created;
+        }
         let (Some(directory), Some(name)) = (directory, path.file_name()) else {
             // A bare relative name has no directory to root a batch in; the
             // port's own create and push are the same first tier.
@@ -950,6 +969,9 @@ impl Filesystem for Disk {
             // look is performed by hand, exactly as the default performs it.
             return write_by_reading(self, path, replaces, bytes);
         };
+        // A guarded write names things as `write` does, so it settles what
+        // decision 0095 left owing before it lands.
+        owed::settle()?;
         let mut changes = ChangeSet::new();
         match replaces {
             Some(held) => changes.expect(name, held),
@@ -1168,6 +1190,13 @@ impl Filesystem for Disk {
         };
         let staged = directory.join(staging_name(path));
         let landed = (|| -> io::Result<()> {
+            // Decision 0095's mark, taken before the first byte is written,
+            // for `create_new`'s reason.
+            let device = if owed::CREATES_UNFLUSHED {
+                Some(owed::device(directory)?)
+            } else {
+                None
+            };
             let mut file = std::fs::File::create(&staged)?;
             // A refusal here is the caller's — a digest that did not match
             // what was promised — and it must leave the destination alone,
@@ -1175,6 +1204,17 @@ impl Filesystem for Disk {
             feed(&mut file)?;
             file.flush()?;
             drop(file);
+            if let Some(device) = device {
+                // Neither the bytes nor the entry is pushed: the one `syncfs`
+                // that settles the set carries both, and nothing a reader can
+                // see depends on the order the two reach the drive, since the
+                // rename is what publishes the name. A crash before the
+                // settling can leave the name with fewer bytes than it
+                // claims, which is the state the pushes below can leave too.
+                std::fs::rename(&staged, path)?;
+                device.owe();
+                return Ok(());
+            }
             // The bytes, handed to the device before the rename publishes
             // them.
             block_on(StdFs.sync(&staged, Durability::Pushed))?;
@@ -1206,7 +1246,231 @@ impl Filesystem for Disk {
         // the whole flush and this is stronger than asked. Issued on the
         // store's root because a barrier needs a handle to be issued on, and
         // the root is the one path every store has.
+        //
+        // On Linux nothing was pushed, so there is nothing for a barrier to
+        // order: decision 0095 settles the set instead, with one `syncfs` per
+        // filesystem written to since the last, and none where nothing was.
+        if owed::CREATES_UNFLUSHED {
+            return owed::settle();
+        }
         fs_transaction::exec::block_on(fs_transaction::StdFs.sync(path, Durability::Ordered))
+    }
+}
+
+/// What [`Disk`] has written on Linux and not yet flushed: decision 0095.
+///
+/// Elsewhere a file is pushed as it lands and [`Filesystem::barrier`] orders
+/// the pushes. Linux has no barrier between the two, so a push there is the
+/// whole drain — `fsync(2)` waits for the drive — and a capture of five
+/// thousand files paid ten thousand of them. What Linux does have is
+/// `syncfs(2)`: every dirty page and every pending entry of one filesystem,
+/// written and flushed in one call. So on Linux a document is created and
+/// left in the page cache, its filesystem is marked as owing a flush, and
+/// the next barrier or naming write pays every debt at once.
+///
+/// The marks are per process, not per `Disk`, because the debt is: the page
+/// cache a file waits in belongs to the machine, and `Disk` is a unit any
+/// caller makes as often as it likes. Settling a debt another `Disk` in the
+/// same process ran up is a flush that caller would have paid anyway.
+#[cfg(all(feature = "disk", any(target_os = "linux", target_os = "android")))]
+mod owed {
+    use std::fs::File;
+    use std::io;
+    use std::os::unix::fs::MetadataExt as _;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    /// Whether `Disk` creates without flushing, leaving the flush to
+    /// [`settle`].
+    pub(super) const CREATES_UNFLUSHED: bool = true;
+
+    /// One filesystem this process has written to, and whether it owes a
+    /// flush.
+    pub(super) struct Device {
+        id: u64,
+        /// Opened the first time anything is written to this filesystem and
+        /// held for the life of the process. `syncfs` reports a write that
+        /// failed on the way to the drive only to a handle opened before the
+        /// failure, so the handle has to predate every write it settles.
+        handle: File,
+        owes: AtomicBool,
+    }
+
+    impl Device {
+        /// Mark the filesystem as holding a write nothing has flushed.
+        ///
+        /// Called after the write, so a settling that clears the mark first
+        /// and flushes second can never clear a write it did not flush.
+        pub(super) fn owe(&self) {
+            self.owes.store(true, Ordering::Release);
+        }
+    }
+
+    /// Every filesystem written to, and which of them owe a flush.
+    ///
+    /// A type with one instance rather than a bare static, so that a test
+    /// can hold one of its own and not race every other test's writes.
+    pub(super) struct Debts {
+        devices: Mutex<Vec<Arc<Device>>>,
+    }
+
+    impl Debts {
+        pub(super) const fn new() -> Self {
+            Debts {
+                devices: Mutex::new(Vec::new()),
+            }
+        }
+
+        /// The filesystem `directory` is on, its handle opened now if this
+        /// is the first write to it.
+        pub(super) fn device(&self, directory: &Path) -> io::Result<Arc<Device>> {
+            let id = std::fs::metadata(directory)?.dev();
+            let mut devices = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(device) = devices.iter().find(|device| device.id == id) {
+                return Ok(Arc::clone(device));
+            }
+            let device = Arc::new(Device {
+                id,
+                handle: File::open(directory)?,
+                owes: AtomicBool::new(false),
+            });
+            devices.push(Arc::clone(&device));
+            Ok(device)
+        }
+
+        /// Flush every filesystem that owes it, once each, and say how many
+        /// that was.
+        ///
+        /// A mark is cleared before its flush, so a write that lands while
+        /// the flush runs marks the filesystem again and the next settling
+        /// pays it. A flush that fails puts the mark back: the writes it was
+        /// settling are owed still, and the caller is told.
+        pub(super) fn settle(&self) -> io::Result<usize> {
+            let devices = self
+                .devices
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let mut flushed = 0;
+            for device in devices {
+                if device.owes.swap(false, Ordering::AcqRel) {
+                    if let Err(error) = rustix::fs::syncfs(&device.handle) {
+                        device.owe();
+                        return Err(error.into());
+                    }
+                    flushed += 1;
+                }
+            }
+            Ok(flushed)
+        }
+    }
+
+    static DEBTS: Debts = Debts::new();
+
+    /// [`Debts::device`], for the process.
+    pub(super) fn device(directory: &Path) -> io::Result<Arc<Device>> {
+        DEBTS.device(directory)
+    }
+
+    /// [`Debts::settle`], for the process.
+    pub(super) fn settle() -> io::Result<()> {
+        DEBTS.settle().map(|_| ())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::Debts;
+
+        fn scratch(name: &str) -> std::path::PathBuf {
+            let directory =
+                std::env::temp_dir().join(format!("historica-owed-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&directory);
+            std::fs::create_dir_all(&directory).unwrap();
+            directory
+        }
+
+        #[test]
+        fn a_write_marked_is_flushed_once_and_then_owed_no_longer() {
+            let directory = scratch("once");
+            let debts = Debts::new();
+            assert_eq!(debts.settle().unwrap(), 0, "nothing written, nothing owed");
+
+            let device = debts.device(&directory).unwrap();
+            std::fs::write(directory.join("a"), b"a").unwrap();
+            device.owe();
+            std::fs::write(directory.join("b"), b"b").unwrap();
+            device.owe();
+            assert_eq!(
+                debts.settle().unwrap(),
+                1,
+                "two writes, one filesystem, one flush"
+            );
+            assert_eq!(debts.settle().unwrap(), 0, "paid, so not paid again");
+
+            let _ = std::fs::remove_dir_all(&directory);
+        }
+
+        #[test]
+        fn one_filesystem_is_one_device_however_many_directories_it_holds() {
+            let directory = scratch("same");
+            let below = directory.join("below");
+            std::fs::create_dir_all(&below).unwrap();
+            let debts = Debts::new();
+
+            let first = debts.device(&directory).unwrap();
+            let second = debts.device(&below).unwrap();
+            assert!(std::sync::Arc::ptr_eq(&first, &second));
+            first.owe();
+            second.owe();
+            assert_eq!(debts.settle().unwrap(), 1);
+
+            let _ = std::fs::remove_dir_all(&directory);
+        }
+
+        #[test]
+        fn a_disk_create_makes_the_directories_the_batch_used_to() {
+            use crate::fs::{Disk, Filesystem as _};
+
+            // The unflushed create replaces an ordered batch that minted
+            // missing parents, so it has to mint them too. Whether the debt
+            // is paid is the tests above's question: the process's own
+            // debts are shared with every other test, which may pay or mark
+            // them at any moment.
+            let directory = scratch("disk");
+            Disk.create_new(&directory.join("made/below/payload"), b"bytes")
+                .unwrap();
+            Disk.barrier(&directory).unwrap();
+            assert_eq!(
+                std::fs::read(directory.join("made/below/payload")).unwrap(),
+                b"bytes"
+            );
+
+            let _ = std::fs::remove_dir_all(&directory);
+        }
+    }
+}
+
+/// Everywhere else a file is pushed as it lands, and there is nothing to owe.
+#[cfg(all(feature = "disk", not(any(target_os = "linux", target_os = "android"))))]
+mod owed {
+    use std::io;
+    use std::path::Path;
+
+    pub(super) const CREATES_UNFLUSHED: bool = false;
+
+    pub(super) struct Device;
+
+    impl Device {
+        pub(super) fn owe(&self) {}
+    }
+
+    pub(super) fn device(_: &Path) -> io::Result<Device> {
+        Ok(Device)
+    }
+
+    pub(super) fn settle() -> io::Result<()> {
+        Ok(())
     }
 }
 
