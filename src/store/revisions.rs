@@ -160,7 +160,13 @@ pub(super) fn load<F: Filesystem + ?Sized>(
         // silence: a filesystem that will not answer is one whose entries are
         // all unverifiable, and the consequence is a command reading what it
         // would have read anyway.
-        let stamp = files.stamp(path).ok().flatten();
+        //
+        // Taken only where there is a cache to check it against or to write
+        // it into. With none it is a `stat` per revision for nobody.
+        let stamp = match cache {
+            Some(_) => files.stamp(path).ok().flatten(),
+            None => None,
+        };
         let entry = stamp
             .and_then(|stamp| believed(&held, relative, stamp, written))
             // A held document that will not read is not an error to raise
