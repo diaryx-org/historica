@@ -106,8 +106,8 @@ impl Filter {
 
 /// Which revisions a `log` covers: an ancestry, a range, or the whole store.
 ///
-/// Separate from the rendering so that the command can hold every document it
-/// covers to the parser before printing any of it — decision 0061 defers that
+/// Separate from the rendering so that [`chosen`] can hold every document it
+/// reaches to the parser before printing any of it — decision 0061 defers that
 /// parse to here, and a revision skipped for want of it would be a history
 /// printed with a hole in it rather than an error.
 pub fn shown(store: &Store, reach: Option<&target::Reach>) -> BTreeSet<RevisionId> {
@@ -136,7 +136,7 @@ pub fn shown(store: &Store, reach: Option<&target::Reach>) -> BTreeSet<RevisionI
 pub fn log(
     out: &mut impl Write,
     store: &Store,
-    shown: &BTreeSet<RevisionId>,
+    chosen: &[RevisionId],
     filter: &Filter,
 ) -> io::Result<()> {
     let history = store.history();
@@ -147,18 +147,13 @@ pub fn log(
     let digests = abbreviations(store.revisions().map(|(id, _)| *id), DIGEST_FLOOR);
     let changes = abbreviations(history.changes(), CHANGE_FLOOR);
 
-    let kept = kept(store, shown, filter);
-    if kept.is_empty() && filter.selects() {
+    if chosen.is_empty() && filter.selects() {
         return writeln!(out, "no revision here matches all of those");
     }
 
-    for (index, id) in kept
-        .iter()
-        .take(filter.limit.unwrap_or(usize::MAX))
-        .enumerate()
-    {
-        // Every one of these parsed when the command held them to the
-        // parser, before a byte was printed.
+    for (index, id) in chosen.iter().enumerate() {
+        // Every one of these parsed when [`chosen`] chose it, before a byte
+        // was printed.
         let Some(document) = store.get(id).ok().flatten() else {
             continue;
         };
@@ -176,21 +171,45 @@ pub fn log(
     Ok(())
 }
 
-/// The revisions a listing shows, in order, with the filters applied.
+/// The revisions a listing prints, in order, with the filters and the limit
+/// applied.
 ///
-/// The limit is not applied here: it counts what the filters left, and both
-/// renderings take it from the front of this.
-fn kept(store: &Store, shown: &BTreeSet<RevisionId>, filter: &Filter) -> Vec<RevisionId> {
-    presentation(store, shown)
-        .into_iter()
-        .filter(|id| {
-            store
-                .get(id)
-                .ok()
-                .flatten()
-                .is_some_and(|document| filter.keeps(document))
-        })
-        .collect()
+/// Decision 0061 defers the parse of everything but a revision's graph facts
+/// to the command that wants them, and this is where `log` wants them. It
+/// parses what it reaches and no more: each revision it tests against the
+/// filters, in the order they would be printed, until the limit is met.
+/// `log --limit 1` parses one revision and the few the order looked at to
+/// choose it, not the whole history.
+///
+/// A revision that will not parse is refused as soon as it is reached, and
+/// the refusal comes before anything is printed. A history is never shown
+/// with a hole in it. What `log` no longer does is parse a revision it would
+/// never have printed just to check it: that is `check`'s job, which reads
+/// every document whatever range it was asked about.
+pub fn chosen(
+    store: &Store,
+    shown: &BTreeSet<RevisionId>,
+    filter: &Filter,
+) -> Result<Vec<RevisionId>, historica::store::StoreError> {
+    let limit = filter.limit.unwrap_or(usize::MAX);
+    let mut chosen = Vec::new();
+    if limit == 0 {
+        return Ok(chosen);
+    }
+    for id in Presentation::new(store, shown) {
+        // `None` is a revision that left the store between two reads of it,
+        // which is not one this listing can print.
+        let Some(document) = store.get(&id)? else {
+            continue;
+        };
+        if filter.keeps(document) {
+            chosen.push(id);
+            if chosen.len() == limit {
+                break;
+            }
+        }
+    }
+    Ok(chosen)
 }
 
 /// The header a machine-read listing begins with.
@@ -228,22 +247,14 @@ pub fn wrote(out: &mut impl Write, statement: &Statement) -> io::Result<()> {
 /// historica-log-1
 /// <digest> <change> <when> <marks|-> <parent>...
 /// ```
-pub fn fields(
-    out: &mut impl Write,
-    store: &Store,
-    shown: &BTreeSet<RevisionId>,
-    filter: &Filter,
-) -> io::Result<()> {
+pub fn fields(out: &mut impl Write, store: &Store, chosen: &[RevisionId]) -> io::Result<()> {
     let history = store.history();
     let heads = history.childless();
     let superseded = history.superseded();
     let divergent: BTreeSet<ChangeId> = history.divergent_changes().into_keys().collect();
 
     writeln!(out, "{FIELDS_HEADER}")?;
-    for id in kept(store, shown, filter)
-        .iter()
-        .take(filter.limit.unwrap_or(usize::MAX))
-    {
+    for id in chosen {
         let Some(document) = store.get(id).ok().flatten() else {
             continue;
         };
@@ -797,48 +808,81 @@ fn ancestry(store: &Store, head: RevisionId) -> BTreeSet<RevisionId> {
 /// here; the timestamps are compared as spelled, which is the day each author
 /// had rather than an instant on a clock they shared. The digest is what makes
 /// the result the same on every machine even when two of them disagree.
-fn presentation(store: &Store, shown: &BTreeSet<RevisionId>) -> Vec<RevisionId> {
-    let mut waiting: BTreeMap<RevisionId, usize> = shown.iter().map(|id| (*id, 0)).collect();
-    let mut parents: BTreeMap<RevisionId, Vec<RevisionId>> = BTreeMap::new();
+///
+/// An iterator, because a listing that stops early should not have ordered
+/// what it never prints. Ordering is graph work and costs no parse, but the tie
+/// between two ready revisions is broken by `when`, which is in the part of a
+/// document decision 0061 leaves unparsed. So a revision is parsed when it
+/// becomes ready, not before: `log --limit 1` over a straight history parses
+/// the head and its parent, not every revision behind them.
+struct Presentation<'s> {
+    store: &'s Store,
+    /// How many children in the set each revision still waits for.
+    waiting: BTreeMap<RevisionId, usize>,
+    /// Each revision's parents within the set.
+    parents: BTreeMap<RevisionId, Vec<RevisionId>>,
+    /// Revisions whose children have all appeared, the next one last.
+    ready: BTreeSet<(Option<Timestamp>, RevisionId)>,
+    /// What a cycle left behind, once `ready` is empty.
+    stranded: Option<std::collections::btree_map::IntoKeys<RevisionId, usize>>,
+}
 
-    for id in shown {
-        let named: Vec<RevisionId> = store
-            .revision(id)
-            .into_iter()
-            .flat_map(|revision| revision.parents.iter().copied())
-            .filter(|parent| shown.contains(parent))
-            .collect();
-        for parent in &named {
-            *waiting.get_mut(parent).expect("a revision in the set") += 1;
+impl<'s> Presentation<'s> {
+    fn new(store: &'s Store, shown: &BTreeSet<RevisionId>) -> Self {
+        let mut waiting: BTreeMap<RevisionId, usize> = shown.iter().map(|id| (*id, 0)).collect();
+        let mut parents: BTreeMap<RevisionId, Vec<RevisionId>> = BTreeMap::new();
+
+        for id in shown {
+            let named: Vec<RevisionId> = store
+                .revision(id)
+                .into_iter()
+                .flat_map(|revision| revision.parents.iter().copied())
+                .filter(|parent| shown.contains(parent))
+                .collect();
+            for parent in &named {
+                *waiting.get_mut(parent).expect("a revision in the set") += 1;
+            }
+            parents.insert(*id, named);
         }
-        parents.insert(*id, named);
+
+        let ready = waiting
+            .iter()
+            .filter(|(_, children)| **children == 0)
+            .map(|(id, _)| (when(store, id), *id))
+            .collect();
+        Presentation {
+            store,
+            waiting,
+            parents,
+            ready,
+            stranded: None,
+        }
     }
+}
 
-    let mut ready: BTreeSet<(Option<Timestamp>, RevisionId)> = waiting
-        .iter()
-        .filter(|(_, children)| **children == 0)
-        .map(|(id, _)| (when(store, id), *id))
-        .collect();
+impl Iterator for Presentation<'_> {
+    type Item = RevisionId;
 
-    let mut order = Vec::with_capacity(shown.len());
-    while let Some((_, id)) = ready.pop_last() {
-        order.push(id);
-        waiting.remove(&id);
-        for parent in parents.get(&id).into_iter().flatten() {
-            if let Some(children) = waiting.get_mut(parent) {
-                *children -= 1;
-                if *children == 0 {
-                    ready.insert((when(store, parent), *parent));
+    fn next(&mut self) -> Option<RevisionId> {
+        if let Some((_, id)) = self.ready.pop_last() {
+            self.waiting.remove(&id);
+            for parent in self.parents.get(&id).into_iter().flatten() {
+                if let Some(children) = self.waiting.get_mut(parent) {
+                    *children -= 1;
+                    if *children == 0 {
+                        self.ready.insert((when(self.store, parent), *parent));
+                    }
                 }
             }
+            return Some(id);
         }
+        // A cycle cannot happen: a parent edge names a digest of bytes that
+        // already existed. If one ever did, showing the revisions is better
+        // than dropping them.
+        self.stranded
+            .get_or_insert_with(|| std::mem::take(&mut self.waiting).into_keys())
+            .next()
     }
-
-    // A cycle cannot happen: a parent edge names a digest of bytes that
-    // already existed. If one ever did, showing the revisions is better than
-    // dropping them.
-    order.extend(waiting.into_keys());
-    order
 }
 
 /// The timestamp a revision carries, for the tie it breaks and nothing else.

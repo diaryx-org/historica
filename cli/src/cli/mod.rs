@@ -1105,16 +1105,16 @@ fn log(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
 
     // Decision 0061: an author, a moment and a message all live in the part of
     // a document that opening the store no longer reads, so `log` is where
-    // they are parsed. Every document it covers is held to the parser here,
+    // they are parsed. Every document it reaches is held to the parser here,
     // before a byte is printed — a history rendered with a revision quietly
-    // missing from it would be the tool disagreeing with the files.
-    for id in &shown {
-        store.get(id)?;
-    }
+    // missing from it would be the tool disagreeing with the files. What it
+    // reaches is what it prints and what it tested to choose them, so a limit
+    // is also a limit on the parsing.
+    let chosen = render::chosen(&store, &shown, &filter)?;
     if fields {
-        return printing(|out| render::fields(out, &store, &shown, &filter));
+        return printing(|out| render::fields(out, &store, &chosen));
     }
-    printing(|out| render::log(out, &store, &shown, &filter))
+    printing(|out| render::log(out, &store, &chosen, &filter))
 }
 
 /// The revision a target argument names, where it named one at all.
