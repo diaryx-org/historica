@@ -78,7 +78,7 @@ repository = "https://github.com/diaryx-org/historica"
 # `historica-cli` package beside the commands it was always for.
 [features]
 default = ["disk"]
-disk = ["dep:fs-transaction"]
+disk = ["dep:fs-transaction", "dep:rustix"]
 
 [dependencies]
 # The write-safety layer under `Disk`, and nothing above it: decision 0026's
@@ -100,6 +100,15 @@ unicode-normalization = "0.1.25"
 # target sees the feature, and `now` is std's there as before.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 jiff = { version = "0.2", features = ["js"] }
+
+# Linux has no barrier that orders one file's writes against another's, so a
+# push per file there is the whole drain, twice per payload. What it does have
+# is `syncfs(2)`, one flush of everything a filesystem holds, and decision 0095
+# makes that the end of a set: `Disk` creates without flushing and settles the
+# lot in one call. `rustix` is the safe door to it, since this crate forbids
+# `unsafe`; nothing else in the library reaches it.
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+rustix = { version = "1", optional = true, default-features = false, features = ["fs", "std"] }
 
 # The only dev-dependency, and a test's rather than the library's: the
 # parser targets in `tests/strict.rs` are bolero's, so one target runs as an

@@ -1,5 +1,11 @@
 # 0075 — What a capture owes the drive
 
+> **Amended 2026-12-03, on Linux.** The bargain below assumes a push is
+> cheaper than a barrier. On Linux it is not: there a push is `fsync(2)`, the
+> whole drain. [0095](0095-a-set-ends-in-one-flush.md) leaves files
+> unflushed there and settles each set with one `syncfs(2)`. Every other
+> platform keeps what is argued here.
+
 > **Amended 2026-09-17.** The shape the *Deferred* section below asked for
 > is what stands: `fs-transaction` 0.3.0 offers *handed over* as
 > `Durability::Pushed`, `Filesystem` gained

@@ -1040,6 +1040,15 @@ depend on each other in.
   the rest of the command, in memory and bounded, and emptied wherever the
   cache is. Answers and what is on disk are unchanged.
 
+- [0095 — A set ends in one flush](0095-a-set-ends-in-one-flush.md)
+  0075's push per file and barrier per set was measured on Apple, where a
+  push hands bytes over and returns. On Linux a push is `fsync(2)`, which
+  waits for the drive, and a capture paid two per payload. On Linux `Disk`
+  now creates without flushing, marks the filesystem as owing a flush, and
+  pays every debt with one `syncfs(2)` at the barrier or before the next
+  naming write. The first capture of 5,000 files went from 31 s to 0.3 s.
+  What a crash can leave is 0075's, unchanged.
+
 Not a decision, but the evaluation one of them rests on:
 [`docs/loro.md`](../loro.md) — the initial Loro evaluation, and the conditions
 that would reverse it.
