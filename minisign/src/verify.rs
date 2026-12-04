@@ -91,6 +91,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use historica::cache::Cache;
 use historica::core::{FileId, RevisionId};
 use historica::format::{Timestamp, digest};
 use historica::fs::{Filesystem, Kind, read_to_string};
@@ -638,7 +639,7 @@ impl Report {
 /// Read a store's claims and its policy, and say what they amount to.
 ///
 /// Reads; writes nothing, ever.
-pub fn verify<F: Filesystem>(store: &Store<F>) -> io::Result<Report> {
+pub fn verify<F: Filesystem, C: Cache>(store: &Store<F, C>) -> io::Result<Report> {
     let files = store.filesystem();
     let root = store.root();
 
@@ -949,7 +950,11 @@ fn judge_key(
 /// Only statements that count are judged. A key nobody here believes can sign
 /// whatever it likes, and a store anyone can write a claim into must not be
 /// one anyone can fail by doing so.
-fn judge_statements<F: Filesystem>(store: &Store<F>, policy: &Trust, report: &mut Report) {
+fn judge_statements<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
+    policy: &Trust,
+    report: &mut Report,
+) {
     let mut by_key: BTreeMap<Key, BTreeMap<u64, Vec<usize>>> = BTreeMap::new();
     for (index, held) in report.statements.iter().enumerate() {
         if held.counts() {
@@ -1029,8 +1034,8 @@ fn judge_statements<F: Filesystem>(store: &Store<F>, policy: &Trust, report: &mu
 /// What the tree of `revision` says about `file`: the check
 /// [`verify`] makes of every claim over one file, for a caller about to write
 /// one.
-pub fn find_file<F: Filesystem>(
-    store: &Store<F>,
+pub fn find_file<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
     revision: &RevisionId,
     file: &FileId,
 ) -> FileCheck {
@@ -1062,7 +1067,7 @@ fn in_tree(tree: Option<&historica::tree::Tree>, file: &FileId) -> FileCheck {
 ///
 /// Where filtering leaves nothing, every head is returned: a store holding a
 /// revision whose successor has not arrived is described as it is.
-pub fn current_heads<F: Filesystem>(store: &Store<F>) -> BTreeSet<RevisionId> {
+pub fn current_heads<F: Filesystem, C: Cache>(store: &Store<F, C>) -> BTreeSet<RevisionId> {
     let history = store.history();
     let heads = history.childless();
     let superseded = history.superseded();
