@@ -2,7 +2,7 @@
 title: Proposals
 description: Arguments for a change to historica, which may lose
 created: 2026-09-28
-updated: 2026-11-17
+updated: 2026-12-03
 contents:
   - '[Bytes held elsewhere](/docs/proposals/bytes-held-elsewhere.md)'
   - '[A fetch moves the bookmarks its copy follows](/docs/proposals/a-fetch-moves-the-bookmarks-its-copy-follows.md)'
@@ -10,6 +10,7 @@ contents:
   - '[Keystrokes under a revision](/docs/proposals/keystrokes-under-a-revision.md)'
   - '[A change set beside the history](/docs/proposals/a-change-set-beside-the-history.md)'
   - "[A copy can start from a file's state](/docs/proposals/a-copy-can-start-from-a-files-state.md)"
+  - '[What a cold command reads](/docs/proposals/what-a-cold-command-reads.md)'
 part_of: '[historica](/README.md)'
 ---
 
