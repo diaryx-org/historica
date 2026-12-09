@@ -21,6 +21,16 @@
 //! is the decision's load-bearing choice — a kept item survives under its own
 //! name, so a later merge reaching across this one meets each line once.
 //!
+//! A file the merge leaves with nothing in it has no pieces to state, and says
+//! so in one word, so that an empty body is never read as an empty file:
+//!
+//! ```text
+//! historica
+//! result e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+//!
+//! nothing
+//! ```
+//!
 //! Reading is as strict as the operation document's and for the same reason:
 //! pieces are maximal — two `keep`s of one document whose ranges meet are one
 //! `keep`, two `insert`s that meet are one `insert` — so exactly one byte
@@ -45,6 +55,12 @@ use super::{
 
 #[cfg(verus_keep_ghost)]
 pub(crate) mod proof;
+
+/// The whole body of a resolution that leaves its file empty.
+///
+/// A word, not an absence: a body with no lines is a document cut short, and
+/// a reader must be able to tell the two apart.
+pub const NOTHING: &str = "nothing";
 
 /// One piece of a resolved file, in file order.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -88,7 +104,8 @@ pub struct ResolutionDocument {
     /// forbidden in a forgetting one, whose assembled file is the destroyed
     /// state and whose digest would confirm a guess at it.
     pub result: Option<RevisionId>,
-    /// The file, in order. Never empty.
+    /// The file, in order. Empty for a file the merge leaves with nothing
+    /// in it, which is spelled [`NOTHING`].
     pub pieces: Vec<Piece>,
 }
 
@@ -118,6 +135,10 @@ impl ResolutionDocument {
             out.push_str(&format!("result {result}\n"));
         }
         out.push('\n');
+        if self.pieces.is_empty() {
+            out.push_str(NOTHING);
+            out.push('\n');
+        }
         for piece in &self.pieces {
             match piece {
                 Piece::Keep {
@@ -177,8 +198,8 @@ impl fmt::Display for ResolutionDocument {
 /// Whether these bytes spell a resolution rather than an operation document.
 ///
 /// The two share a preamble and a header block; what distinguishes them is
-/// the body, whose first line here is a `keep` or a bare `insert` where an
-/// operation document's states a position. Looking is cheap and decides which
+/// the body, whose first line here is a `keep`, a bare `insert` or `nothing`
+/// where an operation document's states a position. Looking is cheap and decides which
 /// strict parser the bytes are held to.
 pub fn is_resolution(bytes: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
@@ -189,7 +210,7 @@ pub fn is_resolution(bytes: &[u8]) -> bool {
     };
     let body = &text[separator + 2..];
     let first = body.lines().next().unwrap_or_default();
-    first.starts_with("keep ") || first == "insert"
+    first.starts_with("keep ") || first == "insert" || first == NOTHING
 }
 
 struct Parser<'a> {
@@ -219,6 +240,29 @@ impl Parser<'_> {
                 ));
             }
         }
+
+        // A file left empty is one word, alone.
+        let mark = self.lines.mark();
+        if let Some((line, terminated)) = self.lines.next()
+            && line == NOTHING
+        {
+            let at = self.lines.line;
+            if !terminated {
+                return Err(ParseError::new(at, ParseErrorKind::UnterminatedLine));
+            }
+            if self.lines.next().is_some() {
+                return Err(ParseError::new(
+                    self.lines.line,
+                    ParseErrorKind::AfterNothing,
+                ));
+            }
+            return Ok(ResolutionDocument {
+                forgets,
+                result,
+                pieces: Vec::new(),
+            });
+        }
+        self.lines.reset(mark);
 
         let pieces = self.pieces()?;
         if pieces.is_empty() {
@@ -897,6 +941,26 @@ mod tests {
                 .kind,
             ParseErrorKind::MissingHeader { key: "result" }
         ));
+    }
+
+    #[test]
+    fn a_file_left_empty_is_one_word() {
+        let bytes = text("nothing\n");
+        assert!(is_resolution(&bytes));
+        let document = ResolutionDocument::parse(&bytes).expect("an empty file");
+        assert!(document.pieces.is_empty());
+        assert_eq!(document.minted(), 0);
+        assert_eq!(document.write(), bytes);
+
+        let more = text(&format!("nothing\nkeep {DIGEST} 0 1\n"));
+        assert!(matches!(
+            ResolutionDocument::parse(&more)
+                .expect_err("nothing, and then something")
+                .kind,
+            ParseErrorKind::AfterNothing
+        ));
+        let before = text(&format!("keep {DIGEST} 0 1\nnothing\n"));
+        assert!(ResolutionDocument::parse(&before).is_err());
     }
 
     #[test]

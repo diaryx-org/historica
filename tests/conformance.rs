@@ -655,9 +655,7 @@ impl Sim {
         }
         let proposed = self.proposal(replica).expect("a history that merges");
         let (after, _) = edit(rng, &proposed.state, salt);
-        let Some(resolution) = resolve(&proposed.state, &proposed.references, &after) else {
-            return false;
-        };
+        let resolution = resolve(&proposed.state, &proposed.references, &after);
 
         let revision = self.mint();
         let named = digest(&resolution.write());

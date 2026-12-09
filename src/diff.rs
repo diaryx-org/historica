@@ -110,14 +110,13 @@ pub fn diff(parent: &State, child: &State) -> Option<OperationDocument> {
 /// load-bearing choice, because a restated line would be a new item and the
 /// first merge reaching across this one would meet the same text twice.
 ///
-/// `None` where the alignment leaves nothing at all. The grammar has no
-/// spelling for a file with no pieces, and neither does the operation
-/// document's: an empty file is one nothing can state.
+/// A file left with nothing in it is a resolution with no pieces, which the
+/// grammar spells `nothing`.
 pub fn resolve(
     proposed: &State,
     references: &[(RevisionId, usize)],
     after: &State,
-) -> Option<ResolutionDocument> {
+) -> ResolutionDocument {
     let old = proposed.items();
     let new = after.items();
 
@@ -203,10 +202,7 @@ pub fn resolve(
     // What the person wrote past the last proposed item.
     at_position(&mut pieces, old.len());
 
-    if pieces.is_empty() {
-        return None;
-    }
-    Some(ResolutionDocument {
+    ResolutionDocument {
         // A resolution the recorder writes states what it assembled, never
         // that it stands in for something: decision 0014's `forgets` is
         // written by `forget` and by nothing else.
@@ -215,7 +211,7 @@ pub fn resolve(
         // hand-assembled resolution is checked against.
         result: Some(digest(after.text().as_bytes())),
         pieces,
-    })
+    }
 }
 
 /// Put the operations into the one spelling the format has for them.
@@ -264,7 +260,7 @@ mod tests {
 
     /// A proposed merge whose items come from two documents, alternating by
     /// the `from` mask, and the resolution recording `after` against it.
-    fn resolved(proposed: &str, from: &[u8], after: &str) -> Option<ResolutionDocument> {
+    fn resolved(proposed: &str, from: &[u8], after: &str) -> ResolutionDocument {
         let mut names = [0u8; 32];
         names[0] = 1;
         let left = crate::core::RevisionId::from_bytes(names);
@@ -294,29 +290,26 @@ mod tests {
 
         // Every resolution this produces parses, and assembles to the file it
         // was recorded from. Nothing below is worth reading if these two fail.
-        if let Some(document) = &resolution {
-            let bytes = document.write();
-            ResolutionDocument::parse(&bytes)
-                .unwrap_or_else(|error| panic!("should parse: {error}\n{document}"));
-            let held = |name: &RevisionId| {
-                let side = if *name == left { 0 } else { 1 };
-                proposed
-                    .items()
-                    .iter()
-                    .zip(from)
-                    .filter(|(_, which)| **which == side)
-                    .map(|(item, _)| item.clone())
-                    .collect::<Vec<_>>()
-            };
-            let (mine, theirs) = (held(&left), held(&right));
-            let assembled = crate::replay::assemble(document, |name| {
-                Some(if *name == left { &mine } else { &theirs })
-            })
-            .expect("should assemble");
-            assert_eq!(assembled.text(), after.text());
-        } else {
-            assert!(after.is_empty(), "only an empty file states nothing");
-        }
+        let document = &resolution;
+        let bytes = document.write();
+        ResolutionDocument::parse(&bytes)
+            .unwrap_or_else(|error| panic!("should parse: {error}\n{document}"));
+        let held = |name: &RevisionId| {
+            let side = if *name == left { 0 } else { 1 };
+            proposed
+                .items()
+                .iter()
+                .zip(from)
+                .filter(|(_, which)| **which == side)
+                .map(|(item, _)| item.clone())
+                .collect::<Vec<_>>()
+        };
+        let (mine, theirs) = (held(&left), held(&right));
+        let assembled = crate::replay::assemble(document, |name| {
+            Some(if *name == left { &mine } else { &theirs })
+        })
+        .expect("should assemble");
+        assert_eq!(assembled.text(), after.text());
         resolution
     }
 
@@ -325,7 +318,7 @@ mod tests {
     /// would meet the same text twice.
     #[test]
     fn a_clean_merge_still_states_its_file_and_restates_nothing() {
-        let resolution = resolved("a\nb\nc\n", &[0, 1, 0], "a\nb\nc\n").expect("a resolution");
+        let resolution = resolved("a\nb\nc\n", &[0, 1, 0], "a\nb\nc\n");
         assert_eq!(
             resolution.pieces.len(),
             3,
@@ -336,8 +329,7 @@ mod tests {
 
     #[test]
     fn what_the_person_wrote_is_minted_and_the_rest_is_kept() {
-        let resolution =
-            resolved("a\nMINE\nTHEIRS\nz\n", &[0, 0, 1, 0], "a\nBOTH\nz\n").expect("a resolution");
+        let resolution = resolved("a\nMINE\nTHEIRS\nz\n", &[0, 0, 1, 0], "a\nBOTH\nz\n");
         assert_eq!(resolution.minted(), 1);
         // A run split by a removal is two keeps, and they are not adjacent:
         // item 1 of the left document went.
@@ -365,18 +357,23 @@ mod tests {
     fn runs_are_maximal_so_one_byte_sequence_spells_each_resolution() {
         // Four consecutive items of one document are one `keep`, and two
         // lines written in one place are one `insert`.
-        let resolution = resolved("a\nb\nc\nd\n", &[0, 0, 0, 0], "a\nb\nc\nd\none\ntwo\n")
-            .expect("a resolution");
+        let resolution = resolved("a\nb\nc\nd\n", &[0, 0, 0, 0], "a\nb\nc\nd\none\ntwo\n");
         assert_eq!(resolution.pieces.len(), 2);
         assert!(matches!(resolution.pieces[0], Piece::Keep { count: 4, .. }));
         assert_eq!(resolution.minted(), 2);
     }
 
     #[test]
-    fn a_file_resolved_to_nothing_has_no_spelling() {
-        // The grammar has no resolution with no pieces, exactly as it has no
-        // operation document with no operations.
-        assert!(resolved("a\nb\n", &[0, 0], "").is_none());
+    fn a_file_resolved_to_nothing_says_nothing() {
+        // No pieces, and a result: the digest of no bytes.
+        let resolution = resolved("a\nb\n", &[0, 0], "");
+        assert!(resolution.pieces.is_empty());
+        assert_eq!(resolution.result, Some(digest(b"")));
+        assert!(
+            String::from_utf8(resolution.write())
+                .expect("text")
+                .ends_with("\n\nnothing\n")
+        );
     }
 
     fn resolution_document(byte: u8) -> RevisionId {

@@ -93,6 +93,8 @@ pub enum ParseErrorKind {
         /// What followed the keyword.
         found: String,
     },
+    /// A line after a resolution's `nothing`.
+    AfterNothing,
     /// A `result` header in a forgetting document.
     ///
     /// Decision 0031: the result of the operations a forgetting document
@@ -348,6 +350,11 @@ impl fmt::Display for ParseErrorKind {
                 "a resolution's `insert` takes no position — the pieces are \
                  the file, in order — and `insert {found}` states one; \
                  delete the number"
+            ),
+            AfterNothing => write!(
+                f,
+                "`nothing` is the whole of a resolution that leaves its file empty, \
+                 and this one goes on; delete `nothing`, or everything after it"
             ),
             ResultOfForgetting => write!(
                 f,

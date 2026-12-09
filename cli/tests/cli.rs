@@ -3909,10 +3909,10 @@ fn a_recorded_merge_states_its_resolution_and_the_next_revision_counts_into_it()
     assert!(out(recorded(&directory, &["check"])).ends_with("nothing to report\n"));
 }
 
-/// Decision 0032's grammar has no resolution with no pieces, so a merge
-/// cannot also be the revision that empties a contested file.
+/// A merge may be the revision that empties a contested file: its resolution
+/// has no pieces, which the grammar spells `nothing`.
 #[test]
-fn a_merge_that_would_empty_a_contested_file_says_so() {
+fn a_merge_that_empties_a_contested_file_states_nothing() {
     let (directory, mine, theirs) = diverged(
         "merge-emptied",
         "one\nMINE\nthree\n",
@@ -3920,23 +3920,27 @@ fn a_merge_that_would_empty_a_contested_file_says_so() {
     );
     write(&directory, "f.md", "");
 
-    // `status` says what `record` is about to refuse, and does not say that
-    // nothing differs while it would.
     let status = out(recorded(
         &directory,
         &["status", "--merge", &mine, "--merge", &theirs],
     ));
-    assert!(status.contains("emptied f.md"), "{status}");
     assert!(!status.contains("nothing here differs"), "{status}");
 
-    let refused = recorded(
+    out(recorded(
         &directory,
         &["record", "--merge", &mine, "--merge", &theirs, "-m", "Join"],
+    ));
+    assert_eq!(out(recorded(&directory, &["cat", "head", "f.md"])), "");
+    assert!(out(recorded(&directory, &["check"])).ends_with("nothing to report\n"));
+
+    // And the file goes on from there, as any file does.
+    write(&directory, "f.md", "after\n");
+    out(recorded(&directory, &["record", "-m", "Write again"]));
+    assert_eq!(
+        out(recorded(&directory, &["cat", "head", "f.md"])),
+        "after\n"
     );
-    assert!(!refused.status.success());
-    let complaint = String::from_utf8_lossy(&refused.stderr);
-    assert!(complaint.contains("f.md"), "{complaint}");
-    assert!(complaint.contains("no way to state"), "{complaint}");
+    assert!(out(recorded(&directory, &["check"])).ends_with("nothing to report\n"));
 }
 
 #[test]

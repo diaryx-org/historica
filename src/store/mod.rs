@@ -949,9 +949,7 @@ fn settle<E>(
     // — would leave the other's forgetting unable to reach the copy kept
     // (0014).
     let (first, references) = first_copies(&proposed);
-    let Some(resolution) = (first == *state)
-        .then(|| diff::resolve(&first, &references, &state))
-        .flatten()
+    let Some(resolution) = (first == *state).then(|| diff::resolve(&first, &references, &state))
     else {
         return Ok(Settled::Nothing);
     };

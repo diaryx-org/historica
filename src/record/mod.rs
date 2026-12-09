@@ -199,13 +199,6 @@ pub struct Survey {
     pub unsettled: BTreeMap<String, Vec<FileId>>,
     /// Marker lines still standing, by path, when joining.
     pub standing: Vec<(String, usize)>,
-    /// Paths a merge would have to empty, which no resolution can spell.
-    ///
-    /// Decision 0032's grammar has no resolution with no pieces, exactly as
-    /// 0007's has no operation document with no operations. A merge that
-    /// leaves a contested file with nothing in it is a merge and a deletion
-    /// at once, and the second half belongs in the revision after.
-    pub emptied: Vec<String>,
     /// Byte payloads whose selected parents state different content.
     ///
     /// There is no marker to find in a file of bytes. Decision 0028 requires a
@@ -1081,16 +1074,12 @@ fn survey_laid<F: Filesystem, C: Cache>(
                         continue;
                     }
                 }
-                match resolve(&merged.state, &merged.references, &after) {
-                    Some(resolution) => {
-                        survey
-                            .edited
-                            .insert(path.clone(), Change::Resolution(resolution));
-                    }
-                    // The grammar has no spelling for a file with no pieces,
-                    // so a merge cannot be the revision that empties one.
-                    None => survey.emptied.push(path.clone()),
-                }
+                // A file the merge leaves empty is a resolution too: one
+                // with no pieces, which the grammar spells `nothing`.
+                survey.edited.insert(
+                    path.clone(),
+                    Change::Resolution(resolve(&merged.state, &merged.references, &after)),
+                );
             }
         }
     }
@@ -1633,11 +1622,6 @@ fn plan_with<F: Filesystem, C: Cache>(
     if !surveyed.standing.is_empty() {
         return Err(RecordError::Unresolved {
             files: surveyed.standing.clone(),
-        });
-    }
-    if !surveyed.emptied.is_empty() {
-        return Err(RecordError::EmptiedByMerge {
-            paths: surveyed.emptied.clone(),
         });
     }
     let mut surveyed = surveyed;
@@ -2594,14 +2578,6 @@ pub enum RecordError {
         /// The file in question.
         file: FileId,
     },
-    /// A merge that would leave a contested file with nothing in it.
-    ///
-    /// Decision 0032: a resolution states what the file *is*, and the grammar
-    /// has no spelling for a file that is nothing.
-    EmptiedByMerge {
-        /// The paths in question.
-        paths: Vec<String>,
-    },
     /// A `drop` that would leave a link this record is not looking at
     /// pointing at a file the tree no longer holds.
     ///
@@ -3075,17 +3051,6 @@ impl fmt::Display for RecordError {
             RecordError::NotStated { file, because } => {
                 write!(f, "the file {file} cannot be stated: {because}")
             }
-            RecordError::EmptiedByMerge { paths } => write!(
-                f,
-                "a merge states what each contested file is, and there is no way to state \
-                 that one is empty; leave {} something and remove it in the revision \
-                 after, or drop it here:{}",
-                if paths.len() == 1 { "it" } else { "them" },
-                paths
-                    .iter()
-                    .map(|path| format!("\n  {path}"))
-                    .collect::<String>()
-            ),
             RecordError::Unresolved { files } => write!(
                 f,
                 "concurrent work is still marked in {}; resolve {} and delete \

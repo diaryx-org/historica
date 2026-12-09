@@ -598,10 +598,6 @@ fn project(source_root: &Path, target_root: &Path, order: &[RevisionId], rule: R
                 out.silent += 1;
                 out.at.insert(*revision, Some(bases[0]));
             }
-            Err(RecordError::EmptiedByMerge { paths }) => {
-                out.stopped = Some(format!("a merge would leave {paths:?} empty"));
-                return out;
-            }
             Err(error) => panic!(
                 "projecting {} onto {:?}: {error}",
                 revision.abbreviate(8),

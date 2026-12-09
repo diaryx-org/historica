@@ -130,7 +130,6 @@ pub fn statement_plan<F: Filesystem, C: Cache>(
         }
     }
 
-    let mut emptied = Vec::new();
     for (file, is) in &statement.files {
         plan.paths.insert(*file, is.path.clone());
         let was = before.entry(file);
@@ -191,19 +190,14 @@ pub fn statement_plan<F: Filesystem, C: Cache>(
                         }
                     }
                     Joined::Proposed(merged) => {
-                        match resolve(&merged.state, &merged.references, &after) {
-                            Some(resolution) => {
-                                plan.edited.insert(*file, Change::Resolution(resolution));
-                            }
-                            None => emptied.push(is.path.clone()),
-                        }
+                        plan.edited.insert(
+                            *file,
+                            Change::Resolution(resolve(&merged.state, &merged.references, &after)),
+                        );
                     }
                 }
             }
         }
-    }
-    if !emptied.is_empty() {
-        return Err(RecordError::EmptiedByMerge { paths: emptied });
     }
     Ok(plan)
 }
