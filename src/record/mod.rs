@@ -35,6 +35,7 @@ pub mod carry;
 pub mod identity;
 pub mod source;
 pub mod squash;
+pub mod state;
 
 pub use identity::{Identities, IdentityError, author_for_on, writers_for_on};
 #[cfg(feature = "disk")]
@@ -2574,6 +2575,13 @@ pub enum NotTaken {
 pub enum RecordError {
     /// Nothing about the folder differs from the parent.
     NothingToRecord,
+    /// A file a statement names that a revision cannot state so.
+    NotStated {
+        /// The file in question.
+        file: FileId,
+        /// Why not.
+        because: String,
+    },
     /// A file whose content is in the folder, and which the plan puts nowhere.
     ///
     /// Decision 0067: a `bytes` payload is streamed out of the working copy as
@@ -3064,6 +3072,9 @@ impl fmt::Display for RecordError {
                  have to state lines whose bytes are gone; squash up to the \
                  forgetting, or from after it"
             ),
+            RecordError::NotStated { file, because } => {
+                write!(f, "the file {file} cannot be stated: {because}")
+            }
             RecordError::EmptiedByMerge { paths } => write!(
                 f,
                 "a merge states what each contested file is, and there is no way to state \
