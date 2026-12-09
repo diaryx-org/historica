@@ -33,6 +33,7 @@ pub mod format;
 pub mod fs;
 pub mod merge;
 pub mod naming;
+pub mod project;
 pub mod record;
 pub mod replay;
 pub mod revert;
