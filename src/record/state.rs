@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::cache::Cache;
 use crate::core::{ChangeId, FileId, RevisionId};
 use crate::diff::{diff, resolve};
-use crate::format::{LinkTarget, Mode, RevisionDocument, Timestamp, digest};
+use crate::format::{LinkTarget, Mode, OperationKind, Piece, RevisionDocument, Timestamp, digest};
 use crate::fs::Filesystem;
 use crate::naming;
 use crate::replay::State;
@@ -48,8 +48,10 @@ pub struct Stated {
 /// added.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatedContent {
-    /// A file of lines, whole.
-    Lines(String),
+    /// A file of lines, whole. A [`State`] and not its text, so that an
+    /// item whose bytes were forgotten (0014) is known for what it is and
+    /// not read as a line somebody typed.
+    Lines(State),
     /// A file of bytes, named by digest. The store holds them or they are
     /// held elsewhere; which is not part of what a revision says.
     Whole {
@@ -94,18 +96,29 @@ pub fn statement_plan<F: Filesystem, C: Cache>(
     store: &Store<F, C>,
     statement: &Statement,
 ) -> Result<Plan, RecordError> {
-    let parents = &statement.parents;
+    plan_onto(store, &statement.parents, &statement.files)
+}
+
+/// The facts of one revision taking `parents` to `files`.
+///
+/// What [`state`] writes and what a squash states (0082), which is the same
+/// question asked of a tip the store already holds.
+pub(super) fn plan_onto<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
+    parents: &[RevisionId],
+    files: &BTreeMap<FileId, Stated>,
+) -> Result<Plan, RecordError> {
     let before: Tree = match parents.len() {
         0 => Tree::empty(),
         _ => store.merged_tree_of(parents)?.tree,
     };
     let mut plan = Plan {
-        parents: parents.clone(),
+        parents: parents.to_vec(),
         ..Plan::default()
     };
 
     for (file, was) in before.entries() {
-        if !statement.files.contains_key(file) {
+        if !files.contains_key(file) {
             plan.dropped.insert(*file);
             plan.paths.insert(*file, was.path.clone());
         }
@@ -114,8 +127,7 @@ pub fn statement_plan<F: Filesystem, C: Cache>(
     // Decision 0008: a file that comes back after being dropped is a new
     // file. The tree refuses an `add` of a file it holds, and holds nothing
     // of one that was dropped, so this is asked of the history.
-    let arriving: BTreeSet<&FileId> = statement
-        .files
+    let arriving: BTreeSet<&FileId> = files
         .keys()
         .filter(|file| before.entry(file).is_none())
         .collect();
@@ -130,7 +142,7 @@ pub fn statement_plan<F: Filesystem, C: Cache>(
         }
     }
 
-    for (file, is) in &statement.files {
+    for (file, is) in files {
         plan.paths.insert(*file, is.path.clone());
         let was = before.entry(file);
         match was {
@@ -170,12 +182,21 @@ pub fn statement_plan<F: Filesystem, C: Cache>(
                     );
                 }
             }
-            StatedContent::Lines(text) => {
-                let after = State::from_text(text);
+            StatedContent::Lines(after) => {
+                // A forgotten run (0014) this revision would have to state:
+                // the bytes are gone, and writing the marker in their place
+                // would state a line nobody typed. One the parents hold too
+                // is not stated again, and is no trouble.
+                let forgotten = || RecordError::StatesForgotten {
+                    path: is.path.clone(),
+                };
                 if was.is_none() {
-                    if !text.is_empty() {
-                        plan.edited
-                            .insert(*file, Change::Created(text.clone().into_bytes()));
+                    if after.items().iter().any(|item| item.forgotten) {
+                        return Err(forgotten());
+                    }
+                    let bytes = after.text().into_bytes();
+                    if !bytes.is_empty() {
+                        plan.edited.insert(*file, Change::Created(bytes));
                     }
                     continue;
                 }
@@ -185,15 +206,25 @@ pub fn statement_plan<F: Filesystem, C: Cache>(
                 };
                 match joined {
                     Joined::Agreed(then) => {
-                        if let Some(document) = diff(&then, &after) {
+                        if let Some(document) = diff(&then, after) {
+                            if document.operations.iter().any(|operation| {
+                                operation.kind == OperationKind::Insert
+                                    && operation.items.iter().any(|item| item.forgotten)
+                            }) {
+                                return Err(forgotten());
+                            }
                             plan.edited.insert(*file, Change::Operations(document));
                         }
                     }
                     Joined::Proposed(merged) => {
-                        plan.edited.insert(
-                            *file,
-                            Change::Resolution(resolve(&merged.state, &merged.references, &after)),
-                        );
+                        let resolution = resolve(&merged.state, &merged.references, after);
+                        if resolution.pieces.iter().any(|piece| match piece {
+                            Piece::Insert { items } => items.iter().any(|item| item.forgotten),
+                            Piece::Keep { .. } => false,
+                        }) {
+                            return Err(forgotten());
+                        }
+                        plan.edited.insert(*file, Change::Resolution(resolution));
                     }
                 }
             }

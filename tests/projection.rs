@@ -566,7 +566,9 @@ fn project(source_root: &Path, target_root: &Path, order: &[RevisionId], rule: R
                         Stated {
                             path: path.clone(),
                             mode: Default::default(),
-                            content: StatedContent::Lines(text.clone()),
+                            content: StatedContent::Lines(historica::replay::State::from_text(
+                                text,
+                            )),
                         },
                     )
                 })

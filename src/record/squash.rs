@@ -17,14 +17,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cache::Cache;
 use crate::core::{ChangeId, RevisionId};
-use crate::diff::diff;
-use crate::format::{OperationKind, RevisionDocument, Timestamp};
+use crate::format::{RevisionDocument, Timestamp};
 use crate::fs::Filesystem;
 use crate::naming;
-use crate::replay::State;
 use crate::store::{Name, REVISION_SUFFIX, Store};
 use crate::tree::{Kind, Tree};
 
+use super::state::{Stated, StatedContent, plan_onto};
 use super::{Change, Entropy, Plan, RecordError, carry, carrying_for, content_of};
 
 /// What a person supplies to squash a run of work.
@@ -359,121 +358,54 @@ fn messages<F: Filesystem, C: Cache>(store: &Store<F, C>, run: &[RevisionId]) ->
 /// What the tip's files are, stated against the base's: the facts of one
 /// revision taking the base to the tip.
 ///
-/// Every file keeps its identifier, so nothing is minted and no rename has to
-/// be noticed — a file whose path differs was moved, because it is the same
+/// The tip's file set, stated whole on the base ([`super::state`]). Every
+/// file keeps its identifier, so nothing is minted and no rename has to be
+/// noticed: a file whose path differs was moved, because it is the same
 /// file. A file of lines states the operations taking its content at the base
 /// to its content at the tip, which is 0007's diff; one being added states
 /// its lines outright, as 0017 has `record` do; bytes and links state what the
 /// tip states.
-fn stating<F: Filesystem, C: Cache>(
-    store: &Store<F, C>,
-    base: &RevisionId,
-    tip: &RevisionId,
-) -> Result<Plan, RecordError> {
-    let before: Tree = store.tree(base)?;
-    let after: Tree = store.tree(tip)?;
-    let mut plan = Plan {
-        parents: vec![*base],
-        ..Plan::default()
-    };
-
-    for (file, was) in before.entries() {
-        if after.entry(file).is_none() {
-            plan.dropped.insert(*file);
-            plan.paths.insert(*file, was.path.clone());
-        }
-    }
-
-    for (file, is) in after.entries() {
-        plan.paths.insert(*file, is.path.clone());
-        let was = before.entry(file);
-        match was {
-            None => {
-                plan.added.insert(*file, is.path.clone());
-            }
-            Some(was) if was.path != is.path => {
-                plan.moved.insert(*file, is.path.clone());
-            }
-            Some(_) => {}
-        }
-        if was.map_or(crate::format::Mode::Plain, |was| was.mode) != is.mode {
-            plan.modes.insert(*file, is.mode);
-        }
-        match is.kind {
-            Kind::Link => {
-                let target = is.target.clone().expect("a link has a target");
-                if was.and_then(|was| was.target.as_ref()) != Some(&target) {
-                    plan.links.insert(*file, target);
-                }
-            }
-            Kind::Whole => {
-                // 0008 leaves a payload two concurrent revisions each stated
-                // undecided rather than pick one, and a squash stating either
-                // would be the choice nobody made.
-                let payload = is.payload.ok_or_else(|| RecordError::UndecidedBytes {
-                    path: is.path.clone(),
-                })?;
-                if was.and_then(|was| was.payload) != Some(payload) {
-                    // Decision 0083: the size the tip's tree states, which
-                    // is none where the line that brought the payload
-                    // predates sizes — restated as found, never guessed.
-                    plan.edited.insert(
-                        *file,
-                        Change::Whole {
-                            payload,
-                            size: is.size,
-                        },
-                    );
-                }
-            }
-            Kind::Lines => {
-                let now = store.content(tip, file)?;
-                let then = match was {
-                    Some(_) => store.content(base, file)?,
-                    None => State::empty(),
-                };
-                if let Some(change) = lines(&then, &now, was.is_none(), &is.path)? {
-                    plan.edited.insert(*file, change);
-                }
-            }
-        }
-    }
-    Ok(plan)
-}
-
-/// What one file of lines contributes, from its content at the base to its
-/// content at the tip. `None` where the two are the same file.
 ///
 /// A forgotten run (0014) in the tip's content that the base does not also
 /// hold is refused: the squash would have to state lines whose bytes were
 /// destroyed, and writing the marker in their place would state a line
 /// nobody typed.
-fn lines(
-    then: &State,
-    now: &State,
-    adding: bool,
-    path: &str,
-) -> Result<Option<Change>, RecordError> {
-    let forgotten = || RecordError::SquashesForgotten {
-        path: path.to_owned(),
-    };
-    if adding {
-        if now.items().iter().any(|item| item.forgotten) {
-            return Err(forgotten());
-        }
-        let bytes = now.text().into_bytes();
-        return Ok((!bytes.is_empty()).then_some(Change::Created(bytes)));
+fn stating<F: Filesystem, C: Cache>(
+    store: &Store<F, C>,
+    base: &RevisionId,
+    tip: &RevisionId,
+) -> Result<Plan, RecordError> {
+    let after: Tree = store.tree(tip)?;
+    let mut files = BTreeMap::new();
+    for (file, is) in after.entries() {
+        let content = match is.kind {
+            Kind::Link => StatedContent::Link(is.target.clone().expect("a link has a target")),
+            // 0008 leaves a payload two concurrent revisions each stated
+            // undecided rather than pick one, and a squash stating either
+            // would be the choice nobody made. Decision 0083: the size is the
+            // one the tip's tree states, which is none where the line that
+            // brought the payload predates sizes, restated as found.
+            Kind::Whole => StatedContent::Whole {
+                payload: is.payload.ok_or_else(|| RecordError::UndecidedBytes {
+                    path: is.path.clone(),
+                })?,
+                size: is.size,
+            },
+            Kind::Lines => StatedContent::Lines(store.content(tip, file)?),
+        };
+        files.insert(
+            *file,
+            Stated {
+                path: is.path.clone(),
+                mode: is.mode,
+                content,
+            },
+        );
     }
-    let Some(document) = diff(then, now) else {
-        return Ok(None);
-    };
-    let inserts_forgotten = document.operations.iter().any(|operation| {
-        operation.kind == OperationKind::Insert && operation.items.iter().any(|item| item.forgotten)
-    });
-    if inserts_forgotten {
-        return Err(forgotten());
-    }
-    Ok(Some(Change::Operations(document)))
+    plan_onto(store, &[*base], &files).map_err(|error| match error {
+        RecordError::StatesForgotten { path } => RecordError::SquashesForgotten { path },
+        other => other,
+    })
 }
 
 /// A squash's plan is the same answer whether asked for its own sake or

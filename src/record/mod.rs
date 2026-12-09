@@ -2692,6 +2692,11 @@ pub enum RecordError {
         /// Where it sits.
         path: String,
     },
+    /// A file whose lines a statement would state, some of them forgotten.
+    StatesForgotten {
+        /// Where it sits.
+        path: String,
+    },
     /// A file whose lines a squash would state, some of them forgotten.
     SquashesForgotten {
         /// Where it sits.
@@ -3041,6 +3046,11 @@ impl fmt::Display for RecordError {
                 f,
                 "the tip leaves {path} undecided between two versions, and a \
                  squash would have to pick one; record which it is first"
+            ),
+            RecordError::StatesForgotten { path } => write!(
+                f,
+                "part of {path} was forgotten, and stating it here would state lines \
+                 whose bytes are gone"
             ),
             RecordError::SquashesForgotten { path } => write!(
                 f,
