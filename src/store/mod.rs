@@ -2921,6 +2921,10 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         self.catalogue.take();
         self.walked.take();
         self.read.borrow_mut().clear();
+        // What was read is gone, and with it everything a full pass found:
+        // which stand-ins there are is asked of the directory again, not of
+        // a map that has just been emptied.
+        self.scanned.set(false);
     }
 
     /// Where a file just written sits, as the catalogue records it.

@@ -369,6 +369,13 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         &mut self,
         forgotten: &BTreeSet<RevisionId>,
     ) -> Result<usize, StoreError> {
+        // A stand-in that another says everything of is destroyed with the
+        // original: it spells what the other forgets.
+        let mut gone: BTreeSet<RevisionId> = forgotten.clone();
+        for target in forgotten {
+            gone.extend(self.subsumed_stand_ins(target)?);
+        }
+        let forgotten = &gone;
         let mut destroys: BTreeSet<PathBuf> = BTreeSet::new();
         for path in files_claiming(
             self.filesystem(),

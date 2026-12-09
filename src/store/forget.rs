@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cache::Cache;
 use crate::core::{FileId, RevisionId};
-use crate::format::{OperationDocument, Piece};
+use crate::format::{OperationDocument, Piece, ResolutionDocument};
 use crate::fs::Filesystem;
 use crate::merge::{self, MergeError, Quoted};
 use crate::tree::Kind;
@@ -87,6 +87,14 @@ pub struct Forgotten {
     /// How much of what was asked for was already forgotten: one per item of
     /// a span that was, or one for a payload whose bytes are already gone.
     pub already: usize,
+    /// Stand-ins this store holds that say less than the one now standing
+    /// for the same document, and are destroyed with the originals.
+    ///
+    /// A stand-in spells every item it does not forget. One written before a
+    /// later forgetting of the same document therefore spells what that
+    /// forgetting destroys, and 0014's intersection keeps it from a reader
+    /// and not from the disk, or from whatever copies the store next.
+    pub lesser: Vec<RevisionId>,
     /// Other content the same file holds elsewhere in its history, which this
     /// forgetting does not touch.
     ///
@@ -116,7 +124,84 @@ impl Forgotten {
     }
 }
 
+/// Which items a forgetting document forgets, by operation and item.
+pub(super) fn forgotten_items(document: &OperationDocument) -> BTreeSet<(usize, usize)> {
+    let mut out = BTreeSet::new();
+    for (at, operation) in document.operations.iter().enumerate() {
+        for (index, item) in operation.items.iter().enumerate() {
+            if item.forgotten {
+                out.insert((at, index));
+            }
+        }
+    }
+    out
+}
+
+/// The same, of a forgetting resolution: by piece and item.
+pub(super) fn forgotten_pieces(document: &ResolutionDocument) -> BTreeSet<(usize, usize)> {
+    let mut out = BTreeSet::new();
+    for (at, piece) in document.pieces.iter().enumerate() {
+        if let Piece::Insert { items } = piece {
+            for (index, item) in items.iter().enumerate() {
+                if item.forgotten {
+                    out.insert((at, index));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Of several stand-ins for one document, by what each forgets: the ones
+/// that spell an item another of them forgets.
+pub(super) fn lesser<T>(held: &[(T, BTreeSet<(usize, usize)>)]) -> Vec<&T> {
+    let all: BTreeSet<(usize, usize)> = held
+        .iter()
+        .flat_map(|(_, forgets)| forgets.iter().copied())
+        .collect();
+    held.iter()
+        .filter(|(_, forgets)| *forgets != all)
+        .map(|(named, _)| named)
+        .collect()
+}
+
 impl<F: Filesystem, C: Cache> Store<F, C> {
+    /// The stand-ins this store holds for `target` that another one it holds
+    /// says everything of, and more: what complying with a redaction
+    /// destroys beside the original.
+    ///
+    /// Only where one stand-in forgets everything any of them does. Two that
+    /// each spell what the other forgets are left, since destroying either
+    /// would lose what it alone says; `check` reports them, and the next
+    /// `forget` of that document writes the one that says both.
+    pub(super) fn subsumed_stand_ins(
+        &self,
+        target: &RevisionId,
+    ) -> Result<Vec<RevisionId>, StoreError> {
+        let mut held: Vec<(RevisionId, BTreeSet<(usize, usize)>)> = self
+            .forgetting(target)?
+            .iter()
+            .map(|document| {
+                (
+                    crate::format::digest(&document.write()),
+                    forgotten_items(document),
+                )
+            })
+            .collect();
+        held.extend(self.forgetting_resolution(target)?.iter().map(|document| {
+            (
+                crate::format::digest(&document.write()),
+                forgotten_pieces(document),
+            )
+        }));
+        let says_less = lesser(&held);
+        // Every one but one says less: that one says it all.
+        if says_less.len() + 1 != held.len() {
+            return Ok(Vec::new());
+        }
+        Ok(says_less.into_iter().copied().collect())
+    }
+
     /// What forgetting this would destroy, without destroying anything.
     ///
     /// The two extents meet here and nowhere else. A file's kind decides
@@ -171,7 +256,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             // decide that they should be.
             let id =
                 crate::fs::digest_of(files, &path).map_err(|error| StoreError::io(&path, error))?;
-            if plan.targets.contains(&id) {
+            if plan.targets.contains(&id) || plan.lesser.contains(&id) {
                 plan.destroys.push(self.relative(&path));
             }
         }
@@ -497,10 +582,13 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
                         }
                     }
                 }
-                let mut said = base;
-                said.forgets = document.forgets;
-                said.result = None;
-                if document != said {
+                // Written unless a stand-in the store holds says exactly
+                // this. Every other one it holds says less, and goes.
+                let standing = self.forgetting_resolution(target)?;
+                let named = |held: &ResolutionDocument| crate::format::digest(&held.write());
+                plan.lesser
+                    .extend(standing.iter().filter(|held| **held != document).map(named));
+                if !standing.contains(&document) {
                     plan.writes.push(Body::Resolution(document));
                 }
                 continue;
@@ -521,9 +609,14 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
                     *held = held.forgetting();
                 }
             }
-            let mut said = base;
-            said.forgets = document.forgets;
-            if document != said {
+            let standing = self.forgetting(target)?;
+            plan.lesser.extend(
+                standing
+                    .iter()
+                    .filter(|held| **held != document)
+                    .map(|held| crate::format::digest(&held.write())),
+            );
+            if !standing.contains(&document) {
                 plan.writes.push(Body::Operation(document));
             }
         }
@@ -561,8 +654,8 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
                 .remove_file(&path)
                 .map_err(|error| StoreError::io(&path, error))?;
         }
-        for target in &plan.targets {
-            self.catalogue_mut()?.remove(target);
+        for gone in plan.targets.iter().chain(&plan.lesser) {
+            self.catalogue_mut()?.remove(gone);
         }
         // The payload index maps digests to paths that may just have gone.
         self.forget_catalogue();

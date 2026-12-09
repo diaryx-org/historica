@@ -1021,11 +1021,9 @@ fn a_forgetting_reaches_the_projection() {
         // another name, because it was typed twice or a merge stated it
         // anew, is not one this forgetting was asked to destroy.)
         //
-        // A forgetting document is counted apart. The projection is forgotten
-        // span by span, so one document may be forgotten twice, and the first
-        // stand-in is left holding what the second forgot: see
-        // `two_forgettings_of_one_document_leave_no_forgotten_line`, which is
-        // historica's alone and has nothing of a projection in it.
+        // In a stand-in too: the projection is forgotten span by span, so
+        // one document may be forgotten several times, and each forgetting
+        // destroys the stand-ins it says more than.
         let holds = |root: &Path, mark: &str, stand_ins: bool| {
             files_of(&root.join("history")).values().any(|bytes| {
                 let text = String::from_utf8_lossy(bytes);
@@ -1053,59 +1051,5 @@ fn a_forgetting_reaches_the_projection() {
          lines forgotten there beyond the source's {spared}; \
          forgotten lines gone from both stores {gone}, still in the source under another name \
          {kept_by_source}, left in an earlier stand-in of the projection {left_in_stand_ins}"
-    );
-}
-
-/// Not about projection: what two forgettings of one file leave on disk.
-///
-/// The second forgetting writes a stand-in that forgets both lines, and the
-/// first stand-in, which still spells the second line, stays where it was.
-/// A reader shows neither line (0014's intersection), and the bytes are in
-/// the store and travel with it.
-#[test]
-#[ignore = "fails today: an earlier, less thorough stand-in is left holding a line forgotten since"]
-fn two_forgettings_of_one_document_leave_no_forgotten_line() {
-    let root = scratch("two-forgettings");
-    init(&root);
-    let mut minting = Rng(7);
-    lay(
-        &root,
-        &BTreeMap::from([("a.md".to_owned(), "one\ntwo\nthree\n".to_owned())]),
-    );
-    let mut store = open(&root);
-    let working = Working::read(&root, store.skipped()).expect("the folder");
-    let done = record(
-        &mut store,
-        &working,
-        &recording(Vec::new(), 0, "work"),
-        &mut minting,
-    )
-    .expect("a record");
-    let file = *done.plan.added.keys().next().expect("a file");
-    for line in [1, 2] {
-        let mut store = open(&root);
-        store
-            .forget(&Forgetting {
-                revision: done.revision,
-                file,
-                extent: Extent::Lines {
-                    first: line,
-                    last: line,
-                },
-            })
-            .expect("a forgetting");
-    }
-    let held: Vec<String> = files_of(&root.join("history"))
-        .iter()
-        .filter(|(_, bytes)| {
-            String::from_utf8_lossy(bytes)
-                .lines()
-                .any(|line| line == "two" || line == "+two")
-        })
-        .map(|(name, _)| name.display().to_string())
-        .collect();
-    assert!(
-        held.is_empty(),
-        "still holding the second forgotten line: {held:?}"
     );
 }

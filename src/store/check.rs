@@ -303,6 +303,20 @@ pub enum Finding {
         /// The document whose bytes are back.
         document: RevisionId,
     },
+    /// A stand-in that spells an item another stand-in for the same document
+    /// forgets.
+    ///
+    /// Decision 0014's intersection keeps the item from every reader. The
+    /// bytes are still in this file, which is how they arrive wherever the
+    /// store is copied next. Two copies that forgot different lines and then
+    /// met by sync hold a pair of these; `forget` of that document writes
+    /// the one stand-in that says both and destroys the pair.
+    LesserStandIn {
+        /// The stand-in that says less.
+        document: RevisionId,
+        /// The document it stands in for.
+        stands_for: RevisionId,
+    },
     /// A merge naming a resolution for a file its parents already agree about.
     ///
     /// Decision 0032: a resolution states what a merge decided between two
@@ -405,6 +419,7 @@ impl Finding {
             | Finding::UnnamedPayload { .. }
             | Finding::Forgotten { .. }
             | Finding::Resurrected { .. }
+            | Finding::LesserStandIn { .. }
             | Finding::UnstatedMerge { .. }
             | Finding::MissingReference { .. }
             | Finding::StillQuoted { .. }
@@ -598,6 +613,17 @@ impl fmt::Display for Finding {
                  document stands in for it",
                 named_by.abbreviate(12),
                 document.abbreviate(12)
+            ),
+            Finding::LesserStandIn {
+                document,
+                stands_for,
+            } => write!(
+                f,
+                "{} stands in for {} and still spells a line another stand-in for it \
+                 forgets; no reader shows the line, and `forget` of that file destroys \
+                 this copy of it",
+                document.abbreviate(12),
+                stands_for.abbreviate(12)
             ),
             Finding::Resurrected { document } => write!(
                 f,
@@ -1241,6 +1267,42 @@ fn check_replay<F: Filesystem + ?Sized>(
             || payloads.contains_key(target)
         {
             report.push(Finding::Resurrected { document: *target });
+        }
+    }
+    // A stand-in spells what it does not forget, so one that says less than
+    // the stand-ins for its document say between them holds a forgotten line.
+    for (target, held) in &forgetting {
+        let held: Vec<(RevisionId, BTreeSet<(usize, usize)>)> = held
+            .iter()
+            .map(|document| {
+                (
+                    digest(&document.write()),
+                    super::forget::forgotten_items(document),
+                )
+            })
+            .collect();
+        for document in super::forget::lesser(&held) {
+            report.push(Finding::LesserStandIn {
+                document: *document,
+                stands_for: *target,
+            });
+        }
+    }
+    for (target, held) in &forgetting_resolutions {
+        let held: Vec<(RevisionId, BTreeSet<(usize, usize)>)> = held
+            .iter()
+            .map(|document| {
+                (
+                    digest(&document.write()),
+                    super::forget::forgotten_pieces(document),
+                )
+            })
+            .collect();
+        for document in super::forget::lesser(&held) {
+            report.push(Finding::LesserStandIn {
+                document: *document,
+                stands_for: *target,
+            });
         }
     }
 
