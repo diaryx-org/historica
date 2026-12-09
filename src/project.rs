@@ -48,9 +48,14 @@
 //! # What a projection does not do
 //!
 //! It does not follow a source revision that something supersedes: what
-//! superseded it holds its work, and stands in its place. So a projection is
-//! made of work that will not be rewritten, which for a library that syncs
-//! is the work it has sent. And it is a function of the source *as it
+//! superseded it holds its work, and stands in its place. Where a copy had
+//! already projected the work that was superseded, the projection of what
+//! superseded it stands on that, so a history a reader was given goes on
+//! and is never begun again beside itself. That is the one place two copies
+//! can differ: one that projected a run before it was rewritten, and one
+//! that only ever saw the rewriting. So a projection every copy agrees on is
+//! made of work that is not rewritten afterwards, which for a library that
+//! syncs is the work it has sent. And it is a function of the source *as it
 //! stands*: a line forgotten in the source (0014) cannot be shown again, so
 //! a copy projecting after a forgetting what another projected before it
 //! writes a different revision. [`forget_through`] is how one copy forgets
@@ -118,6 +123,12 @@ pub enum Shown {
     /// forgetting follows ([`forget_through`]): line `n` of the projected
     /// file is the `n`th line shown here.
     Lines(Vec<Line>),
+    /// A file of lines, as this text.
+    ///
+    /// For a rule that has the text it shows and not which lines it kept.
+    /// [`forget_through`] cannot follow a forgetting into a file shown so,
+    /// and refuses; a caller that shows text finds the lines some other way.
+    Text(String),
 }
 
 /// The rule's whole answer for one revision.
@@ -165,6 +176,14 @@ pub struct Projecting<'a> {
     /// shown state is held: a cache the caller keeps. An entry naming a
     /// revision the projection does not hold is not believed.
     pub known: &'a BTreeMap<RevisionId, Option<RevisionId>>,
+    /// Whether a file the projection holds without saying which source file
+    /// it shows is taken for the shown file at its path.
+    ///
+    /// For a store some other writer began, whose files are named as that
+    /// writer named them: its revisions name their source revisions in the
+    /// same header and are continued, and without this every file it holds
+    /// would be dropped and added again under the name this module derives.
+    pub adopt: bool,
 }
 
 /// What projecting did.
@@ -178,6 +197,8 @@ pub struct Projected {
     pub written: Vec<RevisionId>,
     /// How many source revisions this run asked the rule about.
     pub judged: usize,
+    /// The source revisions the rule could not judge.
+    pub unjudged: Vec<RevisionId>,
 }
 
 /// Why a projection stopped.
@@ -381,6 +402,10 @@ fn selected<E>(
     let answers: Vec<Line> = match shown {
         Shown::Whole => vec![Line::Kept; items.len()],
         Shown::Lines(answers) => answers.clone(),
+        // The text, and no account of where its lines came from.
+        Shown::Text(text) => {
+            return Ok((State::from_text(text).items().to_vec(), Vec::new()));
+        }
     };
     if answers.len() != items.len() {
         return Err(ProjectError::Selection {
@@ -488,6 +513,38 @@ fn order<F: Filesystem, C: Cache, E>(
     Ok(out)
 }
 
+/// The source revisions [`project`] would ask the rule about, in the order
+/// it would ask: everything the heads stand on that nothing supersedes, the
+/// projection does not state, and the caller does not say was judged.
+///
+/// For a caller whose rule cannot be asked from inside a call (one that
+/// waits, or that must be able to stop): it judges these, some or all, and
+/// answers from what it has.
+pub fn unjudged<F, C, G, D>(
+    source: &Store<F, C>,
+    target: &Store<G, D>,
+    projecting: &Projecting<'_>,
+) -> Result<Vec<RevisionId>, ProjectError<std::convert::Infallible>>
+where
+    F: Filesystem,
+    C: Cache,
+    G: Filesystem,
+    D: Cache,
+{
+    let held = read(source, target, projecting.projection)?;
+    Ok(order(source, projecting.heads)?
+        .into_iter()
+        .map(|(revision, _)| revision)
+        .filter(|revision| !held.stating.contains_key(revision))
+        .filter(|revision| {
+            !projecting
+                .known
+                .get(revision)
+                .is_some_and(|known| known.is_none_or(|known| target.holds(&known)))
+        })
+        .collect())
+}
+
 /// Project the history `projecting.heads` stand on, from `source` into
 /// `target`, by `rule`.
 ///
@@ -497,7 +554,7 @@ pub fn project<F, C, G, D, E>(
     source: &Store<F, C>,
     target: &mut Store<G, D>,
     projecting: &Projecting<'_>,
-    mut rule: impl FnMut(&Snapshot<'_, F, C>) -> Result<Showing, E>,
+    mut rule: impl FnMut(&Snapshot<'_, F, C>) -> Result<Option<Showing>, E>,
 ) -> Result<Projected, ProjectError<E>>
 where
     F: Filesystem,
@@ -521,12 +578,25 @@ where
             continue;
         }
 
+        let document = source
+            .get(&revision)?
+            .expect("a revision the walk reached")
+            .clone();
         // Where this revision stands in the projection: its parents'
-        // projections, less any that another of them already stands on.
-        let stood: BTreeSet<RevisionId> = parents
+        // projections, and the projections of what it supersedes, where this
+        // copy made any, less each one that another already stands on.
+        let mut stood: BTreeSet<RevisionId> = parents
             .iter()
             .filter_map(|parent| out.at.get(parent).copied().flatten())
             .collect();
+        for gone in &document.supersedes {
+            let was = held
+                .stating
+                .get(gone)
+                .copied()
+                .or_else(|| projecting.known.get(gone).copied().flatten());
+            stood.extend(was.filter(|was| target.holds(was)));
+        }
         let mut bases: Vec<RevisionId> = Vec::with_capacity(stood.len());
         for base in &stood {
             let mut under = false;
@@ -542,17 +612,21 @@ where
             }
         }
 
-        let document = source
-            .get(&revision)?
-            .expect("a revision the walk reached")
-            .clone();
         let snapshot = Snapshot {
             store: source,
             revision,
             tree: source.tree(&revision)?,
         };
-        let showing = rule(&snapshot).map_err(ProjectError::Rule)?;
         out.judged += 1;
+        let Some(showing) = rule(&snapshot).map_err(ProjectError::Rule)? else {
+            // Not judged: it shows nothing it did not already, and stands
+            // where its parents do. Where they stand apart, on the lower,
+            // which every copy picks alike; a revision that can be judged
+            // joins them.
+            out.unjudged.push(revision);
+            out.at.insert(revision, bases.first().copied());
+            continue;
+        };
         if bases.is_empty() && showing.files.is_empty() {
             out.at.insert(revision, None);
             continue;
@@ -565,10 +639,17 @@ where
         // Which projected file each shown file is: the one a base already
         // shows it as, the lowest where two do, and otherwise a new one.
         let mut alive: BTreeMap<FileId, FileId> = BTreeMap::new();
-        for (shown_as, _) in before.files() {
-            if let Some(file) = held.origin.get(shown_as) {
+        for (shown_as, path) in before.files() {
+            let file = held.origin.get(shown_as).copied().or_else(|| {
+                projecting
+                    .adopt
+                    .then(|| snapshot.tree.at(path))
+                    .and_then(|at| (at.len() == 1).then(|| at[0]))
+                    .filter(|file| showing.files.contains_key(file))
+            });
+            if let Some(file) = file {
                 alive
-                    .entry(*file)
+                    .entry(file)
                     .and_modify(|kept| *kept = (*kept).min(*shown_as))
                     .or_insert(*shown_as);
             }
@@ -591,12 +672,12 @@ where
                     let (items, _) = selected(&revision, file, &snapshot.lines(file)?, shown)?;
                     StatedContent::Lines(State::from_items(items))
                 }
-                (_, Shown::Lines(answers)) => {
+                (_, Shown::Lines(_) | Shown::Text(_)) => {
                     return Err(ProjectError::Selection {
                         revision,
                         file: *file,
                         lines: None,
-                        answered: answers.len(),
+                        answered: 0,
                     });
                 }
                 (Kind::Whole, Shown::Whole) => {
@@ -714,7 +795,7 @@ pub fn forget_through<F, C, G, D, E>(
     target: &mut Store<G, D>,
     projection: &Projection,
     forgetting: &Forgetting,
-    mut rule: impl FnMut(&Snapshot<'_, F, C>) -> Result<Showing, E>,
+    mut rule: impl FnMut(&Snapshot<'_, F, C>) -> Result<Option<Showing>, E>,
 ) -> Result<ForgottenThrough, ProjectError<E>>
 where
     F: Filesystem,
@@ -782,10 +863,18 @@ where
                     revision: *revision,
                     tree,
                 };
-                let showing = rule(&snapshot).map_err(ProjectError::Rule)?;
+                let Some(showing) = rule(&snapshot).map_err(ProjectError::Rule)? else {
+                    continue;
+                };
                 let Some(shown) = showing.files.get(&file) else {
                     continue;
                 };
+                if matches!(shown, Shown::Text(_)) {
+                    return Err(ProjectError::Unnamed {
+                        revision: *revision,
+                        file,
+                    });
+                }
                 let (_, from) = selected(revision, &file, &snapshot.lines(&file)?, shown)?;
                 let names = named(revision)?;
                 let mut run: Option<(usize, usize)> = None;

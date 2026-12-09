@@ -421,7 +421,7 @@ fn projection(bytes: Bytes) -> Projection {
 fn answer<F: Filesystem, C: Cache>(
     snapshot: &Snapshot<'_, F, C>,
     rule: Rule,
-) -> Result<Showing, String> {
+) -> Result<Option<Showing>, String> {
     let tree = snapshot.tree();
     let mut withheld: BTreeSet<String> = BTreeSet::new();
     for (file, path) in tree.files() {
@@ -458,7 +458,7 @@ fn answer<F: Filesystem, C: Cache>(
             .collect();
         showing.files.insert(*file, Shown::Lines(answers));
     }
-    Ok(showing)
+    Ok(Some(showing))
 }
 
 fn tips(store: &Store) -> Vec<RevisionId> {
@@ -486,6 +486,7 @@ fn projected(
             projection: &projection(Bytes::Copied),
             heads,
             known,
+            adopt: false,
         },
         |snapshot| answer(snapshot, rule),
     )
@@ -900,6 +901,7 @@ fn a_file_of_bytes_is_shown_by_digest() {
                 projection: &projection(bytes),
                 heads: &[third],
                 known: &nothing,
+                adopt: false,
             },
             |snapshot| answer(snapshot, Rule::Wider),
         )
@@ -961,5 +963,246 @@ fn a_file_of_bytes_is_shown_by_digest() {
             root.display()
         );
         checked(root, "after forgetting the photograph");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// By hand: the shapes a caller's history takes
+// ---------------------------------------------------------------------------
+
+/// Record the folder as it stands, on `parents`.
+fn recorded(root: &Path, parents: Vec<RevisionId>, step: usize, minting: &mut Rng) -> RevisionId {
+    let mut store = open(root);
+    let working = Working::read(root, store.skipped()).expect("the folder");
+    record(
+        &mut store,
+        &working,
+        &recording(parents, step, "work"),
+        minting,
+    )
+    .expect("a record")
+    .revision
+}
+
+fn projecting_with<E: std::fmt::Display>(
+    source_root: &Path,
+    target_root: &Path,
+    heads: &[RevisionId],
+    adopt: bool,
+    rule: impl FnMut(
+        &Snapshot<'_, historica::fs::Disk, historica::cache::NoCache>,
+    ) -> Result<Option<Showing>, E>,
+) -> Projected {
+    if !target_root.join("history").exists() {
+        init(target_root);
+    }
+    let source = open(source_root);
+    let mut target = open(target_root);
+    project(
+        &source,
+        &mut target,
+        &Projecting {
+            projection: &projection(Bytes::Copied),
+            heads,
+            known: &BTreeMap::new(),
+            adopt,
+        },
+        rule,
+    )
+    .unwrap_or_else(|error| panic!("projecting: {error}"))
+}
+
+/// A run a copy projected and then folded into one revision: the projection
+/// goes on from what it had written, and is not begun again beside itself.
+#[test]
+fn what_supersedes_projected_work_stands_on_its_projection() {
+    use historica::record::squash::{Squashing, squash};
+    let nothing = BTreeMap::new();
+    let directory = scratch("superseded");
+    let source_root = directory.join("source");
+    init(&source_root);
+    let mut minting = Rng(5);
+    let write = |text: &str| fs::write(source_root.join("a.md"), text).expect("a file");
+    write("one\n");
+    let base = recorded(&source_root, Vec::new(), 0, &mut minting);
+    write("one\ntwo\n");
+    let middle = recorded(&source_root, vec![base], 1, &mut minting);
+    write("one\ntwo\nthree\n");
+    let tip = recorded(&source_root, vec![middle], 2, &mut minting);
+
+    let target_root = directory.join("projected");
+    let before = projected(&source_root, &target_root, &[tip], Rule::Wider, &nothing);
+    let published = before.at[&tip].expect("shown");
+
+    // The sitting is folded, and the writing goes on.
+    let folded = squash(
+        &mut open(&source_root),
+        &Squashing {
+            base,
+            tip,
+            message: None,
+            reviser: "Adam Harris <adam@example.com>".to_owned(),
+            revised: moment(3),
+        },
+        &mut minting,
+    )
+    .expect("a squash")
+    .revision;
+    write("one\ntwo\nthree\nfour\n");
+    let after = recorded(&source_root, vec![folded], 4, &mut minting);
+
+    let done = projected(&source_root, &target_root, &[after], Rule::Wider, &nothing);
+    assert_eq!(
+        done.at[&folded],
+        Some(published),
+        "the fold shows what was published"
+    );
+    assert_eq!(
+        done.written.len(),
+        1,
+        "and the next revision is the only one written"
+    );
+    let target = open(&target_root);
+    let head = done.at[&after].expect("shown");
+    assert_eq!(
+        target.get(&head).expect("readable").expect("held").parents,
+        BTreeSet::from([published]),
+        "standing on what was published"
+    );
+    assert_eq!(target.history().tips(), BTreeSet::from([head]), "one line");
+    checked(&target_root, "after a fold");
+
+    // A copy that only ever saw the fold projects the same files and text,
+    // on a line of its own: the one place two copies differ.
+    let other_root = directory.join("other");
+    let other = projected(&source_root, &other_root, &[after], Rule::Wider, &nothing);
+    holds_what_was_shown(&source_root, &other_root, &other, Rule::Wider);
+    assert_ne!(other.at[&after], done.at[&after]);
+}
+
+/// A rule that hands back text writes what one that selects lines writes, and
+/// one that cannot judge a revision leaves it standing where its parent does.
+#[test]
+fn a_rule_may_answer_with_text_or_not_at_all() {
+    let nothing = BTreeMap::new();
+    let directory = scratch("text");
+    let source_root = directory.join("source");
+    draw(&source_root, 7, 40);
+    let source = open(&source_root);
+    let heads = tips(&source);
+
+    let selected_root = directory.join("selected");
+    let selected = projected(&source_root, &selected_root, &heads, Rule::Wider, &nothing);
+
+    let as_text = |snapshot: &Snapshot<'_, historica::fs::Disk, historica::cache::NoCache>| {
+        let mut showing = answer(snapshot, Rule::Wider)?.expect("an answer");
+        for (file, shown) in &mut showing.files {
+            if matches!(shown, Shown::Lines(_)) {
+                let text = snapshot
+                    .lines(file)
+                    .map_err(|error| error.to_string())?
+                    .text();
+                *shown = Shown::Text(shape_text(&text, Rule::Wider));
+            }
+        }
+        Ok::<_, String>(Some(showing))
+    };
+    let text_root = directory.join("text");
+    let text = projecting_with(&source_root, &text_root, &heads, false, as_text);
+    assert_eq!(
+        text.at, selected.at,
+        "text and a selection are one projection"
+    );
+
+    // What `project` will ask about is what it asks about.
+    let fresh = directory.join("fresh");
+    init(&fresh);
+    let asked = historica::project::unjudged(
+        &source,
+        &open(&fresh),
+        &Projecting {
+            projection: &projection(Bytes::Copied),
+            heads: &heads,
+            known: &nothing,
+            adopt: false,
+        },
+    )
+    .expect("the revisions to judge");
+    assert_eq!(asked.len(), selected.judged);
+
+    // One revision the rule cannot judge.
+    let skipped = asked[asked.len() / 2];
+    let partial_root = directory.join("partial");
+    let partial = projecting_with(&source_root, &partial_root, &heads, false, |snapshot| {
+        if *snapshot.revision() == skipped {
+            return Ok::<_, String>(None);
+        }
+        answer(snapshot, Rule::Wider)
+    });
+    assert_eq!(partial.unjudged, vec![skipped]);
+    checked(&partial_root, "with a revision unjudged");
+    let source_document = source
+        .get(&skipped)
+        .expect("readable")
+        .expect("held")
+        .clone();
+    if let Some(parent) = source_document.parents.iter().next()
+        && source_document.parents.len() == 1
+    {
+        assert_eq!(
+            partial.at[&skipped], partial.at[parent],
+            "it stands where its parent does"
+        );
+    }
+}
+
+/// A store another writer began, its files named as that writer named them
+/// and its revisions naming their source in the same header, is continued:
+/// with `adopt`, its files stay the files they are.
+#[test]
+fn a_store_another_writer_began_is_continued() {
+    let directory = scratch("adopted");
+    let source_root = directory.join("source");
+    init(&source_root);
+    let mut minting = Rng(9);
+    fs::write(source_root.join("a.md"), "one\n!hidden\n").expect("a file");
+    let first = recorded(&source_root, Vec::new(), 0, &mut minting);
+    fs::write(source_root.join("a.md"), "one\n!hidden\ntwo\n").expect("a file");
+    let second = recorded(&source_root, vec![first], 1, &mut minting);
+
+    for (adopt, name) in [(true, "adopting"), (false, "not")] {
+        // The older writer: the shown folder, recorded, as a folder is.
+        let target_root = directory.join(name);
+        init(&target_root);
+        fs::write(target_root.join("a.md"), "one\n").expect("a file");
+        let mut store = open(&target_root);
+        let working = Working::read(&target_root, store.skipped()).expect("the folder");
+        let mut older = recording(Vec::new(), 0, "work");
+        older.extensions = BTreeMap::from([("projection.source".to_owned(), first.to_string())]);
+        let began = record(&mut store, &working, &older, &mut minting).expect("a record");
+        let file = *began.plan.added.keys().next().expect("a file");
+
+        let done = projecting_with(&source_root, &target_root, &[second], adopt, |snapshot| {
+            answer(snapshot, Rule::Wider)
+        });
+        assert_eq!(
+            done.at[&first],
+            Some(began.revision),
+            "what it wrote is read"
+        );
+        let target = open(&target_root);
+        let head = done.at[&second].expect("shown");
+        let tree = target.tree(&head).expect("a tree");
+        assert_eq!(tree.len(), 1);
+        assert_eq!(
+            tree.entry(&file).is_some(),
+            adopt,
+            "{name}: whether the file is the one the older writer added"
+        );
+        assert_eq!(
+            folder_of(&held_at(&target, &head)),
+            BTreeMap::from([("a.md".to_owned(), "one\ntwo\n".to_owned())])
+        );
+        checked(&target_root, name);
     }
 }
