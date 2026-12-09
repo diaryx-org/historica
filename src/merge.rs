@@ -4227,11 +4227,7 @@ mod tests {
             let proposed = merge(history.events()).expect("a merge");
             let (text, _) = edit(&mut rng, &proposed.state.text());
             let after = State::from_text(&text);
-            let Some(resolution) =
-                crate::diff::resolve(&proposed.state, &proposed.references, &after)
-            else {
-                continue;
-            };
+            let resolution = crate::diff::resolve(&proposed.state, &proposed.references, &after);
             let sides: Vec<&str> = branches.iter().map(|(name, _)| name.as_str()).collect();
             history.resolved("merge", &sides, resolution);
             resolutions += 1;

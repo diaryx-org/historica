@@ -54,7 +54,9 @@ pub use operations::{
     FORGOTTEN, Item, NO_NEWLINE, Operation, OperationDocument, OperationKind, stand_in,
 };
 pub use payload::{ForgottenPayload, is_forgotten_payload};
-pub use resolution::{Piece, ResolutionDocument, is_resolution, stand_in as stand_in_resolution};
+pub use resolution::{
+    NOTHING, Piece, ResolutionDocument, is_resolution, stand_in as stand_in_resolution,
+};
 pub use timestamp::{MalformedTimestamp, Timestamp};
 
 /// The preamble every document opens with.

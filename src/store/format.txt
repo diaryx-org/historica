@@ -203,6 +203,11 @@ Pieces are maximal. Two `keep`s of one document whose ranges meet are one
 `keep`, and two `insert`s that meet are one `insert`, so exactly one byte
 sequence spells any resolution. A `result` is mandatory here.
 
+A merge that leaves the file with nothing in it has no pieces to state. Its
+body is the one line `nothing`, and its `result` is the digest of no bytes,
+which is what `shasum -a 256 < /dev/null` prints. A body with no lines at all
+is not that: it is a document cut short.
+
 
 operations/<anything else> — a file's own content
 --------------------------------------------------

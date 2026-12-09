@@ -582,6 +582,20 @@ pub fn merge<'a>(events: impl IntoIterator<Item = Event<'a>>) -> Result<MergedTr
             // is an ancestor nobody has delivered rather than a disagreement.
             return Err(TreeError::Unknown { key: "move", file });
         }
+        // Decision 0008: a file that comes back after being dropped is a new
+        // file. [`Tree::apply`] refuses an `add` of a file the tree holds,
+        // and holds nothing of one that was dropped, so an `add` standing on
+        // another `add` of the same file is caught here, where every fact is
+        // in hand. Two that are concurrent are one revision amended on two
+        // copies, each keeping the identifiers it had, and are left alone.
+        let again = held.added.iter().any(|later| {
+            held.added
+                .iter()
+                .any(|earlier| earlier != later && ancestors.is_ancestor(earlier, later))
+        });
+        if again {
+            return Err(TreeError::AddedTwice { file });
+        }
 
         // A `drop` wins only where nothing concurrent says the file matters.
         let mut lost = Vec::new();
@@ -1283,6 +1297,33 @@ mod tests {
             document,
         }))
         .expect("a graph the merge accepts")
+    }
+
+    #[test]
+    fn a_file_added_again_after_its_drop_is_refused() {
+        let root = revision_with(&[], &[line(&format!("add {ONE} notes.md"))]);
+        let dropped = revision_with(&[root.id()], &[line(&format!("drop {ONE}"))]);
+        let again = revision_with(&[dropped.id()], &[line(&format!("add {ONE} notes.md"))]);
+        let documents = [root, dropped, again];
+        assert_eq!(
+            merge(documents.iter().map(|document| Event {
+                revision: document.id(),
+                document,
+            }))
+            .expect_err("a resurrection is a new file"),
+            TreeError::AddedTwice { file: file(ONE) }
+        );
+    }
+
+    #[test]
+    fn one_add_on_two_concurrent_revisions_is_one_file() {
+        // A revision amended on two copies: each amendment keeps the
+        // identifier the original gave the file.
+        let root = revision_with(&[], &[line(&format!("add {TWO} other.md"))]);
+        let one = revision_with(&[root.id()], &[line(&format!("add {ONE} notes.md"))]);
+        let other = revision_with(&[root.id()], &[line(&format!("add {ONE} renamed.md"))]);
+        let merged = merged(&[root, one, other]);
+        assert!(merged.tree.entry(&file(ONE)).is_some());
     }
 
     #[test]
