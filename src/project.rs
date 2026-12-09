@@ -139,6 +139,23 @@ pub struct Showing {
     /// The message the projected revision carries, or `None` for the
     /// source's own.
     pub message: Option<String>,
+    /// Whose work the projected revision says it is, or `None` for the
+    /// source's own author.
+    pub author: Option<String>,
+}
+
+/// What the rule says of one revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// What it shows.
+    Shown(Showing),
+    /// It cannot be judged. The revision shows nothing it did not already,
+    /// and stands where its parents do: on the lower of them where they
+    /// stand apart, which every copy picks alike, until a revision that can
+    /// be judged joins them.
+    Unjudged,
+    /// Stop here. What is written stays, and a later run goes on from it.
+    Stop,
 }
 
 /// One source revision, as the rule is asked about it.
@@ -199,6 +216,8 @@ pub struct Projected {
     pub judged: usize,
     /// The source revisions the rule could not judge.
     pub unjudged: Vec<RevisionId>,
+    /// Whether the rule stopped the run before every revision was placed.
+    pub stopped: bool,
 }
 
 /// Why a projection stopped.
@@ -554,7 +573,7 @@ pub fn project<F, C, G, D, E>(
     source: &Store<F, C>,
     target: &mut Store<G, D>,
     projecting: &Projecting<'_>,
-    mut rule: impl FnMut(&Snapshot<'_, F, C>) -> Result<Option<Showing>, E>,
+    mut rule: impl FnMut(&Snapshot<'_, F, C>) -> Result<Answer, E>,
 ) -> Result<Projected, ProjectError<E>>
 where
     F: Filesystem,
@@ -617,16 +636,20 @@ where
             revision,
             tree: source.tree(&revision)?,
         };
-        out.judged += 1;
-        let Some(showing) = rule(&snapshot).map_err(ProjectError::Rule)? else {
-            // Not judged: it shows nothing it did not already, and stands
-            // where its parents do. Where they stand apart, on the lower,
-            // which every copy picks alike; a revision that can be judged
-            // joins them.
-            out.unjudged.push(revision);
-            out.at.insert(revision, bases.first().copied());
-            continue;
+        let showing = match rule(&snapshot).map_err(ProjectError::Rule)? {
+            Answer::Shown(showing) => showing,
+            Answer::Unjudged => {
+                out.judged += 1;
+                out.unjudged.push(revision);
+                out.at.insert(revision, bases.first().copied());
+                continue;
+            }
+            Answer::Stop => {
+                out.stopped = true;
+                break;
+            }
         };
+        out.judged += 1;
         if bases.is_empty() && showing.files.is_empty() {
             out.at.insert(revision, None);
             continue;
@@ -719,9 +742,15 @@ where
 
         let statement = Statement {
             parents: bases.clone(),
-            author: document.author.clone(),
+            author: showing
+                .author
+                .clone()
+                .unwrap_or_else(|| document.author.clone()),
             when: document.when.clone(),
-            message: showing.message.unwrap_or_else(|| document.message.clone()),
+            message: showing
+                .message
+                .clone()
+                .unwrap_or_else(|| document.message.clone()),
             change: derived_change(projection, &document.change),
             extensions: BTreeMap::from([(projection.header.clone(), revision.to_string())]),
             files,
@@ -795,7 +824,7 @@ pub fn forget_through<F, C, G, D, E>(
     target: &mut Store<G, D>,
     projection: &Projection,
     forgetting: &Forgetting,
-    mut rule: impl FnMut(&Snapshot<'_, F, C>) -> Result<Option<Showing>, E>,
+    mut rule: impl FnMut(&Snapshot<'_, F, C>) -> Result<Answer, E>,
 ) -> Result<ForgottenThrough, ProjectError<E>>
 where
     F: Filesystem,
@@ -863,7 +892,7 @@ where
                     revision: *revision,
                     tree,
                 };
-                let Some(showing) = rule(&snapshot).map_err(ProjectError::Rule)? else {
+                let Answer::Shown(showing) = rule(&snapshot).map_err(ProjectError::Rule)? else {
                     continue;
                 };
                 let Some(shown) = showing.files.get(&file) else {

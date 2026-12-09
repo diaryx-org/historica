@@ -24,8 +24,8 @@ use historica::core::{FileId, RevisionId};
 use historica::format::{Timestamp, digest};
 use historica::fs::Filesystem;
 use historica::project::{
-    Bytes, Line, Projected, Projecting, Projection, Showing, Shown, Snapshot, forget_through,
-    project,
+    Answer, Bytes, Line, Projected, Projecting, Projection, Showing, Shown, Snapshot,
+    forget_through, project,
 };
 use historica::record::{Entropy, Recording, Restriction, SourceError, record};
 use historica::store::{Extent, Forgetting, Store};
@@ -421,7 +421,7 @@ fn projection(bytes: Bytes) -> Projection {
 fn answer<F: Filesystem, C: Cache>(
     snapshot: &Snapshot<'_, F, C>,
     rule: Rule,
-) -> Result<Option<Showing>, String> {
+) -> Result<Answer, String> {
     let tree = snapshot.tree();
     let mut withheld: BTreeSet<String> = BTreeSet::new();
     for (file, path) in tree.files() {
@@ -458,7 +458,7 @@ fn answer<F: Filesystem, C: Cache>(
             .collect();
         showing.files.insert(*file, Shown::Lines(answers));
     }
-    Ok(Some(showing))
+    Ok(Answer::Shown(showing))
 }
 
 fn tips(store: &Store) -> Vec<RevisionId> {
@@ -989,9 +989,7 @@ fn projecting_with<E: std::fmt::Display>(
     target_root: &Path,
     heads: &[RevisionId],
     adopt: bool,
-    rule: impl FnMut(
-        &Snapshot<'_, historica::fs::Disk, historica::cache::NoCache>,
-    ) -> Result<Option<Showing>, E>,
+    rule: impl FnMut(&Snapshot<'_, historica::fs::Disk, historica::cache::NoCache>) -> Result<Answer, E>,
 ) -> Projected {
     if !target_root.join("history").exists() {
         init(target_root);
@@ -1095,7 +1093,9 @@ fn a_rule_may_answer_with_text_or_not_at_all() {
     let selected = projected(&source_root, &selected_root, &heads, Rule::Wider, &nothing);
 
     let as_text = |snapshot: &Snapshot<'_, historica::fs::Disk, historica::cache::NoCache>| {
-        let mut showing = answer(snapshot, Rule::Wider)?.expect("an answer");
+        let Answer::Shown(mut showing) = answer(snapshot, Rule::Wider)? else {
+            unreachable!("the toy rule always answers");
+        };
         for (file, shown) in &mut showing.files {
             if matches!(shown, Shown::Lines(_)) {
                 let text = snapshot
@@ -1105,7 +1105,7 @@ fn a_rule_may_answer_with_text_or_not_at_all() {
                 *shown = Shown::Text(shape_text(&text, Rule::Wider));
             }
         }
-        Ok::<_, String>(Some(showing))
+        Ok::<_, String>(Answer::Shown(showing))
     };
     let text_root = directory.join("text");
     let text = projecting_with(&source_root, &text_root, &heads, false, as_text);
@@ -1130,12 +1130,28 @@ fn a_rule_may_answer_with_text_or_not_at_all() {
     .expect("the revisions to judge");
     assert_eq!(asked.len(), selected.judged);
 
+    // A rule that stops part of the way leaves a run another finishes.
+    let stopped_root = directory.join("stopped");
+    let mut asked_so_far = 0;
+    let part = projecting_with(&source_root, &stopped_root, &heads, false, |snapshot| {
+        asked_so_far += 1;
+        if asked_so_far > 10 {
+            return Ok::<_, String>(Answer::Stop);
+        }
+        answer(snapshot, Rule::Wider)
+    });
+    assert!(part.stopped);
+    assert_eq!(part.judged, 10);
+    let rest = projected(&source_root, &stopped_root, &heads, Rule::Wider, &part.at);
+    assert!(!rest.stopped);
+    assert_eq!(rest.at, selected.at, "stopped and gone on with");
+
     // One revision the rule cannot judge.
     let skipped = asked[asked.len() / 2];
     let partial_root = directory.join("partial");
     let partial = projecting_with(&source_root, &partial_root, &heads, false, |snapshot| {
         if *snapshot.revision() == skipped {
-            return Ok::<_, String>(None);
+            return Ok::<_, String>(Answer::Unjudged);
         }
         answer(snapshot, Rule::Wider)
     });
