@@ -192,11 +192,37 @@ pub fn resolve(
             push_insert(pieces, &new[*from..*from + *len]);
         }
     };
+    // A `keep` names an item, and two items share a name where concurrent
+    // revisions recorded one byte-identical document: the walk then takes
+    // the first item still standing under the name (0032), which need not be
+    // the one that survived here. Where it is an item after the last one
+    // kept, it is the same text under the same name and the `keep` says what
+    // was meant. Where it is not — the copy that survived stands after an
+    // earlier one that did not, and something between them was kept — no
+    // `keep` can name it, since keeping moves nothing, and the line is
+    // restated as the resolution's own, as a line a person moved is.
+    let mut standing: std::collections::BTreeMap<(RevisionId, usize), usize> =
+        std::collections::BTreeMap::new();
+    let mut copies: Vec<Option<usize>> = vec![None; old.len()];
+    for position in (0..old.len()).rev() {
+        copies[position] = standing.insert(references[position], position);
+    }
+    let mut last: Option<usize> = None;
     for position in 0..old.len() {
         at_position(&mut pieces, position);
         if !dropped[position] {
-            let (document, ordinal) = references[position];
-            push_keep(&mut pieces, document, ordinal);
+            let name = references[position];
+            match standing.get(&name).copied() {
+                Some(taken) if last.is_none_or(|last| taken > last) => {
+                    match copies[taken] {
+                        Some(next) => standing.insert(name, next),
+                        None => standing.remove(&name),
+                    };
+                    last = Some(taken);
+                    push_keep(&mut pieces, name.0, name.1);
+                }
+                _ => push_insert(&mut pieces, &old[position..=position]),
+            }
         }
     }
     // What the person wrote past the last proposed item.
@@ -257,6 +283,56 @@ fn canonical(mut deletes: Vec<Operation>, mut inserts: Vec<Operation>) -> Vec<Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two concurrent revisions recorded one byte-identical document, so its
+    /// items stand twice under one name. A `keep` takes the first item still
+    /// standing under its name, and keeping moves nothing: a copy that
+    /// survived after an earlier one that did not, with something kept
+    /// between them, is a line no `keep` can name, and it is restated.
+    #[test]
+    fn a_kept_copy_the_walk_would_read_out_of_order_is_restated() {
+        let mut name = [0u8; 32];
+        name[0] = 1;
+        let document = RevisionId::from_bytes(name);
+        // The view holds the document's two lines twice: once from each
+        // revision that named it.
+        let proposed = State::from_text("one\ntwo\none\ntwo\n");
+        let references = [(document, 0), (document, 1), (document, 0), (document, 1)];
+
+        // The first `one`, and the second copy whole.
+        let after = State::from_text("one\none\ntwo\n");
+        let resolution = resolve(&proposed, &references, &after);
+        assert_eq!(
+            resolution.pieces,
+            vec![
+                // Both copies of `one`, which the walk reads in this order.
+                Piece::Keep {
+                    document,
+                    first: 0,
+                    count: 1
+                },
+                Piece::Keep {
+                    document,
+                    first: 0,
+                    count: 1
+                },
+                // A `keep` of `two` would take the first copy's, which
+                // stands before the second `one`.
+                Piece::Insert {
+                    items: vec![crate::format::Item::line("two")]
+                },
+            ]
+        );
+
+        // Every copy kept, in order: nothing to restate.
+        let resolution = resolve(&proposed, &references, &proposed);
+        assert!(
+            resolution
+                .pieces
+                .iter()
+                .all(|piece| matches!(piece, Piece::Keep { .. }))
+        );
+    }
 
     /// A proposed merge whose items come from two documents, alternating by
     /// the `from` mask, and the resolution recording `after` against it.
