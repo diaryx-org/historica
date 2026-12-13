@@ -187,3 +187,59 @@ fn nothing_kept_in_memory_is_an_empty_answer() {
     assert!(absent.export("nowhere").unwrap().is_none());
     assert_eq!(absent.sender(), None);
 }
+
+/// Every file under `dir`, relative to it, with its bytes.
+fn tree_of(files: &Memory, dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(at) = pending.pop() {
+        for entry in files.entries(&at).unwrap() {
+            if entry.kind.is_directory() {
+                pending.push(entry.path);
+            } else {
+                let bytes = files.read(&entry.path).unwrap();
+                out.insert(entry.path.strip_prefix(dir).unwrap().to_path_buf(), bytes);
+            }
+        }
+    }
+    out
+}
+
+/// A copy of the history alone is the history a whole copy holds, made and
+/// brought up to a later head alike, with no folder beside it.
+#[test]
+fn a_copy_of_the_history_alone_is_the_whole_copys_history() {
+    let files = Arc::new(Memory::default());
+    let mom = Chain::new(&files, "/mom");
+    let store = || Store::open_on(Arc::clone(&files), mom.root.join(STORE_DIR)).unwrap();
+    let copies = Arc::new(Memory::default());
+    let (whole, alone) = (Path::new("/whole"), Path::new("/alone"));
+    let both = |head: &str| {
+        let head = head.parse().unwrap();
+        store()
+            .export_onto(Arc::clone(&copies), whole, &head)
+            .unwrap();
+        store()
+            .export_history_onto(Arc::clone(&copies), alone, &head)
+            .unwrap();
+        assert_eq!(
+            tree_of(&copies, &whole.join(STORE_DIR)),
+            tree_of(&copies, &alone.join(STORE_DIR)),
+            "one history"
+        );
+        let beside: Vec<_> = copies
+            .entries(alone)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        assert_eq!(beside, vec![alone.join(STORE_DIR)], "and no folder");
+    };
+
+    mom.write("first.md", &remark_document("doc:1"));
+    mom.write("deeper/second.md", &remark_document("doc:2"));
+    both(&mom.record("2026-01-01T00:00:00+00:00", "two"));
+    mom.write("first.md", &remark_document("doc:1 again"));
+    mom.remove("deeper/second.md");
+    both(&mom.record("2026-01-02T00:00:00+00:00", "an edit, one gone"));
+}

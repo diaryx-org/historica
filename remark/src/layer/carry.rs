@@ -95,8 +95,10 @@ pub(crate) fn export_at<F: Filesystem>(repo: &Repo<F>, label: &str) -> Result<Op
     let root = Path::new(EXPORT_ROOT);
     let copy = root.join(STORE_PREFIX);
     memory.create_directory(root)?;
+    // The history alone: the offer lists only the store, and a folder laid
+    // out beside it that nobody opens was a fifth of the export.
     store
-        .export_onto(Arc::clone(&memory), &copy, &head)
+        .export_history_onto(Arc::clone(&memory), &copy, &head)
         .map_err(history)?;
 
     // The manifest is the copy's, not the origin's: what it lists are the

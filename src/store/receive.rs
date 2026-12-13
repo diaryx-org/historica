@@ -369,6 +369,16 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         &mut self,
         forgotten: &BTreeSet<RevisionId>,
     ) -> Result<usize, StoreError> {
+        // Nothing forgotten destroys nothing, and the pass below hashes every
+        // operation file the store holds to find out: a tenth of a second on
+        // a store of a few thousand, for every export, receive and fetch.
+        if forgotten.is_empty() {
+            super::prune::remove_empty_directories(
+                self.filesystem(),
+                &self.root.join(OPERATIONS_DIR),
+            )?;
+            return Ok(0);
+        }
         // A stand-in that another says everything of is destroyed with the
         // original: it spells what the other forgets.
         let mut gone: BTreeSet<RevisionId> = forgotten.clone();
