@@ -129,6 +129,17 @@ pub enum Shown {
     /// [`forget_through`] cannot follow a forgetting into a file shown so,
     /// and refuses; a caller that shows text finds the lines some other way.
     Text(String),
+    /// As the projection already shows it where this revision stands: the
+    /// file the revision's parents' projections show it as, holding what
+    /// they hold.
+    ///
+    /// For a rule that knows a file, and everything its showing turns on,
+    /// did not change since the revision's parent: nothing of it is read,
+    /// here or in the projection, so a revision that touched one file of
+    /// thousands costs one file. Refused for a file no parent's projection
+    /// shows, and where two parents' projections hold it differently.
+    /// [`forget_through`] refuses it as it refuses [`Shown::Text`].
+    Held,
 }
 
 /// The rule's whole answer for one revision.
@@ -246,6 +257,14 @@ pub enum ProjectError<E> {
         /// The file.
         file: FileId,
     },
+    /// A file the rule said was [held](Shown::Held) that no parent's
+    /// projection shows, or that two of them show differently.
+    NotHeld {
+        /// The source revision.
+        revision: RevisionId,
+        /// The file.
+        file: FileId,
+    },
     /// A file whose lines the source cannot name one by one at a revision,
     /// so a forgetting cannot be followed into the projection there.
     Unnamed {
@@ -287,6 +306,12 @@ impl<E: fmt::Display> fmt::Display for ProjectError<E> {
                 f,
                 "{} leaves the file {file} undecided between two versions, and a projection \
                  would have to pick one",
+                revision.abbreviate(12)
+            ),
+            ProjectError::NotHeld { revision, file } => write!(
+                f,
+                "the rule says the file {file} shows at {} as it did before, and the \
+                 projection does not hold it one way where that revision stands",
                 revision.abbreviate(12)
             ),
             ProjectError::Unnamed { revision, file } => write!(
@@ -425,6 +450,13 @@ fn selected<E>(
         Shown::Text(text) => {
             return Ok((State::from_text(text).items().to_vec(), Vec::new()));
         }
+        // No lines to select: what it shows is the projection's already.
+        Shown::Held => {
+            return Err(ProjectError::Unnamed {
+                revision: *revision,
+                file: *file,
+            });
+        }
     };
     if answers.len() != items.len() {
         return Err(ProjectError::Selection {
@@ -463,6 +495,42 @@ fn selected<E>(
         item.terminated = item.terminated || at != last;
     }
     Ok((out, from))
+}
+
+/// What the projection holds as `shown_as` at every base that holds it, where
+/// they agree; `None` where none does or two differ.
+fn held_at_bases<G: Filesystem, D: Cache, E>(
+    target: &Store<G, D>,
+    bases: &[RevisionId],
+    shown_as: &FileId,
+) -> Result<Option<StatedContent>, ProjectError<E>> {
+    let mut agreed: Option<StatedContent> = None;
+    for base in bases {
+        let tree = target.tree(base)?;
+        let Some(entry) = tree.entry(shown_as) else {
+            continue;
+        };
+        let held = match entry.kind {
+            Kind::Lines => StatedContent::Lines(target.content(base, shown_as)?),
+            Kind::Whole => match entry.payload {
+                Some(payload) => StatedContent::Whole {
+                    payload,
+                    size: entry.size,
+                },
+                None => return Ok(None),
+            },
+            Kind::Link => match &entry.target {
+                Some(to) => StatedContent::Link(to.clone()),
+                None => return Ok(None),
+            },
+        };
+        match &agreed {
+            None => agreed = Some(held),
+            Some(agreed) if *agreed == held => {}
+            Some(_) => return Ok(None),
+        }
+    }
+    Ok(agreed)
 }
 
 /// Every revision the heads stand on that nothing supersedes, parents before
@@ -691,6 +759,20 @@ where
                 continue;
             };
             let content = match (entry.kind, shown) {
+                (_, Shown::Held) => {
+                    let not_held = || ProjectError::NotHeld {
+                        revision,
+                        file: *file,
+                    };
+                    let shown_as = alive.get(file).copied().ok_or_else(not_held)?;
+                    match &bases[..] {
+                        [_] => StatedContent::Unchanged,
+                        // Rarely: a merge, where each side may hold it.
+                        _ => held_at_bases(target, &bases, &shown_as)?.ok_or_else(not_held)?,
+                    }
+                }
+                // Stated as given: the source's lines are not read.
+                (Kind::Lines, Shown::Text(text)) => StatedContent::Lines(State::from_text(text)),
                 (Kind::Lines, shown) => {
                     let (items, _) = selected(&revision, file, &snapshot.lines(file)?, shown)?;
                     StatedContent::Lines(State::from_items(items))
@@ -898,7 +980,7 @@ where
                 let Some(shown) = showing.files.get(&file) else {
                     continue;
                 };
-                if matches!(shown, Shown::Text(_)) {
+                if matches!(shown, Shown::Text(_) | Shown::Held) {
                     return Err(ProjectError::Unnamed {
                         revision: *revision,
                         file,

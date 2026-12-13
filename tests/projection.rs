@@ -1172,6 +1172,105 @@ fn a_rule_may_answer_with_text_or_not_at_all() {
     }
 }
 
+/// A rule that knows a file did not change, nor anything its showing turns
+/// on, may say it shows as it did, and the projection is the one it would
+/// have written from the text. Said of a file the projection does not show
+/// yet, it is refused.
+#[test]
+fn a_rule_may_say_a_file_shows_as_it_did() {
+    let nothing = BTreeMap::new();
+    let directory = scratch("held");
+    let source_root = directory.join("source");
+    draw(&source_root, 7, 40);
+    let source = open(&source_root);
+    let heads = tips(&source);
+    let selected_root = directory.join("selected");
+    let selected = projected(&source_root, &selected_root, &heads, Rule::Wider, &nothing);
+
+    // Held where the revision has one parent and touched neither the file
+    // nor the gate; the text otherwise.
+    let mut held = 0;
+    let rule = |snapshot: &Snapshot<'_, historica::fs::Disk, historica::cache::NoCache>| {
+        let document = source
+            .get(snapshot.revision())
+            .map_err(|error| error.to_string())?
+            .expect("held")
+            .clone();
+        let touched = |file: &FileId| {
+            document.added.contains_key(file)
+                || document.edited.contains_key(file)
+                || document.moved.contains_key(file)
+                || document.modes.contains_key(file)
+                || document.links.contains_key(file)
+                || document.dropped.contains(file)
+        };
+        // A dropped gate is not in the tree to ask about, so a revision
+        // that drops anything is not taken for quiet.
+        let gate_touched = !document.dropped.is_empty()
+            || snapshot
+                .tree()
+                .files()
+                .any(|(file, path)| path == GATE && touched(file));
+        let quiet = document.parents.len() == 1 && document.supersedes.is_empty() && !gate_touched;
+        let Answer::Shown(mut showing) = answer(snapshot, Rule::Wider)? else {
+            unreachable!("the toy rule always answers");
+        };
+        for (file, shown) in &mut showing.files {
+            if quiet && !touched(file) {
+                *shown = Shown::Held;
+                held += 1;
+            } else if matches!(shown, Shown::Lines(_)) {
+                let text = snapshot
+                    .lines(file)
+                    .map_err(|error| error.to_string())?
+                    .text();
+                *shown = Shown::Text(shape_text(&text, Rule::Wider));
+            }
+        }
+        Ok::<_, String>(Answer::Shown(showing))
+    };
+    let held_root = directory.join("held");
+    let done = projecting_with(&source_root, &held_root, &heads, false, rule);
+    assert!(held > 0, "the rule said some file was held");
+    assert_eq!(done.at, selected.at, "held and shown are one projection");
+    assert_eq!(
+        revisions_of(&held_root),
+        revisions_of(&selected_root),
+        "the same revisions, byte for byte"
+    );
+    checked(&held_root, "a projection with held files");
+
+    // Said of everything, it is refused where nothing is shown yet.
+    let eager_root = directory.join("eager");
+    init(&eager_root);
+    let refused = project(
+        &open(&source_root),
+        &mut open(&eager_root),
+        &Projecting {
+            projection: &projection(Bytes::Copied),
+            heads: &heads,
+            known: &nothing,
+            adopt: false,
+        },
+        |snapshot| {
+            let Answer::Shown(mut showing) = answer(snapshot, Rule::Wider)? else {
+                unreachable!("the toy rule always answers");
+            };
+            for shown in showing.files.values_mut() {
+                *shown = Shown::Held;
+            }
+            Ok::<_, String>(Answer::Shown(showing))
+        },
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(historica::project::ProjectError::NotHeld { .. })
+        ),
+        "{refused:?}"
+    );
+}
+
 /// A store another writer began, its files named as that writer named them
 /// and its revisions naming their source in the same header, is continued:
 /// with `adopt`, its files stay the files they are.
