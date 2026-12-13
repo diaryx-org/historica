@@ -324,6 +324,11 @@ pub enum Finding {
     /// decide. A reader following the agreement and a reader following the
     /// resolution would get different files, which is the store contradicting
     /// itself.
+    ///
+    /// Reported only where the parents hold the same items, name for name,
+    /// and the walk reads their merge as those. A forgetting can make two
+    /// sides that differed read alike (0014), and two sides can hold one
+    /// text under two names that only a resolution can join: neither is this.
     ResolvedWithoutDisagreement {
         /// The merge.
         revision: RevisionId,
@@ -338,6 +343,10 @@ pub enum Finding {
     /// costs is the thing decision 0032 bought — materialising this file
     /// past this merge needs a correct implementation of the merge
     /// algorithm rather than arithmetic.
+    ///
+    /// Parents differ here in what can still be read: in how many lines they
+    /// hold, or in a line neither has forgotten. A forgetting on one side of
+    /// a merge whose parents agreed is not the merge understating anything.
     UnstatedMerge {
         /// The merge.
         revision: RevisionId,
@@ -1009,7 +1018,16 @@ fn check_resolutions<F: Filesystem + ?Sized>(
                     }
                 }
             }
-            let differ = states.windows(2).any(|pair| pair[0] != pair[1]);
+            // A forgotten item has no text to compare (0014), so a
+            // forgetting can make two sides that differed read alike, and
+            // two that agreed read apart. Neither is the merge's doing: it
+            // owes a resolution only where the sides differ in what can
+            // still be read, and is refused one only where they hold the
+            // same items, which no forgetting changes and which is the
+            // question `record` asked before it wrote one.
+            let differ = states
+                .windows(2)
+                .any(|pair| super::differ(&pair[0], &pair[1]));
 
             let resolves = document
                 .edited
@@ -1020,10 +1038,14 @@ fn check_resolutions<F: Filesystem + ?Sized>(
                 .is_some_and(|named| matches!(store.effective_resolution(named), Ok(Some(_))));
             match (differ, resolves) {
                 _ if undelivered => {}
-                (false, true) => report.push(Finding::ResolvedWithoutDisagreement {
-                    revision: *revision,
-                    file: *file,
-                }),
+                (false, true)
+                    if matches!(store.agreed_content_of(&parents, file, true), Ok(Ok(_))) =>
+                {
+                    report.push(Finding::ResolvedWithoutDisagreement {
+                        revision: *revision,
+                        file: *file,
+                    });
+                }
                 (true, false) => report.push(Finding::UnstatedMerge {
                     revision: *revision,
                     file: *file,
@@ -1546,29 +1568,10 @@ fn check_replay<F: Filesystem + ?Sized>(
                 .map(|(id, document)| (*id, document.parents.iter().copied().collect()))
                 .collect();
             // Decision 0032: a merge whose parents agree states nothing, and
-            // the walk reads it as the agreed state, as the reader does. With
-            // no rule to ask here, the parents agree where the walk through
-            // each of them reads the same text.
-            let agreed = match super::agreed_resolutions(
-                &parents,
-                stated,
-                |merge, through| {
-                    let mut states = Vec::new();
-                    for parent in &parents[merge] {
-                        states.push(through(parent)?.state);
-                    }
-                    Ok(match states.split_first() {
-                        Some((first, rest)) if rest.iter().all(|state| state == first) => {
-                            Some(std::rc::Rc::new(first.clone()))
-                        }
-                        _ => None,
-                    })
-                },
-                |error| error,
-                // `check` wants the work (0035), so nothing decided for
-                // another head is taken.
-                &mut BTreeMap::new(),
-            ) {
+            // the walk reads it as the agreed state, as the reader does.
+            // `check` wants the work (0035), so nothing decided for another
+            // head is taken.
+            let agreed = match super::agreed_resolutions(&parents, stated, &mut BTreeMap::new()) {
                 Ok(agreed) => agreed,
                 Err(error) => {
                     report.push(Finding::ContentDisagrees {

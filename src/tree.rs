@@ -880,6 +880,11 @@ impl Stating {
             Stater::Several
         }
     }
+
+    /// Whether `revision` is `at` or in its past.
+    pub(crate) fn sees(&self, at: &RevisionId, revision: &RevisionId) -> bool {
+        revision == at || self.ancestors.is_ancestor(revision, at)
+    }
 }
 
 /// A file a `drop` took, kept in case a link turns out to still name it.

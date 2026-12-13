@@ -1367,9 +1367,11 @@ fn resolution(link: &str, target: &str) -> Option<String> {
 /// state: an agreed file takes a delta or nothing, and a disagreed one takes
 /// a resolution and nothing else.
 enum Joined {
-    /// Every parent leaves the file exactly here.
+    /// Every parent leaves the file exactly here, and the walk reads their
+    /// merge as this too.
     Agreed(State),
-    /// They differ, so the merge owes a resolution. This is what the walk
+    /// They differ, or hold the same lines where the walk cannot read them
+    /// as one, so the merge owes a resolution. This is what the walk
     /// proposes, which is the draft a person edits.
     Proposed(Box<Merged>),
 }
@@ -1384,6 +1386,12 @@ fn unchanged_by_digest<F: Filesystem, C: Cache>(
     file: &FileId,
     found: RevisionId,
 ) -> Result<bool, RecordError> {
+    // Two parents can state one digest in two statements: the same edit made
+    // on each side. Whether a merge of those has anything to say is the
+    // walk's to answer (`Store::agreed_content_of`), not a comparison's.
+    if parents.len() > 1 && !store.unmet(parents, file) {
+        return Ok(false);
+    }
     for parent in parents {
         if store.stated_digest(parent, file)? != Some(found) {
             return Ok(false);
@@ -1394,34 +1402,18 @@ fn unchanged_by_digest<F: Filesystem, C: Cache>(
 
 /// What the parents leave one file as, for a merge being recorded.
 ///
-/// The parents' states come from decision 0032's reader — arithmetic and
-/// reference-following — rather than from the walk, because "where the
-/// parents' states for a file are identical" is a claim about what each side
-/// *is*, which is exactly what the reader answers.
+/// [`Store::agreed_content_of`]: the parents agree where each holds the same
+/// lines and the walk reads their merge as those lines. Anywhere else the
+/// merge owes a resolution, and the walk is what proposes one.
 fn joined_content<F: Filesystem, C: Cache>(
     store: &Store<F, C>,
     parents: &[RevisionId],
     file: &FileId,
 ) -> Result<Joined, RecordError> {
-    let mut agreed: Option<State> = None;
-    for parent in parents {
-        // A side whose history never mentions the file disagrees with nobody
-        // about it: the tree decides whether the file exists, and 0008
-        // already has that rule.
-        let Some(state) = store.content_of(parent, file)? else {
-            continue;
-        };
-        match &agreed {
-            Some(held) if held == &state => {}
-            None => agreed = Some(state),
-            Some(_) => {
-                return Ok(Joined::Proposed(Box::new(
-                    store.merged_content_of(parents, file)?,
-                )));
-            }
-        }
-    }
-    Ok(Joined::Agreed(agreed.unwrap_or_else(State::empty)))
+    Ok(match store.agreed_content_of(parents, file, false)? {
+        Ok(state) => Joined::Agreed(state),
+        Err(proposed) => Joined::Proposed(proposed),
+    })
 }
 
 /// A dropped path and an added path holding exactly the same bytes.

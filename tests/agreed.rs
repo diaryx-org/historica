@@ -116,10 +116,10 @@ fn the_walk_reads_a_merge_of_the_same_edit_as_the_state_both_sides_hold() {
     );
 }
 
-/// `check` reads such a merge as the reader does. Its walk has no rule to ask,
-/// so the parents agree where the walk through each reads the same text, and
-/// a revision after the merge that edits the lines both sides wrote is not
-/// read as quoting the wrong copy.
+/// `check` reads such a merge as the reader does: a merge that states no
+/// resolution has said its parents agree, so its walk keeps one copy of each
+/// line, and a revision after the merge that edits the lines both sides wrote
+/// is not read as quoting the wrong copy.
 #[test]
 fn check_reads_a_merge_of_the_same_edit_as_the_state_both_sides_hold() {
     let folder = scratch("same-edit-checked");
@@ -263,4 +263,223 @@ fn a_settled_contest_stays_settled_where_the_heads_disagree() {
         "edits in different places, and an old contest settled: {:?}",
         proposed.contested
     );
+}
+
+fn errors(store: &Store) -> Vec<String> {
+    Store::check(store.root())
+        .errors()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Two sides that reach the same lines by different documents hold one text
+/// under two names: one records the edit in a step, the other in two. They
+/// hold the same lines and not the same items, so the merge states a
+/// resolution saying which copy of each stands, and a revision after it is
+/// read where it was written. Nothing is contested on the way: `merge`
+/// proposes the lines both sides hold.
+#[test]
+fn a_merge_of_one_text_under_two_names_states_which_copy_stands() {
+    let folder = scratch("one-text-two-names");
+    let mut store = Store::init(folder.join("history")).expect("a new store");
+    let write = |text: &str| fs::write(folder.join("notes.md"), text).expect("a file");
+
+    write("a\n");
+    let root = recorded(&mut store, &folder, Vec::new());
+    let file = notes(&store, &root);
+    write("x\ny\na\n");
+    let left = recorded(&mut store, &folder, vec![root]);
+    write("x\na\nz\n");
+    let first = recorded(&mut store, &folder, vec![root]);
+    write("x\ny\na\n");
+    let right = recorded(&mut store, &folder, vec![first]);
+    let edit = |store: &Store, at: &RevisionId| {
+        store.get(at).expect("readable").expect("held").edited[&file]
+    };
+    assert_ne!(
+        edit(&store, &left),
+        edit(&store, &right),
+        "two documents wrote these lines"
+    );
+
+    let merged = recorded(&mut store, &folder, vec![left, right]);
+    let resolution = store
+        .effective_resolution(&edit(&store, &merged))
+        .expect("readable")
+        .expect("the same lines under two names: the merge states a resolution");
+    assert!(
+        resolution
+            .pieces
+            .iter()
+            .all(|piece| matches!(piece, historica::format::Piece::Keep { .. })),
+        "which only keeps: {resolution}"
+    );
+    write("x\na\n");
+    let after = recorded(&mut store, &folder, vec![merged]);
+
+    let store = Store::open(store.root()).expect("reopened");
+    for at in [merged, after] {
+        assert_eq!(
+            store.merged_content(&at, &file).expect("a walk").state,
+            store.content(&at, &file).expect("the rule"),
+        );
+    }
+    assert_eq!(errors(&store), Vec::<String>::new());
+    // Nothing is contested between heads that hold the same lines.
+    let proposed = store
+        .proposed_content_of(&[left, right], &file)
+        .expect("a proposal");
+    assert_eq!(proposed.state.text(), "x\ny\na\n");
+    assert!(proposed.contested.is_empty());
+}
+
+/// Two sides can hold the same lines and leave the walk nothing to read them
+/// from: of two lines alike, each side deleted the one the other kept, and a
+/// deleted item stays deleted. A merge that stated nothing there would be
+/// read as `a` by the rule and as an empty file by the walk. So `merge`
+/// proposes what both sides hold, and `record` states it as a resolution.
+#[test]
+fn a_merge_whose_sides_each_deleted_the_others_copy_states_what_both_hold() {
+    let folder = scratch("each-deleted-the-others-copy");
+    let mut store = Store::init(folder.join("history")).expect("a new store");
+    let write = |text: &str| fs::write(folder.join("notes.md"), text).expect("a file");
+
+    write("a\na\n");
+    let root = recorded(&mut store, &folder, Vec::new());
+    let file = notes(&store, &root);
+    // The left side ends holding the second `a`, the right side the first.
+    write("b\na\n");
+    let left = recorded(&mut store, &folder, vec![root]);
+    write("a\n");
+    let left = recorded(&mut store, &folder, vec![left]);
+    write("a\nb\n");
+    let right = recorded(&mut store, &folder, vec![root]);
+    write("a\n");
+    let right = recorded(&mut store, &folder, vec![right]);
+    assert_eq!(
+        store.content(&left, &file).expect("left"),
+        store.content(&right, &file).expect("right"),
+    );
+
+    let proposed = store
+        .proposed_content_of(&[left, right], &file)
+        .expect("a proposal");
+    assert_eq!(proposed.state.text(), "a\n", "what both heads hold");
+    assert!(proposed.contested.is_empty());
+
+    let merged = recorded(&mut store, &folder, vec![left, right]);
+    assert!(
+        store
+            .get(&merged)
+            .expect("readable")
+            .expect("the merge")
+            .edited
+            .contains_key(&file),
+        "the walk cannot read what the sides hold, so the merge states it"
+    );
+    write("a\nc\n");
+    let after = recorded(&mut store, &folder, vec![merged]);
+
+    let store = Store::open(store.root()).expect("reopened");
+    for at in [merged, after] {
+        assert_eq!(
+            store.merged_content(&at, &file).expect("a walk").state,
+            store.content(&at, &file).expect("the rule"),
+        );
+    }
+    assert_eq!(
+        store.content(&after, &file).expect("content").text(),
+        "a\nc\n"
+    );
+    assert_eq!(errors(&store), Vec::<String>::new());
+}
+
+/// A forgotten item has no text to compare, so two parents that differed
+/// read alike once each has had its own line forgotten. The resolution the
+/// merge had to state is still one it was right to state (0014: a forgotten
+/// store passes `check`).
+#[test]
+fn a_forgetting_on_each_side_leaves_the_resolution_standing() {
+    use historica::store::{Extent, Forgetting};
+
+    let folder = scratch("forgotten-on-each-side");
+    let mut store = Store::init(folder.join("history")).expect("a new store");
+    let write = |text: &str| fs::write(folder.join("notes.md"), text).expect("a file");
+
+    write("a\n");
+    let root = recorded(&mut store, &folder, Vec::new());
+    let file = notes(&store, &root);
+    write("a\nx\n");
+    let left = recorded(&mut store, &folder, vec![root]);
+    write("a\ny\n");
+    let right = recorded(&mut store, &folder, vec![root]);
+    write("a\nx\ny\n");
+    let merged = recorded(&mut store, &folder, vec![left, right]);
+    assert_eq!(errors(&store), Vec::<String>::new());
+
+    for side in [left, right] {
+        let mut store = Store::open(store.root()).expect("reopened");
+        store
+            .forget(&Forgetting {
+                revision: side,
+                file,
+                extent: Extent::Lines { first: 2, last: 2 },
+            })
+            .expect("a forgetting");
+    }
+    let store = Store::open(store.root()).expect("reopened");
+    assert_eq!(errors(&store), Vec::<String>::new());
+    assert_eq!(
+        store.merged_content(&merged, &file).expect("a walk").state,
+        store.content(&merged, &file).expect("the rule"),
+    );
+}
+
+/// A merge written before `record` asked for names, or by hand: its sides
+/// hold one text under two names and it states nothing, which 0032 always
+/// let it. The rule reads it as the state both hold, and the walk keeps one
+/// copy of each line, so what stands on it is read where it was written.
+#[test]
+fn a_merge_stating_nothing_over_one_text_under_two_names_is_still_read() {
+    let folder = scratch("one-text-two-names-unstated");
+    let mut store = Store::init(folder.join("history")).expect("a new store");
+    let write = |text: &str| fs::write(folder.join("notes.md"), text).expect("a file");
+
+    write("a\n");
+    let root = recorded(&mut store, &folder, Vec::new());
+    let file = notes(&store, &root);
+    write("x\ny\na\n");
+    let left = recorded(&mut store, &folder, vec![root]);
+    write("x\na\nz\n");
+    let first = recorded(&mut store, &folder, vec![root]);
+    write("x\ny\na\n");
+    let right = recorded(&mut store, &folder, vec![first]);
+
+    // The merge as it used to be written: the one `record` writes, without
+    // its resolution.
+    let stated = recorded(&mut store, &folder, vec![left, right]);
+    let mut document = store
+        .get(&stated)
+        .expect("readable")
+        .expect("the merge")
+        .clone();
+    document.edited.remove(&file);
+    document.message = "as it used to be written".to_owned();
+    let merged = store.insert(&document).expect("a merge stating nothing");
+
+    write("x\na\n");
+    let after = recorded(&mut store, &folder, vec![merged]);
+
+    let store = Store::open(store.root()).expect("reopened");
+    for at in [merged, after] {
+        assert_eq!(
+            store.merged_content(&at, &file).expect("a walk").state,
+            store.content(&at, &file).expect("the rule"),
+        );
+    }
+    assert_eq!(
+        store.content(&after, &file).expect("content").text(),
+        "x\na\n"
+    );
+    assert_eq!(errors(&store), Vec::<String>::new());
 }
