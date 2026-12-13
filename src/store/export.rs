@@ -747,6 +747,34 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         directory: &Path,
         target: &RevisionId,
     ) -> Result<Exported, ExportError> {
+        self.export_onto_with(files, directory, target, true)
+    }
+
+    /// [`export_onto`](Self::export_onto), writing the copy's history and
+    /// no folder beside it: a `directory` holding `history/` alone.
+    ///
+    /// For a copy nobody works in, whose store is what is wanted of it: one
+    /// held in memory to be offered (0048), say. Materialising the folder is
+    /// most of a fresh export of a store of a few thousand files, and
+    /// catching it up is most of an incremental one. A directory this made is
+    /// brought up to a later target the same way, and `export_onto` onto it
+    /// lays the folder out.
+    pub fn export_history_onto<G: Filesystem>(
+        &self,
+        files: G,
+        directory: &Path,
+        target: &RevisionId,
+    ) -> Result<Exported, ExportError> {
+        self.export_onto_with(files, directory, target, false)
+    }
+
+    fn export_onto_with<G: Filesystem>(
+        &self,
+        files: G,
+        directory: &Path,
+        target: &RevisionId,
+        folder: bool,
+    ) -> Result<Exported, ExportError> {
         let plan = self.export_plan_onto(&files, directory, target)?;
         let root = directory.join(STORE_DIR);
 
@@ -774,7 +802,8 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         // Only where something is being taken away, because that is the only
         // case where the two rules disagree — and it is the run that is
         // already paying for a pass over the copy.
-        let overwrite = match plan.updating
+        let overwrite = match folder
+            && plan.updating
             && (!plan.withdraws.is_empty() || !plan.destroys.is_empty())
             && undisturbed(&copy, directory)?
         {
@@ -915,11 +944,15 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         // catches a non-empty folder up, which is the whole of what is new
         // here; what the call site loses is the assumption that the folder was
         // empty, and it happens before the withdrawals because 0030's
-        // overwrite rule reads the very revisions they remove.
-        let working = Working::read_on(copy.filesystem(), directory, copy.skipped())
-            .map_err(|error| ExportError::Update(Box::new(UpdateError::Working(error))))?;
-        let update = update::plan_at(&copy, &working, directory, target, overwrite)?;
-        let applied = update::apply(self, &working, directory, &update)?;
+        // overwrite rule reads the very revisions they remove. A copy of the
+        // history alone has no folder to catch up.
+        let mut laid_out = Default::default();
+        if folder {
+            let working = Working::read_on(copy.filesystem(), directory, copy.skipped())
+                .map_err(|error| ExportError::Update(Box::new(UpdateError::Working(error))))?;
+            let update = update::plan_at(&copy, &working, directory, target, overwrite)?;
+            laid_out = update::apply(self, &working, directory, &update)?.wrote;
+        }
 
         // Withdrawals descend: the revisions, then the documents nothing kept
         // names, then the payloads. Every one of them is something no revision
@@ -957,7 +990,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             withdrawn: plan.withdraws.len(),
             destroyed,
             updated: plan.updating,
-            files: applied.wrote,
+            files: laid_out,
         })
     }
 }
