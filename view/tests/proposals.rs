@@ -41,6 +41,7 @@ fn record_on(
         moves: Vec::new(),
         at: Vec::new(),
         accepted: BTreeSet::new(),
+        taking: std::collections::BTreeMap::new(),
         only: Restriction::Everything,
         kinds: Default::default(),
         extensions: headers
@@ -168,10 +169,7 @@ fn a_proposal_is_a_shared_change_bookmark_the_accepted_line_does_not_reach() {
         store.filesystem(),
         store.root(),
         "grace",
-        &Entry {
-            key: trusted_key.clone(),
-            who: "Grace Hopper <grace@example.com>".to_owned(),
-        },
+        &Entry::new(trusted_key.clone(), "Grace Hopper <grace@example.com>"),
     )
     .expect("trusted");
 

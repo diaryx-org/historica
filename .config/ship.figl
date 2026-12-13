@@ -19,7 +19,8 @@ verify_after_bump = true
 # `[workspace.package] version` and keep the plain `v<x.y.z>` tags and
 # docs/CHANGELOG.md; git/, minisign/ and remark/ each have a `[package]
 # version` of their own, `<crate>-v<x.y.z>` tags and a CHANGELOG.md in their
-# directory. `ship -p <crate>` proposes or cuts one. The `v0.x` tags the three
+# directory. `ship -p <crate>` proposes or cuts one. view/ is `publish = false`
+# and is not released. The `v0.x` tags the three
 # brought from their old repositories are not this line's, so each one's first
 # release here is a bump, not `as-is`.
 per_crate = true
@@ -132,6 +133,82 @@ test -n "$version" || { echo "no rust-version in Cargo.toml" >&2; exit 1; }
 echo "MSRV from Cargo.toml: $version"
 rustup toolchain install "$version" --profile minimal --no-self-update
 rustup run "$version" cargo build --workspace
+'''
+> *
+> > # The hub is a Cargo workspace of its own in view/hub, which resolves its
+> > # own wasm-bindgen, so `--workspace` above does not reach it. Its default
+> > # members and not `--workspace` for the tests: its client is for the
+> > # browser alone (view/hub/Cargo.toml).
+> > id = hub
+> > name = Hub
+> > run = '''
+cargo fmt --all --check --manifest-path view/hub/Cargo.toml
+cargo clippy --manifest-path view/hub/Cargo.toml --workspace --all-targets -- -D warnings
+cargo test --manifest-path view/hub/Cargo.toml
+'''
+> > runner
+> > > components = rustfmt, clippy
+> *
+> > # The auth worker's TypeScript, checked without deploying anything.
+> > id = hub-auth
+> > name = Hub auth
+> > run = '''
+cd view/hub/auth
+npm ci
+npm run check
+'''
+> > runner
+> > > builds = false
+> *
+> > # The page, as view/publish.sh and view/hub/push.sh want it in
+> > # view/web/dist. The CLI must be the wasm-bindgen view/Cargo.toml pins, and
+> > # is installed only where it is not.
+> > id = page
+> > name = Page
+> > run = '''
+rustup target add wasm32-unknown-unknown
+want=$(sed -n 's/^wasm-bindgen = { version = "=\([^"]*\)".*/\1/p' view/Cargo.toml)
+[ "$(wasm-bindgen --version 2>/dev/null)" = "wasm-bindgen $want" ] ||
+  cargo install wasm-bindgen-cli --version "$want" --locked
+command -v pnpm >/dev/null || npm install -g pnpm
+cd view/web
+pnpm install --frozen-lockfile
+pnpm wasm
+pnpm build
+'''
+> *
+> > # The hub's client and worker, built as a deploy would build them, with
+> > # `--dry-run` so nothing is uploaded, and the page the worker serves as
+> > # every repository's /browse/. The page and the hub each want the
+> > # wasm-bindgen CLI their own lock resolves, so each version is put first
+> > # on PATH for its build, installed under $WASM_BINDGEN_ROOT (the cargo
+> > # home unless set) only where it is not already.
+> > id = hub-build
+> > name = Hub build
+> > run = '''
+rustup target add wasm32-unknown-unknown
+bindgen() {
+  [ "$(wasm-bindgen --version 2>/dev/null)" = "wasm-bindgen $1" ] && return
+  root="${WASM_BINDGEN_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/wasm-bindgen-$1"
+  [ -x "$root/bin/wasm-bindgen" ] ||
+    cargo install wasm-bindgen-cli --version "$1" --locked --root "$root"
+  PATH="$root/bin:$PATH"
+}
+command -v pnpm >/dev/null || npm install -g pnpm
+(
+  bindgen "$(sed -n 's/^wasm-bindgen = { version = "=\([^"]*\)".*/\1/p' view/Cargo.toml)"
+  cd view/web
+  pnpm install --frozen-lockfile
+  pnpm wasm
+  pnpm build
+)
+bindgen "$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p;}' view/hub/Cargo.lock)"
+view/hub/build.sh
+cd view/hub/worker
+npm ci
+outdir=$(mktemp -d)
+trap 'rm -rf "$outdir"' EXIT
+npx wrangler deploy --dry-run --outdir "$outdir"
 '''
 > *
 > > # Verus over the library, fetching the pinned release once. It builds into a

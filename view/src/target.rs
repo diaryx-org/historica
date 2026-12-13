@@ -164,7 +164,7 @@ impl View {
     pub fn target(&self) -> Option<Target> {
         let history = self.store().history();
         let superseded = history.superseded();
-        let heads = history.heads();
+        let heads = history.childless();
         let mut current: Vec<RevisionId> = heads
             .iter()
             .filter(|head| !superseded.contains(head))

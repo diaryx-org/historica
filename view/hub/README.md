@@ -220,7 +220,7 @@ runs `historica-git` as `historica git`. Install it, then make a push key at
 `<hub>/account/` and keep it:
 
 ```console
-cargo install --locked --git https://github.com/diaryx-org/historica-view historica-hub
+cargo install --locked --git https://github.com/diaryx-org/historica historica-hub
 historica hub login                    # or: historica hub login <hub>
 ```
 

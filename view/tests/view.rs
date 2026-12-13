@@ -48,6 +48,7 @@ fn record_moving(
         moves,
         at: Vec::new(),
         accepted: BTreeSet::new(),
+        taking: std::collections::BTreeMap::new(),
         only: Restriction::Everything,
         kinds: Default::default(),
         extensions: Default::default(),

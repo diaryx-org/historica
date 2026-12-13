@@ -899,12 +899,11 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 [[package]]
 name = "historica"
 version = "1.0.0-rc.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae4239d01edee0aaf2c2e4af0c0d7213bdf78b9884ef2d9a5623cda25a87950f"
 dependencies = [
  "fs-transaction",
  "getrandom 0.4.3",
  "jiff",
+ "rustix",
  "sha2",
  "similar",
  "unicode-normalization",
@@ -972,8 +971,6 @@ dependencies = [
 [[package]]
 name = "historica-minisign"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0a56e2078109aaaa5d1772623e4eb5ad5af5a16828d4497b78b9f5f920de280"
 dependencies = [
  "historica",
  "minisign-verify",
@@ -1167,10 +1164,12 @@ dependencies = [
  "jiff-core",
  "jiff-static",
  "jiff-tzdb-platform",
+ "js-sys",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "wasm-bindgen",
  "windows-link",
 ]
 

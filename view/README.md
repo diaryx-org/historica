@@ -1,6 +1,6 @@
 # historica-view
 
-A browser view of a [Historica](https://github.com/diaryx-org/historica)
+A browser view of a [Historica](..)
 repository, and the page a published one is read through.
 
 - **Overview** is the README at any revision, with the commands that take a
@@ -14,7 +14,7 @@ repository, and the page a published one is read through.
   proposal is a shared bookmark `changes/<id>` that the accepted line does not
   reach: what the other shared bookmarks reach, or the heads where there are
   none. Its page lists its revisions and every
-  [historica-minisign](https://github.com/diaryx-org/historica-minisign) claim
+  [historica-minisign](../minisign) claim
   over its tip, each signature checked in the page. A key is named only where
   the trust kept in the reader's own copy, `history/trust/`, names it; a
   published copy's trust is never read.
@@ -66,7 +66,7 @@ writes a folder any static host can serve: the page, the repository as
 `historica export` writes it (decision 0052's published copy, never the live
 store), the paged manifest `historica offer --into` keeps beside it, and a bare
 git mirror written by
-[historica-git](https://github.com/diaryx-org/historica-git) with `git
+[historica-git](../git) with `git
 update-server-info` run in it, so `git clone <url>/<name>.git` works over plain
 HTTP. Run it again after recording and every part is brought up to date
 incrementally: the export withdraws what is gone, the manifest gains one page,
@@ -84,7 +84,8 @@ host allows the page to fetch from it.
 [`hub/`](hub/README.md) is the same repository served from Cloudflare: a
 worker that renders each repository's front page with Dioxus, R2
 holding what `publish.sh` makes, and a Durable Object per repository holding
-it open. `historica hub push` sends a repository there. It is a spike, in a workspace of its own.
+it open. `historica hub push` sends a repository there. It is a spike, in a
+Cargo workspace of its own, apart from the one the rest of this repository is.
 
 ## What is here
 

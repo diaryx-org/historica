@@ -227,7 +227,7 @@ impl View {
     /// Every revision and bookmark.
     pub fn graph(&self) -> Graph {
         let history = self.store.history();
-        let heads = history.heads();
+        let heads = history.childless();
         let superseded = history.superseded();
         let divergent: BTreeSet<ChangeId> = history.divergent_changes().into_keys().collect();
 

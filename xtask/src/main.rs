@@ -409,7 +409,7 @@ mod tests {
     /// `ship bump` rewrites one line — `[workspace.package] version` —
     /// and every member inherits it. The requirements do not inherit: the
     /// front end and the crates built on the library (`git`, `minisign`,
-    /// `remark`) depend on it by version as well as by path, because that is
+    /// `remark`, `view`) depend on it by version as well as by path, because that is
     /// what publishing needs, and each is a literal in its own manifest.
     ///
     /// The two are compared in full rather than by major, which is what this
@@ -443,6 +443,7 @@ mod tests {
             "git/Cargo.toml",
             "minisign/Cargo.toml",
             "remark/Cargo.toml",
+            "view/Cargo.toml",
         ] {
             let ours = sh
                 .read(manifest)

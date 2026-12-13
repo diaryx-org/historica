@@ -1,11 +1,13 @@
 [package]
 name = "historica-view"
+# Its own version rather than the workspace's, which is historica's. It is not
+# published, so nothing releases it.
 version = "0.1.0"
-edition = "2024"
-rust-version = "1.88"
+edition.workspace = true
+rust-version.workspace = true
 description = "A browser view of a Historica store's history"
-license = "MIT OR Apache-2.0"
-repository = "https://github.com/diaryx-org/historica-view"
+license.workspace = true
+repository.workspace = true
 publish = false
 
 [lib]
@@ -18,14 +20,14 @@ crate-type = ["cdylib", "rlib"]
 # remarks with. YAML only: it is what a Markdown document's frontmatter is.
 fig = "7"
 fig-yaml = { version = "7", default-features = false, features = ["fig"] }
-# A registry version and no path, as historica-git has it: the view reaches
-# what historica published and nothing else. `disk` is off because a browser
+# The library beside it, by path and by version, as historica-git has it: the
+# view reaches the public API and nothing else. `disk` is off because a browser
 # has no disk; the store is handed its files in memory.
-historica = { version = "1.0.0-rc.8", default-features = false }
+historica = { version = "1.0.0-rc.8", path = "..", default-features = false }
 # Claims over a proposal's tip, checked in the page. Verifying only, with no
 # signing. It asks for historica's default features, so `disk` comes back in
 # through it, unused: the page still never touches a disk.
-historica-minisign = { version = "0.2", default-features = false }
+historica-minisign = { version = "0.2.0", path = "../minisign", default-features = false }
 jiff = "0.2"
 # READMEs, rendered for the page; the page sanitises what comes out.
 pulldown-cmark = { version = "0.13.4", default-features = false, features = ["html"] }
@@ -33,10 +35,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 similar = "3.2"
 # Must match the `wasm-bindgen` CLI that generates the bindings, exactly.
+# The workspace has one lock file, so this is also the wasm-bindgen every
+# member resolves: `cargo update` moves it only when this line moves.
 # Optional, under `bindings`: a Rust host that asks `View` its questions
 # directly — the hub's worker — takes none of the page's bindings, and is free
 # to resolve whichever wasm-bindgen its own runtime needs.
-wasm-bindgen = { version = "=0.2.127", optional = true }
+wasm-bindgen = { version = "=0.2.129", optional = true }
 
 [features]
 default = ["bindings"]
@@ -48,13 +52,9 @@ bindings = ["dep:wasm-bindgen"]
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
 
-[profile.release]
-opt-level = "s"
-lto = true
-
 [dev-dependencies]
 # The tests record a history on disk with the library itself, then read it
 # back through the in-memory folder the page uses.
-historica = { version = "1.0.0-rc.8", features = ["disk"] }
+historica = { version = "1.0.0-rc.8", path = "..", features = ["disk"] }
 # And sign claims over it, to check them back.
-historica-minisign = { version = "0.2", default-features = false, features = ["sign"] }
+historica-minisign = { version = "0.2.0", path = "../minisign", default-features = false, features = ["sign"] }

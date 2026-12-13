@@ -49,7 +49,7 @@ argument in its rustdoc, and the choice behind it is written down in
 The binary decides nothing the library has not: every answer a command gives is
 one a caller can ask for directly.
 
-Beside them, three crates built on the library from outside it, each with its
+Beside them, four crates built on the library from outside it, each with its
 own version, decisions and changelog. Each was its own repository and moved
 here with its history:
 
@@ -58,6 +58,7 @@ here with its history:
 | [`git/`](git) | `historica-git` | conversion between git repositories and historica stores |
 | [`minisign/`](minisign) | `historica-minisign` | signed claims that vouch for a revision, and the keys a copy trusts |
 | [`remark/`](remark) | `historica-remark` | a reader's remarks on a chain, and the layer that carries them back |
+| [`view/`](view) | `historica-view` | a browser view of a store's history, the page a published copy is read through, and in `view/hub` a hub that serves one |
 
 Each reaches only the library's public API, as any other caller would.
 `historica git …` and `historica minisign …` run `historica-git` and
@@ -357,7 +358,8 @@ version in its own `Cargo.toml`, not at historica's, and tagged
 `<crate>-v<version>` (`historica-git-v0.2.0`); historica and `cli/`, which
 share `[workspace.package] version`, keep the plain `v<version>` tags. The tags
 the three carried in their own repositories did not come with them, so the
-first release of each from here is a bump, not `as-is`.
+first release of each from here is a bump, not `as-is`. `view/` is not
+published and has no release.
 
 The changelog's generated region needs [git-cliff]; `nix profile install
 nixpkgs#git-cliff` or `cargo install git-cliff`. Its **Behavioural changes**

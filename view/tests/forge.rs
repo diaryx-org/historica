@@ -25,13 +25,14 @@ fn scratch(test: &str) -> PathBuf {
 fn record_folder(base: &Path, store: &mut Store, message: &str) -> RevisionId {
     let working = Working::read(base, store.skipped()).expect("the folder");
     let recording = Recording {
-        parents: store.history().heads().into_iter().collect(),
+        parents: store.history().childless().into_iter().collect(),
         author: AUTHOR.to_owned(),
         when: Platform.now().expect("a clock"),
         message: message.to_owned(),
         moves: Vec::new(),
         at: Vec::new(),
         accepted: BTreeSet::new(),
+        taking: std::collections::BTreeMap::new(),
         only: Restriction::Everything,
         kinds: Default::default(),
         extensions: Default::default(),
