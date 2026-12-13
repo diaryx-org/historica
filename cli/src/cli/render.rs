@@ -660,15 +660,23 @@ pub fn names(out: &mut impl Write, store: &Store) -> io::Result<()> {
     let width = bookmarks.keys().map(String::len).max().unwrap_or(0);
     // Decision 0024: a file bookmark deliberately records no revision, so what
     // it resolves to is where that file sits now — which is the question a
-    // person made the bookmark to stop having to ask.
-    let here = store
-        .merged_tree_of(
-            &target::current_heads(store)
-                .unwrap_or_default()
-                .into_iter()
-                .collect::<Vec<_>>(),
-        )
-        .ok();
+    // person made the bookmark to stop having to ask. The tree that answers
+    // it reads every revision whole, so it is built only where a bookmark
+    // names a file.
+    let here = bookmarks
+        .values()
+        .any(|bookmark| matches!(bookmark.target, Name::File(_)))
+        .then(|| {
+            store
+                .merged_tree_of(
+                    &target::current_heads(store)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .collect::<Vec<_>>(),
+                )
+                .ok()
+        })
+        .flatten();
 
     for (name, bookmark) in bookmarks {
         let resolution = match bookmark.target {
