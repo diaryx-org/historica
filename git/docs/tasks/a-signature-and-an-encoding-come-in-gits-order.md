@@ -1,6 +1,6 @@
 ---
 title: A signed commit's encoding is read out of git's order
-part_of: '[Tasks](/historica-git/docs/tasks/tasks.md)'
+part_of: '[Tasks](/git/docs/tasks/tasks.md)'
 created: 2026-11-08
 status: open
 description: The stream reader wants `encoding` before `gpgsig` and the writer writes them that way, but git puts `gpgsig` first, so a signed commit that states an encoding is refused when it is read, and a stream that is written with both is refused by `git fast-import`

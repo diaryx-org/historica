@@ -1,6 +1,6 @@
 ---
 title: A file replaced by a folder takes the folder with it
-part_of: '[Tasks](/historica-git/docs/tasks/tasks.md)'
+part_of: '[Tasks](/git/docs/tasks/tasks.md)'
 created: 2026-11-07
 updated: 2026-11-07
 status: done

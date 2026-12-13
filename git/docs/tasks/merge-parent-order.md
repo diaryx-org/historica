@@ -1,6 +1,6 @@
 ---
 title: A merge comes back with its parents in another order
-part_of: '[Tasks](/historica-git/docs/tasks/tasks.md)'
+part_of: '[Tasks](/git/docs/tasks/tasks.md)'
 created: 2026-10-21
 status: done
 description: historica sorts a revision's parents by digest, so write can give a merge its parents in another order than git had, and a different object ID
