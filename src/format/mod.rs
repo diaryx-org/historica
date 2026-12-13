@@ -460,6 +460,101 @@ pub fn revision_named(bytes: &[u8], id: RevisionId) -> Result<Revision, ParseErr
     })
 }
 
+/// The revision a document states, read from the lines that state it.
+///
+/// Decision 0098. [`revision_named`] reads three headers and walks every
+/// line of the block to do it, holding each to the rules 0061 lists; on a
+/// document that touched thirty files that walk is most of the reading, and
+/// opening a store pays it for every document there has ever been. This
+/// reads `change`, `parent` and `supersedes`, which the fixed order puts
+/// first, steps to the separator without looking at a line between, and
+/// takes the message.
+///
+/// Two promises, and [`RevisionDocument::parse`] is the other half of both.
+/// What the whole reading accepts, this accepts, and the two agree about
+/// every field of the [`Revision`]. What this accepts and [`revision_named`]
+/// would have refused, the whole reading refuses: a key no `rank` knows, a
+/// key out of order, a missing `author`, a control character in a value. So
+/// such a document is refused when something asks what that revision did, as
+/// 0061 already has it for what a value means, and `check`, which reads
+/// every document whole, reports it regardless.
+///
+/// Anything unexpected in the lines this does read is handed to
+/// [`revision_named`], so a refusal made here is one that function words.
+/// `id` must be `digest(bytes)`, as it must there.
+pub fn revision_graph(bytes: &[u8], id: RevisionId) -> Result<Revision, ParseError> {
+    match graph(bytes, id) {
+        Some(revision) => Ok(revision),
+        None => revision_named(bytes, id),
+    }
+}
+
+/// [`revision_graph`]'s reading, or `None` where the strict one should speak.
+fn graph(bytes: &[u8], id: RevisionId) -> Option<Revision> {
+    let mut rest = bytes
+        .strip_prefix(PREAMBLE.as_bytes())?
+        .strip_prefix(b"\n")?;
+    let mut change = None;
+    let mut parents = BTreeSet::new();
+    let mut supersedes = BTreeSet::new();
+    loop {
+        let end = rest.iter().position(|byte| *byte == b'\n')?;
+        let line = &rest[..end];
+        if let Some(value) = line.strip_prefix(b"change ") {
+            // Once, and before either of the others.
+            if change.is_some() || !parents.is_empty() || !supersedes.is_empty() {
+                return None;
+            }
+            change = Some(parse_change_id(std::str::from_utf8(value).ok()?, 0).ok()?);
+        } else if let Some(value) = line.strip_prefix(b"parent ") {
+            if !supersedes.is_empty() {
+                return None;
+            }
+            let parent = parse_digest(std::str::from_utf8(value).ok()?, 0, "parent").ok()?;
+            // Stated twice is a fault, and the strict reading's to name.
+            if !parents.insert(parent) {
+                return None;
+            }
+        } else if let Some(value) = line.strip_prefix(b"supersedes ") {
+            let superseded =
+                parse_digest(std::str::from_utf8(value).ok()?, 0, "supersedes").ok()?;
+            if !supersedes.insert(superseded) {
+                return None;
+            }
+        } else {
+            break;
+        }
+        rest = &rest[end + 1..];
+    }
+    let change = change?;
+    // A block that ends here states no author, which every revision has.
+    if rest.first() == Some(&b'\n') {
+        return None;
+    }
+    // No header line is empty, so the first empty line is the separator.
+    let mut message = String::new();
+    let mut from = 0;
+    while let Some(found) = rest[from..].iter().position(|byte| *byte == b'\n') {
+        let at = from + found;
+        if rest.get(at + 1) == Some(&b'\n') {
+            let body = std::str::from_utf8(&rest[at + 2..]).ok()?;
+            if body.is_empty() {
+                return None;
+            }
+            message = body.to_owned();
+            break;
+        }
+        from = at + 1;
+    }
+    Some(Revision {
+        id,
+        change,
+        parents,
+        supersedes,
+        message,
+    })
+}
+
 /// One revision document: every header, and the verbatim message.
 ///
 /// Repeated facts are held in sorted sets and a tool's own headers in a sorted

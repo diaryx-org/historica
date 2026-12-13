@@ -1068,6 +1068,15 @@ depend on each other in.
   stays the caller's; `Store::stated_by` says when each side last changed
   the file.
 
+- [0098 — The graph is read from the lines that state it](0098-the-graph-is-read-from-the-lines-that-state-it.md)
+  0061's reading still walked every header line of every revision document,
+  which on a store imported from git is a third of what `names` does.
+  `format::revision_graph` reads `change`, `parent` and `supersedes` and
+  steps to the separator, and `Store::open` calls that. A fault below those
+  lines no longer stops a store opening: it is refused when the revision is
+  read whole, and `check` reports it regardless. Overturns 0061's "everything
+  structural is still refused at open".
+
 Not a decision, but the evaluation one of them rests on:
 [`docs/loro.md`](../loro.md) — the initial Loro evaluation, and the conditions
 that would reverse it.

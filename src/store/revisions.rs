@@ -125,7 +125,7 @@ pub(super) fn load<F: Filesystem + ?Sized, C: Cache>(
             .and_then(|copy| {
                 // The digest `believed` just checked these bytes against,
                 // which is the one the revision is named by.
-                let revision = format::revision_named(&copy.bytes, copy.digest).ok()?;
+                let revision = format::revision_graph(&copy.bytes, copy.digest).ok()?;
                 Some((copy, revision))
             });
 
@@ -147,7 +147,7 @@ pub(super) fn load<F: Filesystem + ?Sized, C: Cache>(
                     .map_err(|error| StoreError::io(path, error))?;
                 let id = digest(&bytes);
                 let revision =
-                    format::revision_named(&bytes, id).map_err(|error| StoreError::Unparsable {
+                    format::revision_graph(&bytes, id).map_err(|error| StoreError::Unparsable {
                         file: path.clone(),
                         error,
                     })?;

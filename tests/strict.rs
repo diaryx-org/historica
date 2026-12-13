@@ -372,6 +372,35 @@ fn a_revision_document_is_read_as_written() {
     });
 }
 
+/// Decision 0098 for the reading a store opens with. It accepts whatever the
+/// whole reading accepts and agrees with it about every fact a revision
+/// holds; it never refuses what 0061's reading accepts; and whatever it lets
+/// past that 0061's reading would have refused, the whole reading refuses, so
+/// the fault is still found by whoever asks what the revision did.
+#[test]
+fn the_graph_reading_defers_only_what_the_whole_reading_refuses() {
+    let seeds = &corpus().revisions;
+    bolero::check!().for_each(|input: &[u8]| {
+        let bytes = document(input, seeds);
+        let id = format::digest(&bytes);
+        let whole = RevisionDocument::parse(&bytes);
+        let strict = format::revision_named(&bytes, id);
+        let graph = format::revision_graph(&bytes, id);
+        match (&graph, &strict) {
+            (Ok(graph), Ok(strict)) => assert_eq!(graph, strict),
+            (Err(_), Ok(_)) => panic!("the graph reading refused what 0061's accepts"),
+            (Ok(_), Err(strict)) => assert!(
+                whole.is_err(),
+                "the graph reading let past a document nothing refuses later: {strict}"
+            ),
+            (Err(graph), Err(strict)) => assert_eq!(graph, strict),
+        }
+        if let Ok(document) = &whole {
+            assert_eq!(graph.ok(), Some(document.to_revision()));
+        }
+    });
+}
+
 /// What decision 0061 lets the whole reading refuse after the cheap one
 /// accepted: what a value means, or two tree facts contradicting each other.
 fn about_a_value(kind: &ParseErrorKind) -> bool {

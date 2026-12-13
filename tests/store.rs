@@ -472,6 +472,38 @@ fn a_file_that_does_not_parse_is_an_error_naming_the_file() {
     );
 }
 
+/// Decision 0098: opening reads the lines that state the graph. A fault
+/// further down a document is found by whoever asks what that revision did,
+/// and by `check`, and the store opens for everything else.
+#[test]
+fn a_fault_past_the_graph_is_found_when_the_revision_is_read_whole() {
+    let (root, _) = corpus_store("fault-past-the-graph");
+    let bytes = b"historica\n\
+        change qpvuntsmwlrkzxonmvtplsyq\n\
+        author Adam Harris <adam@example.com>\n\
+        nonsense\n\
+        \n\
+        A revision with a line no reader knows\n";
+    fs::write(root.join("revisions/odd.rev.txt"), bytes).expect("a faulty file");
+    let odd = digest(bytes);
+
+    let store = Store::open(&root).expect("a store whose graph reads");
+    assert!(store.holds(&odd), "the revision is part of the graph");
+    let error = store
+        .tree(&odd)
+        .expect_err("a revision that does not read whole");
+    let rendered = error.to_string();
+    assert!(rendered.contains("odd.rev.txt"), "{rendered}");
+
+    let report = Store::check(&root);
+    assert!(!report.is_ok());
+    assert!(
+        report
+            .errors()
+            .any(|finding| matches!(finding, Finding::Unparsable { .. }))
+    );
+}
+
 #[test]
 fn the_writer_names_files_by_digest_and_never_overwrites() {
     let root = scratch("writer").join("history");
