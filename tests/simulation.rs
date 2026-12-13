@@ -31,14 +31,13 @@
 //!   documents agree on heads, trees, content, and the merge of their heads,
 //!   whatever order the files arrived in.
 //!
-//! Two of those are broken today in ways the search found and a decision has
-//! to settle, each written down as a task: [a merge agrees by
-//! text](../docs/tasks/a-merge-agrees-by-text.md) and [a stand-in filed
-//! beside another copy](../docs/tasks/a-stand-in-filed-beside-another-copy.md).
-//! `agreed_by_text` and `beside_elsewhere` recognise their signatures, so
-//! that a run meeting one keeps looking for something else rather than
-//! stopping there; `HISTORICA_SIMULATION_STRICT=1` turns them back into
-//! failures, and closing either task deletes its function.
+//! One of those is broken today in a way the search found and a decision has
+//! to settle, written down as a task: [a stand-in filed beside another
+//! copy](../docs/tasks/a-stand-in-filed-beside-another-copy.md).
+//! `beside_elsewhere` recognises its signature, so that a run meeting it
+//! keeps looking for something else rather than stopping there;
+//! `HISTORICA_SIMULATION_STRICT=1` turns it back into a failure, and closing
+//! the task deletes the function.
 //!
 //! A failure prints its seed and the round shrunk to the fewest actions that
 //! still fail, the convention `tests/conformance.rs` set: `cargo test` runs a
@@ -75,7 +74,7 @@ use historica::record::{
     Abandoning, Amendment, Entropy, Recording, Restriction, SourceError, abandon, amend, record,
     standing_on,
 };
-use historica::store::{Extent, Finding, Forgetting, Store};
+use historica::store::{Extent, Forgetting, Store};
 use historica::tree::{Kind as FileKind, TreeContest};
 use historica::working::Working;
 
@@ -156,25 +155,6 @@ impl Disk {
 
     fn remove(&self, path: &Path) {
         self.lock().files.remove(path);
-    }
-
-    /// A copy of this disk without some of its files.
-    fn without(&self, gone: &BTreeSet<PathBuf>) -> Arc<Self> {
-        let held = self.lock();
-        let copy = Held {
-            files: held
-                .files
-                .iter()
-                .filter(|(path, _)| !gone.contains(*path))
-                .map(|(path, file)| (path.clone(), file.clone()))
-                .collect(),
-            directories: held.directories.clone(),
-            tick: held.tick,
-        };
-        Arc::new(Self {
-            held: Mutex::new(copy),
-            granularity: self.granularity,
-        })
     }
 }
 
@@ -1389,54 +1369,6 @@ fn scrub(disk: &Disk, marks: &[String]) {
     }
 }
 
-/// Whether this history holds a merge whose agreement about a file is not
-/// what its walk says: one that treated its parents as agreeing (stating a
-/// delta, or nothing) where the walk does not find that agreed state, or one
-/// that stated a resolution where its parents now read alike.
-///
-/// [The task](../docs/tasks/a-merge-agrees-by-text.md) this is the signature
-/// of. Decision 0032's "parents agree" is decided by comparing states, and a
-/// state compares by text: two replicas making one edit agree by text and
-/// not by identity, and a forgetting makes states that differed compare
-/// alike, or alike ones differ, depending on which stand-ins a replica holds.
-/// The writer, the reader and `check`'s walk then answer differently, and
-/// `check` reports the difference as corruption. Until that task is closed,
-/// `ContentDisagrees`, `ResolvedWithoutDisagreement` and their kin in such a
-/// history are it, and `HISTORICA_SIMULATION_STRICT` reports them anyway.
-fn agreed_by_text<C: historica::cache::Cache>(store: &Store<Arc<Disk>, C>) -> bool {
-    for (_, revision) in store.revisions() {
-        let parents: Vec<RevisionId> = revision.parents.iter().copied().collect();
-        if parents.len() < 2 {
-            continue;
-        }
-        let Ok(tree) = store.merged_tree_of(&parents) else {
-            continue;
-        };
-        for (file, entry) in tree.tree.entries() {
-            if entry.kind != FileKind::Lines {
-                continue;
-            }
-            let states: Vec<_> = parents
-                .iter()
-                .filter_map(|parent| store.content_of(parent, file).ok().flatten())
-                .collect();
-            let forgotten = states
-                .iter()
-                .any(|state| state.items().iter().any(|item| item.forgotten));
-            let alike = states.windows(2).all(|pair| pair[0] == pair[1]);
-            let walked = store
-                .merged_content_of(&parents, file)
-                .map(|walked| walked.state);
-            if forgotten
-                || walked.is_ok_and(|walked| states.iter().any(|state| *state != walked)) && alike
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 /// Whether the only thing a cached reading says that a fresh one does not
 /// is a photograph whose stand-in this replica holds somewhere other than
 /// beside its copy of the bytes.
@@ -1758,25 +1690,8 @@ impl World {
 
         // `check`, which takes no cached answer of any kind.
         let report = Store::check_on(&disk, STORE);
-        let mut known = None;
         for error in report.errors() {
             let said = error.to_string();
-            if matches!(
-                error,
-                Finding::ContentDisagrees { .. }
-                    | Finding::ResolvedWithoutDisagreement { .. }
-                    | Finding::UnstatedMerge { .. }
-            ) && !strict()
-                && *known.get_or_insert_with(|| {
-                    // Asked of the replica without the files a sync cut
-                    // short, which keep a store from opening at all and
-                    // are `check`'s to name, not this question's.
-                    let whole = disk.without(&replica.torn);
-                    Store::open_on(whole, STORE).is_ok_and(|store| agreed_by_text(&store))
-                })
-            {
-                continue;
-            }
             let named = replica.torn.iter().any(|path| {
                 said.contains(&*path.file_name().unwrap_or_default().to_string_lossy())
             });

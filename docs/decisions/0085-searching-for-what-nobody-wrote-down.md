@@ -88,7 +88,7 @@ In the course of being written, and each recorded where it lives:
   refusal of a merge above moved content now also refuses a merge whose
   past would name different documents, or the same ones a different number
   of times. Fixed.
-- [A merge agrees by text](../tasks/a-merge-agrees-by-text.md),
+- [A merge agrees by text](../tasks/closed/a-merge-agrees-by-text.md),
   [a stand-in filed beside another copy](../tasks/a-stand-in-filed-beside-another-copy.md),
   [forget leaves the folder holding what it destroyed](../tasks/forget-leaves-the-folder-holding-what-it-destroyed.md),
   [forget at a rewrite leaves its predecessor legible](../tasks/closed/forget-at-a-rewrite-leaves-its-predecessor-legible.md),

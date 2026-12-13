@@ -320,7 +320,75 @@ such merge, and the reader, `check` and `forget` all walk what it settles:
   under two names, leaves the forgetting of the other name unable to reach
   the copy kept. Those merges are read as they always were, and the question
   of what *agree* means for two names stays with
-  [the task](../tasks/a-merge-agrees-by-text.md).
+  [the task](../tasks/closed/a-merge-agrees-by-text.md).
 
 `check` has no rule to ask, so for it two parents agree where the walk
 through each reads the same text.
+
+**Agreement is holding the same items.** The question left with the task:
+what *agree* means where two sides hold one text under two names, and where a
+forgetting has taken the text away. Found by the simulation three ways, and by
+converting a git history, where two branches regenerating one file make the
+same edit in two documents. Two answers were on the table: agreement is
+identity, the same items in the same order, or it stays text and the walk
+learns to read it. Text was tried first, because it is what this tool had
+been writing, and the simulation refused it. A forgotten line has no text
+(0014), so whether two sides agree by text is a fact about the stand-ins a
+replica holds: two replicas read one merge two ways. And a merge that states
+nothing is not always one whose parents agreed. An abandoned merge states
+nothing over parents that differ, and a forgetting made it read as agreeing.
+
+- **The parents agree where they hold the same items in the same order**, by
+  the name this decision gives an item: the document that minted it and its
+  ordinal there. A name is what no forgetting changes and what the walk
+  orders by. There the merge states nothing, or a delta, and is refused a
+  resolution. Anywhere else it owes one, and `record` writes it. One case
+  needs no names: where one side has seen everything the other said of the
+  file and they hold the same lines, the walk meets nothing twice and reads
+  what that side holds, so the merge states nothing, as it always did.
+- **One text under two names is a disagreement a resolution settles.** The
+  same edit made in two documents: one side records it in a step, the other
+  in two, or one side was amended. The resolution only keeps, and says which
+  copy of each line stands. `merge` draws nothing contested for it and lays
+  down the lines both sides hold; the person resolving has nothing to do.
+  The cost is a resolution where a merge used to state nothing.
+- **So is a line neither side's copy of which stands.** Of two lines alike,
+  each side deletes the one the other keeps: both hold one, and the walk
+  holds neither, because a deleted item stays deleted. A merge stating
+  nothing there was read as that line by the rule and as an empty file by
+  the walk. Its resolution mints the line as the merge's own.
+- **The same edit in the same document is still agreement.** Two devices
+  applying one edit record one byte-identical document, and its items stand
+  twice under one name. The merge states nothing, as before, and the walk
+  keeps the first copy of each.
+- **A merge already written is read as it was.** One that states nothing
+  where its parents hold one text under two names — what this tool wrote
+  until now, and what a hand may write — is still valid and still read by
+  the rule as the state both hold. The walk keeps one copy of each line
+  there, the first parent's where it stands, where neither side's line is
+  forgotten. Where one is, the walk cannot tell that merge from an abandoned
+  one and reads both copies, as it did before; converting again, or merging
+  again, writes the resolution that says which stands.
+- **`check` asks what `record` asked.** A merge is refused a resolution only
+  where `record` would have stated nothing, and is said to owe one only
+  where its parents differ in what can still be read: in how many lines they
+  hold, or in a line neither has forgotten. So a forgetting on each side of
+  a merge that resolved them no longer makes its resolution a fault.
+- **One question, asked once.** `record --merge`, `merge` and `check` ask
+  `Store::agreed_content_of`, so a marker `merge` draws is refused by the
+  `record` that would otherwise take it as content.
+
+Two faults stood behind this one, in merges that do state a resolution, and
+both are the same sentence from above: a resolution cannot reorder what it
+keeps. Where two revisions recorded one byte-identical document and a
+resolution kept the second copy of one line and not of another, the `keep`s
+named items the walk takes in another order; `diff::resolve` now restates such
+a line, as it restates a line a person moved. And `carry` restated a merge
+verbatim onto a reworded parent, whose items are minted again under the new
+revision's name (0007): where both sides wrote at one place, the tie between
+them could break the other way, and the resolution kept its lines in an order
+the walk no longer read. `carry` now walks the merge it is about to write and
+refuses it, as a merge above moved content
+([0059](0059-carrying-a-descendant-across.md)), where the walk does not read
+what the merge stated. Renumbering such a resolution rather than refusing it
+is still the work 0059 deferred.

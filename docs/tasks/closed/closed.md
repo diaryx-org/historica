@@ -16,6 +16,7 @@ contents:
 - '[Forget at a rewrite leaves its predecessor legible](/docs/tasks/closed/forget-at-a-rewrite-leaves-its-predecessor-legible.md)'
 - '[cargo doc writes the CLI''s pages over the library''s](/docs/tasks/closed/cargo-doc-writes-the-cli-over-the-library.md)'
 - '[Two decisions are numbered 0090](/docs/tasks/closed/two-decisions-numbered-0090.md)'
+- '[A merge agrees by text](/docs/tasks/closed/a-merge-agrees-by-text.md)'
 ---
 
 # Closed tasks

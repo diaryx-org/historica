@@ -1,24 +1,49 @@
 ---
 title: A merge agrees by text
 description: Decision 0032 lets a merge state a delta, or nothing, where its parents agree, and agreement is decided by comparing text — so two replicas making one edit, or a forgetting on each side, leave `record`, the reader and `check`'s walk answering differently, and `check` calls the store corrupt
-status: open
+status: done
 created: 2026-10-13
-updated: 2026-10-30
-part_of: '[Tasks](/docs/tasks/tasks.md)'
+updated: 2026-12-12
+part_of: '[Closed tasks](/docs/tasks/closed/closed.md)'
 ---
 
 # A merge agrees by text
 
-[0032](/docs/decisions/0032-a-merge-states-its-resolution.md) splits what a
-merge says about a file in two: where the parents' states are identical it
-states nothing, or a delta against that agreed state, and where they differ
-it states a resolution. *Identical* is decided by comparing
-[`State`](/src/replay.rs)s, which compare by text. The walk that proposes a
-merge, and that `check` replays a history with (`merge::quotes`), compares by
-identity: an item is `(R, i)`, and two items with one text are two items.
-Wherever those two answers part, the history is read three ways.
+**Status.** Done, in `ed631ff` on the branch `fix/a-merge-agrees-by-text`,
+with `fce8baa` and `e9bf405` for the two faults the allowance was hiding.
+[0032](/docs/decisions/0032-a-merge-states-its-resolution.md)'s paragraph
+*Agreement is holding the same items* says what was decided: of the two
+candidates below, the first. Agreement is identity. The second was built
+first and the simulation refused it: text is what a forgetting takes away, so
+agreement by text is read differently on replicas holding different
+stand-ins, and an abandoned merge, which states nothing over parents that
+differ, was read as an agreeing one once a line of it was forgotten.
 
-Found by `tests/simulation.rs`, three ways round.
+Against *Done when*:
+
+- **0032 says what agreement is.** The same items in the same order, by name.
+- **`record`, the reader and `check` decide it the same way.** `record`,
+  `merge` and `check` ask one function, `Store::agreed_content_of`. The
+  reader's rule is unchanged, and the walk settles a merge that states
+  nothing where its parents agree.
+- **Both repros check clean**, and the git one. `tests/agreed.rs` pins each,
+  with the shapes found on the way: one text under two names, a line neither
+  side's copy of which survives, and a merge written the old way.
+- **`agreed_by_text` is deleted.** Its allowance was wide: any history with a
+  forgotten line in a merge's parent was excused every `ContentDisagrees`.
+  Taking it away uncovered two faults that were not this task and that the
+  soak could not pass without. A resolution keeping a second copy of a name
+  out of the walk's order is now restated by `diff::resolve`, and `carry`
+  refuses a merge the walk would read in another order on its new parents.
+- **The soak.** `HISTORICA_SIMULATION_STRICT=1` also reports [a stand-in
+  filed beside another copy](/docs/tasks/a-stand-in-filed-beside-another-copy.md),
+  which is still open, so what was run is the simulation without this task's
+  allowance and with that one's.
+
+What is not healed: a merge already recorded that states nothing over one
+text under two names, where a line of it has since been forgotten or where
+no copy of a line stands in the walk. The rule reads it and the walk reads
+both copies, as before. Nothing this tool writes from here on is one.
 
 ## Repro: the same edit made twice
 
