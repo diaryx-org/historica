@@ -2,7 +2,7 @@
 title: Tasks
 description: Deferred work in historica-minisign — one file each, every one with a done state
 created: 2026-09-02
-updated: 2026-10-21
+updated: 2026-11-09
 contents: []
 ---
 
