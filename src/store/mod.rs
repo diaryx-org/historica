@@ -2160,6 +2160,16 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             self.upgrade()?;
             body = self.filed_body(id)?;
         }
+        // A digest the pass files as a payload is not a document, and that is
+        // the catalogue answering rather than failing to: decision 0032 lets
+        // a `keep` count into a payload's lines, so every merge that kept
+        // lines of a file as it arrived asks this of a payload. Believed as
+        // any filing is, by hashing the file it names; one that does not hash
+        // goes on to the scan.
+        if body.is_none() && self.files_as_a_payload(id)? {
+            self.read.borrow_mut().absent.insert(*id);
+            return Ok(());
+        }
         if body.is_none() {
             self.scan()?;
             let read = self.read.borrow();
@@ -2188,6 +2198,23 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the catalogue files this digest under a name that claims no
+    /// grammar, at a path whose bytes are that digest.
+    ///
+    /// The same bytes may also sit under a name that does claim one, and the
+    /// catalogue holds a digest once, at the first path in walk order. Where
+    /// that first path is the payload, this says payload.
+    fn files_as_a_payload(&self, id: &RevisionId) -> Result<bool, StoreError> {
+        let Some(filed) = self.catalogue()?.at(id) else {
+            return Ok(false);
+        };
+        if filed.document {
+            return Ok(false);
+        }
+        let path = self.root.join(&filed.path);
+        Ok(crate::fs::digest_of(&self.files, &path).ok() == Some(*id))
     }
 
     /// Read every document in `operations/`, once, because the catalogue

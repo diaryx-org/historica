@@ -239,3 +239,31 @@ fn a_history_with_branches_and_merges_answers_alike() {
     let store = Store::open(store.root()).expect("reopened");
     answers_alike("branches", &store);
 }
+
+/// A `keep` counts into a payload's lines as readily as into a document's,
+/// and the catalogue says which of the two a digest is. So a merge that kept
+/// lines of a file as it arrived is read from the documents it names, and
+/// not by reading every document in `operations/` to learn that the payload
+/// is not one of them.
+#[test]
+fn a_keep_into_a_payload_does_not_read_every_document() {
+    let (_scratch, store) = from_corpus("keep-into-a-payload", &[("merged", "")]);
+    let payload = crate::format::digest(
+        &Disk
+            .read(
+                &Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/corpus/merged/operations/01-notes.txt"),
+            )
+            .expect("the payload"),
+    );
+    let minted = store.minted(&payload).expect("a payload that reads");
+    assert_eq!(
+        minted.map(|items| items.len()),
+        Some(3),
+        "the payload's lines are what a `keep` counts into"
+    );
+    assert!(
+        !store.scanned.get(),
+        "the catalogue files this digest as a payload, and that is an answer"
+    );
+}
