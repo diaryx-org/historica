@@ -54,7 +54,8 @@
 //! concluded from them.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::Path;
 
 use crate::cache::{Cache, RevisionCopy};
 use crate::core::RevisionId;
@@ -83,7 +84,7 @@ pub(super) fn load<F: Filesystem + ?Sized, C: Cache>(
         Some(kept) => (
             kept.entries
                 .into_iter()
-                .map(|copy| (copy.path.clone(), copy))
+                .map(|copy| (copy.path.clone().into_os_string(), copy))
                 .collect(),
             kept.written.and_then(nanoseconds),
         ),
@@ -175,7 +176,7 @@ pub(super) fn load<F: Filesystem + ?Sized, C: Cache>(
     {
         let mut copies: Vec<&RevisionCopy> = taken
             .iter()
-            .filter_map(|path| held.get(*path))
+            .filter_map(|path| held.get(path.as_os_str()))
             .chain(opened.iter())
             .collect();
         copies.sort_by(|one, other| one.path.cmp(&other.path));
@@ -189,12 +190,12 @@ pub(super) fn load<F: Filesystem + ?Sized, C: Cache>(
 /// Borrowed rather than taken: a believed document is parsed where it lies,
 /// and is only copied out into the store that holds it.
 fn believed<'a>(
-    held: &'a BTreeMap<PathBuf, RevisionCopy>,
+    held: &'a BTreeMap<OsString, RevisionCopy>,
     path: &Path,
     stamp: Stamp,
     written: Option<i128>,
 ) -> Option<&'a RevisionCopy> {
-    let copy = held.get(path)?;
+    let copy = held.get(path.as_os_str())?;
     let modified = nanoseconds(copy.stamp.modified)?;
     if copy.stamp.size != stamp.size || Some(modified) != nanoseconds(stamp.modified) {
         return None;
@@ -216,6 +217,7 @@ fn believed<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
 
     use super::*;
@@ -236,7 +238,7 @@ mod tests {
         let size = document.len() as u64;
         let held = |bytes: &[u8]| {
             BTreeMap::from([(
-                path.clone(),
+                path.clone().into_os_string(),
                 RevisionCopy {
                     path: path.clone(),
                     stamp: stamp(size, 1_000),

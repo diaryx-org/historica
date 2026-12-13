@@ -30,6 +30,7 @@
 //! store to it.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::cache::{Cache, Filing};
@@ -204,7 +205,7 @@ pub(super) fn cached<C: Cache + ?Sized>(cache: &C) -> Option<Catalogue> {
     }
     // By path, so that two files a host kept under one digest resolve to the
     // one a pass would have kept: the first in walk order.
-    filings.sort_by(|one, other| one.path.cmp(&other.path));
+    super::sort_by_path(&mut filings, |filing| filing.path.as_path());
     let mut catalogue = Catalogue {
         kept: true,
         ..Catalogue::default()
@@ -266,11 +267,19 @@ pub(super) fn read<F: Filesystem + ?Sized, C: Cache + ?Sized>(
     // and not a fault. Nothing reads it, so nothing catalogues it.
     here.retain(|path| !platform_file(path));
 
-    let held: BTreeMap<PathBuf, (RevisionId, Option<RevisionId>)> = cache
+    // Keyed by the path as it is spelled, which compares as bytes. A path
+    // spelled another way is one this pass reads, which is what a path the
+    // catalogue never held costs.
+    let held: BTreeMap<OsString, (RevisionId, Option<RevisionId>)> = cache
         .and_then(|cache| cache.catalogue())
         .into_iter()
         .flatten()
-        .map(|filing| (filing.path, (filing.digest, filing.forgets)))
+        .map(|filing| {
+            (
+                filing.path.into_os_string(),
+                (filing.digest, filing.forgets),
+            )
+        })
         .collect();
     // Whether this pass learned anything the held catalogue did not already
     // say. A store nobody has written to since the last read is the common
@@ -295,7 +304,7 @@ pub(super) fn read<F: Filesystem + ?Sized, C: Cache + ?Sized>(
         // A path it did not is read: it is new to this store, or the
         // catalogue is one this version does not understand, and either way
         // the directory is the authority.
-        let (id, forgets) = match held.get(&relative) {
+        let (id, forgets) = match held.get(relative.as_os_str()) {
             Some((id, forgets)) => {
                 accounted += 1;
                 (*id, *forgets)

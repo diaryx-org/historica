@@ -5205,6 +5205,74 @@ fn check_header<F: Filesystem + ?Sized>(files: &F, root: &Path) -> Result<(), St
     }
 }
 
+#[cfg(all(test, unix))]
+mod path_order_tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::path::{Path, PathBuf};
+
+    use super::{plain, plain_order, sort_by_path};
+
+    /// Bytes drawn from the few that matter to a path's order: a separator, a
+    /// dot, and letters either side of both.
+    fn spelled(input: &[u8]) -> Vec<u8> {
+        input
+            .iter()
+            .map(|byte| b"/.!a~b/-"[usize::from(*byte) % 8])
+            .collect()
+    }
+
+    /// The order worked out from bytes is the order `Path` gives, for every
+    /// pair of paths spelled plainly, and nothing else is called plain.
+    #[test]
+    fn two_plain_paths_order_as_path_orders_them() {
+        bolero::check!().for_each(|input: &[u8]| {
+            let (left, right) = input.split_at(input.len() / 2);
+            let (left, right) = (spelled(left), spelled(right));
+            if !plain(&left) || !plain(&right) {
+                return;
+            }
+            let (one, other) = (
+                Path::new(OsStr::from_bytes(&left)),
+                Path::new(OsStr::from_bytes(&right)),
+            );
+            assert_eq!(
+                plain_order(&left, &right),
+                one.cmp(other),
+                "{one:?} against {other:?}"
+            );
+        });
+    }
+
+    /// What `Path` reads as something other than its bytes is not plain.
+    #[test]
+    fn a_path_path_would_rewrite_is_not_plain() {
+        for path in [
+            "a//b", "a/", "./a", "a/./b", "a/..", "../a", ".", "..", "//",
+        ] {
+            assert!(!plain(path.as_bytes()), "{path}");
+        }
+        for path in ["", "/", "a", "/a", "a/b", ".a", "a..", "a/.b/c..d", "..."] {
+            assert!(plain(path.as_bytes()), "{path}");
+        }
+    }
+
+    /// A slice holding one path that is not plain is sorted as `Path` sorts.
+    #[test]
+    fn a_slice_is_sorted_as_path_sorts_it_either_way() {
+        for paths in [
+            vec!["a.b", "a/x", "a", "ab", "a/b/c", "a-b"],
+            vec!["a.b", "a/x", "a//b", "..", "a", "!"],
+        ] {
+            let mut ours: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            let mut theirs = ours.clone();
+            sort_by_path(&mut ours, |path| path.as_path());
+            theirs.sort();
+            assert_eq!(ours, theirs);
+        }
+    }
+}
+
 #[cfg(test)]
 mod header_tests {
     use super::{HeaderFault, read_header};
@@ -5292,9 +5360,68 @@ pub fn walk<F: Filesystem + ?Sized>(
     // Sorted at the end rather than per directory: `pending` is a stack, so
     // the order files are found in is not the order they are named in, and
     // two replicas loading one store must agree about both.
-    found.files.sort();
-    found.links.sort();
+    sort_by_path(&mut found.files, |path| path.as_path());
+    sort_by_path(&mut found.links, |path| path.as_path());
     Ok(found)
+}
+
+/// Sort by path, in the order `Path` gives, worked out from bytes where it
+/// can be.
+///
+/// `Path::cmp` parses both paths into components on every comparison, and a
+/// walk of `operations/` sorts every path under it on every command that
+/// reads content. For paths spelled plainly, which is every path a walk
+/// builds, the same order is the bytes compared with the separator below
+/// every other byte, and that is one pass over a shared prefix. Whether every
+/// path is spelled that way is asked once, before the sort; a slice holding
+/// one that is not is sorted by `Path`.
+pub(crate) fn sort_by_path<T>(items: &mut [T], path: impl Fn(&T) -> &Path) {
+    #[cfg(unix)]
+    if items
+        .iter()
+        .all(|item| plain(path(item).as_os_str().as_encoded_bytes()))
+    {
+        items.sort_by(|one, other| {
+            plain_order(
+                path(one).as_os_str().as_encoded_bytes(),
+                path(other).as_os_str().as_encoded_bytes(),
+            )
+        });
+        return;
+    }
+    items.sort_by(|one, other| path(one).cmp(path(other)));
+}
+
+/// The order `Path` gives two plainly spelled paths, from their bytes.
+#[cfg(unix)]
+fn plain_order(left: &[u8], right: &[u8]) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match left.iter().zip(right).position(|(one, other)| one != other) {
+        // One is a prefix of the other, and the shorter is the earlier:
+        // `a` before `a/b`, as a path before what lies beneath it.
+        None => left.len().cmp(&right.len()),
+        // A separator here ends a component the other side goes on with.
+        Some(at) => match (left[at], right[at]) {
+            (b'/', _) => Ordering::Less,
+            (_, b'/') => Ordering::Greater,
+            (one, other) => one.cmp(&other),
+        },
+    }
+}
+
+/// Whether a path's bytes are its components with one separator between
+/// each: no `//`, no trailing separator, and no `.` or `..` component, each
+/// of which `Path` reads as something other than the bytes it is.
+#[cfg(unix)]
+fn plain(bytes: &[u8]) -> bool {
+    if bytes.len() > 1 && bytes.ends_with(b"/") {
+        return false;
+    }
+    let relative = bytes.strip_prefix(b"/").unwrap_or(bytes);
+    relative.is_empty()
+        || relative
+            .split(|byte| *byte == b'/')
+            .all(|component| !matches!(component, b"" | b"." | b".."))
 }
 
 /// Every payload in `operations/`, at any depth.
