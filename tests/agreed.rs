@@ -435,6 +435,74 @@ fn a_forgetting_on_each_side_leaves_the_resolution_standing() {
     );
 }
 
+/// A merge that keeps what each side wrote at one place keeps it in the
+/// order its author's view held it, and that order is a tie broken by the
+/// names of the revisions that wrote the lines (0007). Rewording one side
+/// carries the merge onto a revision with another name, where the tie may
+/// break the other way: the resolution would then keep its lines in an order
+/// the walk does not read. So the merge carries only where the walk still
+/// reads what it stated, and whichever way the tie falls, what is left is a
+/// store `check` accepts.
+#[test]
+fn a_merge_carries_only_where_the_walk_still_reads_what_it_stated() {
+    use historica::record::{Amendment, amend};
+
+    let (mut carried, mut refused) = (0, 0);
+    for round in 0..24 {
+        let folder = scratch(&format!("carried-merge-{round}"));
+        let mut store = Store::init(folder.join("history")).expect("a new store");
+        let write = |text: &str| fs::write(folder.join("notes.md"), text).expect("a file");
+
+        write("a\n");
+        let root = recorded(&mut store, &folder, Vec::new());
+        let file = notes(&store, &root);
+        write("a\nleft\n");
+        let left = recorded(&mut store, &folder, vec![root]);
+        write("a\nright\n");
+        let right = recorded(&mut store, &folder, vec![root]);
+        let proposed = store
+            .proposed_content_of(&[left, right], &file)
+            .expect("a proposal");
+        write(&proposed.state.text());
+        let merged = recorded(&mut store, &folder, vec![left, right]);
+        let stated = store.content(&merged, &file).expect("the merge");
+
+        let mut platform = Platform;
+        let outcome = amend(
+            &mut store,
+            &Working::unread(&folder),
+            &Amendment {
+                revision: left,
+                message: Some(format!("reworded {round}")),
+                reviser: "Adam Harris <adam@example.com>".to_owned(),
+                revised: platform.now().expect("a clock"),
+                moves: Vec::new(),
+            },
+            &mut platform,
+        );
+
+        let store = Store::open(store.root()).expect("reopened");
+        assert_eq!(errors(&store), Vec::<String>::new(), "round {round}");
+        match outcome {
+            Err(_) => refused += 1,
+            Ok(_) => {
+                carried += 1;
+                for head in store.history().childless() {
+                    assert_eq!(
+                        store.merged_content(&head, &file).expect("a walk").state,
+                        stated,
+                        "round {round}: the carried merge reads as it did"
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        carried > 0 && refused > 0,
+        "the tie fell one way every time: {carried} carried, {refused} refused"
+    );
+}
+
 /// A merge written before `record` asked for names, or by hand: its sides
 /// hold one text under two names and it states nothing, which 0032 always
 /// let it. The rule reads it as the state both hold, and the walk keeps one

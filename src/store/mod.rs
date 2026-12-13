@@ -3253,6 +3253,39 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         })
     }
 
+    /// One file as the walk reads it over exactly `documents`: a history
+    /// that need not be written yet, which is what `carry` asks before it
+    /// writes a merge onto new parents. Nothing settled for another reader
+    /// is taken, since these are not the revisions the store holds.
+    pub(crate) fn walked_over(
+        &self,
+        documents: &[(RevisionId, &RevisionDocument)],
+        file: &FileId,
+    ) -> Result<Merged, MaterialiseError> {
+        let held = self.effective_for(documents, file)?;
+        let parents: BTreeMap<RevisionId, Vec<RevisionId>> = documents
+            .iter()
+            .map(|(revision, document)| (*revision, document.parents.iter().copied().collect()))
+            .collect();
+        let head = documents
+            .first()
+            .map(|(revision, _)| *revision)
+            .unwrap_or(UNRECORDED);
+        let failed = |error| MaterialiseError::Merge {
+            revision: head,
+            file: *file,
+            error: Box::new(error),
+        };
+        let agreed = agreed_resolutions(&parents, &held, &mut BTreeMap::new()).map_err(failed)?;
+        merge::merge(walked(
+            &agreed.parents,
+            &held,
+            &agreed.held,
+            Within::Everything,
+        ))
+        .map_err(failed)
+    }
+
     /// One file as `historica merge` proposes joining several heads: the walk
     /// of [`Store::merged_content_of`], with only the contests a merge of these
     /// heads still has to settle.

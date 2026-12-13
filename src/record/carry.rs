@@ -736,6 +736,35 @@ pub fn plan<F: Filesystem, C: Cache>(
         };
         let revision = document.id();
 
+        // And a third thing carrying a merge can change that neither refusal
+        // above sees: the order its sides' lines stand in. A carried parent
+        // names the same documents under a new revision, so its items are
+        // minted again under new names (0007), and where two sides wrote at
+        // one place the tie between them is broken by those names. A
+        // resolution only keeps, in the order its author's view held the
+        // items; carried, that order may be the other one, and the walk
+        // would read the merge's file in an order the resolution does not
+        // state. So the carried merge is walked before it is written, and
+        // carries only where the walk reads what it stated before.
+        if previous.parents.len() > 1 {
+            let past = past_of(store, &documents, &document, revision)?;
+            for (file, named) in &document.edited {
+                if !matches!(store.effective_resolution(named), Ok(Some(_))) {
+                    continue;
+                }
+                let stated = store
+                    .content_of(id, file)
+                    .map_err(|error| CarryError::Materialise(Box::new(error)))?;
+                match store.walked_over(&past, file) {
+                    Ok(walked) if Some(&walked.state) == stated.as_ref() => {}
+                    // A parent restated in this plan names a document not
+                    // written yet, and the walk cannot be asked.
+                    Err(crate::store::MaterialiseError::MissingOperations { .. }) => {}
+                    _ => return Err(CarryError::MergeAboveMovedContent { revision: *id }),
+                }
+            }
+        }
+
         // Where each restated document is filed: under the carried
         // revision's stem, at the path the file had — which the predecessor
         // can answer, because the predecessor is in the store.
@@ -777,6 +806,35 @@ pub fn plan<F: Filesystem, C: Cache>(
     }
 
     Ok(CarryPlan { steps })
+}
+
+/// A revision this plan has decided on, with every revision behind it, held
+/// or planned: the history a walk of it reads.
+fn past_of<'a, F: Filesystem, C: Cache>(
+    store: &'a Store<F, C>,
+    planned: &'a BTreeMap<RevisionId, RevisionDocument>,
+    document: &'a RevisionDocument,
+    revision: RevisionId,
+) -> Result<Vec<(RevisionId, &'a RevisionDocument)>, CarryError> {
+    let mut past = vec![(revision, document)];
+    let mut seen: BTreeSet<RevisionId> = BTreeSet::from([revision]);
+    let mut pending: Vec<RevisionId> = document.parents.iter().copied().collect();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let held = match planned.get(&id) {
+            Some(document) => Some(document),
+            None => store.get(&id)?,
+        };
+        // A revision not here is an absence `check` already reports.
+        let Some(document) = held else {
+            continue;
+        };
+        past.push((id, document));
+        pending.extend(document.parents.iter().copied());
+    }
+    Ok(past)
 }
 
 /// Every document the revisions at and behind `heads` name, with how many
