@@ -6,7 +6,7 @@ in a row asks the same questions again with every revision it adds, because
 the revisions it just recorded are the history the next record reads.
 `historica-git import` is that command. It records each git commit in turn
 into one open store. Converting diaryx, 3,578 commits, took 31 minutes before
-[a-merge-agrees-by-text](../tasks/a-merge-agrees-by-text.md) was worked on,
+[a-merge-agrees-by-text](../tasks/closed/a-merge-agrees-by-text.md) was worked on,
 and far longer after. Three costs repeated:
 
 - **A merge materialised every file.** 0081's survey compares a digest where

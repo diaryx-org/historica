@@ -49,7 +49,7 @@
 //! finding and not a failure to open.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -754,23 +754,63 @@ pub(crate) fn walked<'a>(
         .collect()
 }
 
-/// The walk's view with only the first copy of each name: what a `keep` of
-/// every name it holds would assemble.
-fn first_copies(proposed: &Merged) -> (State, Vec<(RevisionId, usize)>) {
-    let mut seen = BTreeSet::new();
-    let (items, references): (Vec<Item>, Vec<(RevisionId, usize)>) = proposed
-        .state
-        .items()
-        .iter()
-        .zip(&proposed.references)
-        .filter(|(_, reference)| seen.insert(**reference))
-        .map(|(item, reference)| (item.clone(), *reference))
-        .unzip();
-    (State::from_items(items), references)
+/// Which items of the walk's view a merge whose parents agree keeps, by
+/// position, or `None` where they do not agree or keeping cannot reach what
+/// they hold.
+///
+/// `sides` is the walk through each parent that states the file, in the
+/// merge's own order of them. The parents agree where they hold as many
+/// items, and each position holds one item under one name, or one text under
+/// two that neither side has forgotten. A forgotten item has no text to
+/// compare, so it agrees only with itself, by name: a merge that states
+/// nothing need not be one whose parents agreed — an abandoned merge is a
+/// merge that states nothing — and a forgetting must not make it read as one
+/// on the replicas that hold it.
+///
+/// For each position the walk keeps one copy: the first side's where one
+/// still stands in the view, and otherwise the next side's. A `keep` takes
+/// the first item still standing under its name (0032), so a copy is chosen
+/// the same way, and only where it lies after the one chosen before it:
+/// keeping moves nothing, and the items kept have to read in the order the
+/// parents hold them.
+fn kept_copies(proposed: &Merged, sides: &[Merged]) -> Option<Vec<usize>> {
+    let (first, rest) = sides.split_first()?;
+    let held = first.state.items();
+    if rest.iter().any(|side| side.state.len() != held.len()) {
+        return None;
+    }
+    let mut standing: BTreeMap<(RevisionId, usize), VecDeque<usize>> = BTreeMap::new();
+    for (position, name) in proposed.references.iter().enumerate() {
+        standing.entry(*name).or_default().push_back(position);
+    }
+    let mut kept = Vec::with_capacity(held.len());
+    for (at, item) in held.iter().enumerate() {
+        let name = first.references[at];
+        for side in rest {
+            let other = &side.state.items()[at];
+            let agree = side.references[at] == name
+                || (!item.forgotten && !other.forgotten && item == other);
+            if !agree {
+                return None;
+            }
+        }
+        let last = kept.last().copied();
+        let position = sides.iter().find_map(|side| {
+            let copies = standing.get_mut(&side.references[at])?;
+            let position = *copies.front()?;
+            if last.is_some_and(|last| position <= last) {
+                return None;
+            }
+            copies.pop_front();
+            Some(position)
+        })?;
+        kept.push(position);
+    }
+    Some(kept)
 }
 
-/// What the walk is owed at each merge whose parents agree about a file only
-/// because they did the same thing, and the graph it is owed it in.
+/// What the walk is owed at each merge whose parents agree about a file
+/// without the walk reading it so, and the graph it is owed it in.
 ///
 /// Decision 0032 lets a merge whose parents' states are identical state
 /// nothing, or a delta against that agreed state, and every reader by the
@@ -781,9 +821,10 @@ fn first_copies(proposed: &Merged) -> (State, Vec<(RevisionId, usize)>) {
 /// would read them one copy out of place and refuse, or worse, read them into
 /// the wrong lines.
 ///
-/// So where the walk's view at such a merge is not the agreed state, and
-/// dropping the second copy of each name the two sides share reaches it, the
-/// merge is read as settling it by that resolution, which only keeps:
+/// So where a merge states no resolution for a file both its sides stated,
+/// its parents agree ([`kept_copies`]), and the walk's view there is not
+/// what they hold, the merge is read as settling it by the resolution that
+/// keeps one copy of each line, which only keeps:
 ///
 /// - **A merge that states nothing** is read as stating it.
 /// - **A merge that states a delta** keeps the delta, and stands on a
@@ -791,40 +832,33 @@ fn first_copies(proposed: &Merged) -> (State, Vec<(RevisionId, usize)>) {
 ///   resolution, so the delta is read against the agreed state its positions
 ///   were counted in and its items keep their names.
 /// - **The merge nobody has recorded**, [`UNRECORDED`], is read as stating
-///   it, which is what lets `merge` propose the agreed state.
+///   it, which is what lets `merge` propose the agreed state, and `record`
+///   ask whether the walk reads it before stating nothing.
 ///
 /// Nothing else is settled. A resolution that inserted would name items by
-/// a revision no forgetting can reach (0014), and one that kept a line by
-/// text, where two sides hold it under two names, would leave the other
-/// side's forgetting unable to reach the copy kept. Where the walk meets
-/// those, it reads the merge as it always has, and the task
-/// `docs/tasks/a-merge-agrees-by-text.md` keeps the question.
+/// a revision no forgetting can reach (0014), so where no copy of a line
+/// stands — each side deleted the copy the other holds — the walk reads the
+/// merge as it always has. `record` states nothing only where the parents
+/// hold the same items, name for name, which is always settled and which no
+/// forgetting changes; one text under two names is settled for the merges
+/// written before it did, and by hand.
 ///
 /// Merges whose parents do not both carry statements of their own about the
 /// file are skipped without a walk, because one side's history then holds the
 /// other's and the walk cannot meet anything twice.
 ///
-/// `held` is what each revision states about the file. `parents_agree` says
-/// what a merge's parents agree it holds, or `None` where they do not; it is
-/// handed the walk through any revision, read as settled so far, for a caller
-/// that has no rule to ask. The reader asks the rule; `check`, which has only
-/// the documents, compares the walk at each parent.
+/// `held` is what each revision states about the file.
 ///
 /// `decided` holds what was settled at a merge before, by the merge. What is
 /// settled there is a function of that merge's past, which no revision added
 /// later changes, so a reader asking at every merge of a long history walks
 /// each earlier one once rather than once per asking. [`UNRECORDED`] is never
 /// kept, since its parents are whichever heads were asked about.
-pub(crate) fn agreed_resolutions<E>(
+pub(crate) fn agreed_resolutions(
     parents: &BTreeMap<RevisionId, Vec<RevisionId>>,
     held: &BTreeMap<RevisionId, Held>,
-    mut parents_agree: impl FnMut(
-        &RevisionId,
-        &dyn Fn(&RevisionId) -> Result<Merged, merge::MergeError>,
-    ) -> Result<Option<Rc<State>>, E>,
-    merge_error: impl Fn(merge::MergeError) -> E,
     decided: &mut BTreeMap<RevisionId, Settled>,
-) -> Result<Agreed, E> {
+) -> Result<Agreed, merge::MergeError> {
     let mut settled = Agreed {
         held: BTreeMap::new(),
         parents: parents.clone(),
@@ -858,14 +892,15 @@ pub(crate) fn agreed_resolutions<E>(
             let settling_here = match decided.get(revision) {
                 Some(settled) => settled.clone(),
                 None => {
-                    let settled = settle(
-                        revision,
-                        stated.is_some(),
-                        &settled,
-                        held,
-                        &mut parents_agree,
-                        &merge_error,
-                    )?;
+                    // A side whose history never mentions the file disagrees
+                    // with nobody about it.
+                    let stating: Vec<RevisionId> = parents[revision]
+                        .iter()
+                        .zip(&sides)
+                        .filter(|(_, side)| !side.is_empty())
+                        .map(|(parent, _)| *parent)
+                        .collect();
+                    let settled = settle(revision, stated.is_some(), &stating, &settled, held)?;
                     if *revision != UNRECORDED {
                         decided.insert(*revision, settled.clone());
                     }
@@ -908,57 +943,72 @@ pub(crate) enum Settled {
 }
 
 /// What one merge whose sides met is read as settling, given what the
-/// merges before it settled.
-fn settle<E>(
+/// merges before it settled. `sides` are its parents that state the file.
+fn settle(
     revision: &RevisionId,
     states: bool,
+    sides: &[RevisionId],
     settled: &Agreed,
     held: &BTreeMap<RevisionId, Held>,
-    parents_agree: &mut impl FnMut(
-        &RevisionId,
-        &dyn Fn(&RevisionId) -> Result<Merged, merge::MergeError>,
-    ) -> Result<Option<Rc<State>>, E>,
-    merge_error: &impl Fn(merge::MergeError) -> E,
-) -> Result<Settled, E> {
-    let through = |at: &RevisionId| {
-        merge::merge(walked(
-            &settled.parents,
-            held,
-            &settled.held,
-            Within::Through(at),
-        ))
-    };
-    let Some(state) = parents_agree(revision, &through)? else {
-        return Ok(Settled::Nothing);
-    };
-    let proposed = merge::merge(walked(
-        &settled.parents,
-        held,
-        &settled.held,
-        Within::Before(revision),
-    ))
-    .map_err(merge_error)?;
-    if proposed.state == *state {
+) -> Result<Settled, merge::MergeError> {
+    let walk =
+        |within: Within<'_>| merge::merge(walked(&settled.parents, held, &settled.held, within));
+    let proposed = walk(Within::Before(revision))?;
+    // Settling drops a copy, and a copy is an item standing beside another
+    // of its name or of its text. A view holding no two such has nothing to
+    // drop, whatever the sides hold, and they need not be walked to say so.
+    let mut names = BTreeSet::new();
+    let mut texts = BTreeSet::new();
+    let copied = proposed
+        .references
+        .iter()
+        .zip(proposed.state.items())
+        .any(|(name, item)| {
+            !names.insert(*name)
+                || (!item.forgotten && !texts.insert((&item.text, item.terminated)))
+        });
+    if !copied {
         return Ok(Settled::Nothing);
     }
-    // A resolution that only keeps, by dropping each second copy of a name:
-    // the copies one edit made on two sides share it, and a `keep` of a name
-    // takes its first copy. Nothing else is settled here. An item this wrote
-    // would be named by a revision no forgetting can reach, and two sides
-    // holding one line under two names — an amendment's rewrite of one side
-    // — would leave the other's forgetting unable to reach the copy kept
-    // (0014).
-    let (first, references) = first_copies(&proposed);
-    let Some(resolution) = (first == *state).then(|| diff::resolve(&first, &references, &state))
-    else {
+    let mut views = Vec::with_capacity(sides.len());
+    for side in sides {
+        views.push(walk(Within::Through(side))?);
+    }
+    let Some(kept) = kept_copies(&proposed, &views) else {
         return Ok(Settled::Nothing);
     };
+    if kept.len() == proposed.state.len() {
+        // The walk already reads what the parents hold.
+        return Ok(Settled::Nothing);
+    }
+    // A resolution that only keeps. An item this wrote would be named by a
+    // revision no forgetting can reach (0014).
+    let items = proposed.state.items();
+    let state = State::from_items(kept.iter().map(|at| items[*at].clone()));
+    let references: Vec<(RevisionId, usize)> =
+        kept.iter().map(|at| proposed.references[*at]).collect();
+    let resolution = diff::resolve(&state, &references, &state);
     let named = digest(&resolution.write());
     let resolution = Held::Resolution(named, resolution);
     Ok(match states {
         false => Settled::Stating(resolution),
         true => Settled::Before(resolution),
     })
+}
+
+/// Whether two readings of one file differ in what can still be read: in how
+/// many lines they hold, or in a line neither has forgotten.
+///
+/// A forgotten item has no text to compare (0014), and which items read as
+/// forgotten is a fact about the stand-ins a replica holds, not about the
+/// history. So no question about what a merge owes is asked of them.
+pub(crate) fn differ(one: &State, other: &State) -> bool {
+    one.len() != other.len()
+        || one
+            .items()
+            .iter()
+            .zip(other.items())
+            .any(|(one, other)| !one.forgotten && !other.forgotten && one != other)
 }
 
 /// What [`agreed_resolutions`] found: what the walk reads each merge it
@@ -3203,6 +3253,39 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         })
     }
 
+    /// One file as the walk reads it over exactly `documents`: a history
+    /// that need not be written yet, which is what `carry` asks before it
+    /// writes a merge onto new parents. Nothing settled for another reader
+    /// is taken, since these are not the revisions the store holds.
+    pub(crate) fn walked_over(
+        &self,
+        documents: &[(RevisionId, &RevisionDocument)],
+        file: &FileId,
+    ) -> Result<Merged, MaterialiseError> {
+        let held = self.effective_for(documents, file)?;
+        let parents: BTreeMap<RevisionId, Vec<RevisionId>> = documents
+            .iter()
+            .map(|(revision, document)| (*revision, document.parents.iter().copied().collect()))
+            .collect();
+        let head = documents
+            .first()
+            .map(|(revision, _)| *revision)
+            .unwrap_or(UNRECORDED);
+        let failed = |error| MaterialiseError::Merge {
+            revision: head,
+            file: *file,
+            error: Box::new(error),
+        };
+        let agreed = agreed_resolutions(&parents, &held, &mut BTreeMap::new()).map_err(failed)?;
+        merge::merge(walked(
+            &agreed.parents,
+            &held,
+            &agreed.held,
+            Within::Everything,
+        ))
+        .map_err(failed)
+    }
+
     /// One file as `historica merge` proposes joining several heads: the walk
     /// of [`Store::merged_content_of`], with only the contests a merge of these
     /// heads still has to settle.
@@ -3214,10 +3297,8 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// asks of the same file:
     ///
     /// - **Where the heads agree, none.** `record` reads such a file as the
-    ///   state they agree on and states nothing (0032), so a marker drawn here
-    ///   would be recorded as content rather than refused. Only where the
-    ///   walk reads that agreed state, which it does wherever the heads did
-    ///   the same thing.
+    ///   state they agree on (0032), so a marker drawn here would be recorded
+    ///   as content rather than refused. What is proposed is that state.
     /// - **Otherwise, any a head has already seen both sides of.** A revision
     ///   whose past holds the run and every revision it met was made by a
     ///   merge that joined them, and that merge settled it.
@@ -3227,10 +3308,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         file: &FileId,
     ) -> Result<Merged, MaterialiseError> {
         let mut merged = self.merged_content_of(heads, file)?;
-        if merged.contested.is_empty() {
-            return Ok(merged);
-        }
-        let mut agreed: Option<State> = None;
+        let mut holding: Option<(RevisionId, State)> = None;
         let mut agree = true;
         for head in heads {
             // A side whose history never mentions the file disagrees with
@@ -3238,18 +3316,33 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             let Some(state) = self.content_of(head, file)? else {
                 continue;
             };
-            match &agreed {
-                Some(held) if *held != state => agree = false,
+            match &holding {
+                Some((_, held)) if differ(held, &state) => agree = false,
                 Some(_) => {}
-                None => agreed = Some(state),
+                None => holding = Some((*head, state)),
             }
         }
-        // Agreed, and the walk reads it as the agreed state: nothing is left
-        // to settle. Where it does not — a view that dropping second copies
-        // cannot bring to it — the contests stay, so a person sees the file
-        // is not what both heads hold rather than having it laid down quietly.
-        if agree && agreed.as_ref().is_none_or(|agreed| *agreed == merged.state) {
-            merged.contested.clear();
+        if agree {
+            // Agreed, and the walk reads it as the agreed state: nothing is
+            // left to settle.
+            let Some((head, agreed)) = holding else {
+                merged.contested.clear();
+                return Ok(merged);
+            };
+            if !differ(&agreed, &merged.state) {
+                merged.contested.clear();
+                return Ok(merged);
+            }
+            // The same lines, and the walk cannot read them as one: each
+            // head deleted a copy of a line the other kept, and the walk
+            // holds neither. What is proposed is what both heads hold, as
+            // one of them holds it, and `record --merge` states it as a
+            // resolution.
+            let mut held = self.merged_content_of(&[head], file)?;
+            held.contested.clear();
+            return Ok(held);
+        }
+        if merged.contested.is_empty() {
             return Ok(merged);
         }
         let mut seen: Vec<BTreeSet<RevisionId>> = Vec::with_capacity(heads.len());
@@ -3279,8 +3372,8 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         Ok(merged)
     }
 
-    /// [`agreed_resolutions`], with the rule saying what a merge's parents
-    /// agree it holds.
+    /// [`agreed_resolutions`], keeping what it settles at each merge for the
+    /// next reader of this file.
     fn agreed_resolutions(
         &self,
         parents: &BTreeMap<RevisionId, Vec<RevisionId>>,
@@ -3288,31 +3381,104 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         file: &FileId,
         head: RevisionId,
     ) -> Result<Agreed, MaterialiseError> {
-        // Taken out for the call, which asks the store for content and so
-        // must not find this borrowed.
-        let mut decided = self.settled.borrow_mut().remove(file).unwrap_or_default();
-        let agreed = agreed_resolutions(
-            parents,
-            held,
-            |revision, _| {
-                let mut sides = Vec::new();
-                for side in &parents[revision] {
-                    sides.push(self.stated_content(side, file, Caching::Take)?);
-                }
-                Ok(match agreed(&sides) {
-                    Stated::Known(state) => Some(state),
-                    _ => None,
-                })
-            },
-            |error| MaterialiseError::Merge {
+        let mut settled = self.settled.borrow_mut();
+        agreed_resolutions(parents, held, settled.entry(*file).or_default()).map_err(|error| {
+            MaterialiseError::Merge {
                 revision: head,
                 file: *file,
                 error: Box::new(error),
-            },
-            &mut decided,
-        );
-        self.settled.borrow_mut().insert(*file, decided);
-        agreed
+            }
+        })
+    }
+
+    /// Whether one of `heads` has seen everything the others say about
+    /// `file`: no two of them each hold a statement of it the other lacks.
+    ///
+    /// The walk meets nothing twice in a merge of such heads, so it reads
+    /// the file as the head that has seen everything holds it, and where the
+    /// heads hold the same lines there is nothing a merge could state. `false`
+    /// wherever one lookup does not say so, which leaves it to the walk.
+    pub(crate) fn unmet(&self, heads: &[RevisionId], file: &FileId) -> bool {
+        let Some(stating) = self.stating() else {
+            return false;
+        };
+        let mut statements = Vec::with_capacity(heads.len());
+        for head in heads {
+            match stating.stater(file, head) {
+                Stater::One(at) => statements.push(at),
+                Stater::Nothing => {}
+                Stater::Several => return false,
+            }
+        }
+        heads.iter().any(|head| {
+            statements
+                .iter()
+                .all(|statement| stating.sees(head, statement))
+        })
+    }
+
+    /// What several heads agree one file holds, for the merge that would
+    /// join them, or `None` where that merge owes a resolution.
+    ///
+    /// Decision 0032, asked the one way `record --merge` and `check` both
+    /// ask it. The heads agree where one has seen everything the others say
+    /// of the file and they hold the same lines, or where each that mentions
+    /// the file holds the same items in the same order, by the name 0032
+    /// gives an item, and the walk reads their merge as those items. By
+    /// name and not by text,
+    /// because a name is what no forgetting changes (0014) and what the walk
+    /// orders by: two heads holding one text under two names — the same edit
+    /// made in two documents — are joined by a resolution saying which copy
+    /// stands, and so are two that each deleted the copy of a line the other
+    /// kept, where the walk holds neither.
+    ///
+    /// `named` leaves the first of those out, and asks only whether the
+    /// heads hold the same items. It is what `check` asks before it refuses
+    /// a resolution: whether the lines read alike is a fact about the
+    /// stand-ins a replica holds, and a resolution written where a forgotten
+    /// line made two sides read apart is not a fault where the line is whole.
+    pub(crate) fn agreed_content_of(
+        &self,
+        heads: &[RevisionId],
+        file: &FileId,
+        named: bool,
+    ) -> Result<Result<State, Box<Merged>>, MaterialiseError> {
+        let mut holding: Vec<(RevisionId, State)> = Vec::new();
+        for head in heads {
+            // A side whose history never mentions the file disagrees with
+            // nobody about it: the tree decides whether the file exists.
+            if let Some(state) = self.content_of(head, file)? {
+                holding.push((*head, state));
+            }
+        }
+        let Some((_, agreed)) = holding.first() else {
+            return Ok(Ok(State::empty()));
+        };
+        // Sides that differ in what can be read hold different items, and
+        // need no walk to say so.
+        let mut same = !holding.iter().any(|(_, state)| differ(state, agreed));
+        // One side has seen all the other said, and they hold the same
+        // lines: the walk reads what that side holds, under whatever names.
+        // Only where every line can be read. A forgotten line reads like
+        // any other forgotten line, so two sides a merge had to resolve
+        // would read alike here once each had lost its own, and names are
+        // what says they are not.
+        let read = |state: &State| !state.items().iter().any(|item| item.forgotten);
+        if !named
+            && read(agreed)
+            && holding.iter().all(|(_, state)| state == agreed)
+            && self.unmet(heads, file)
+        {
+            return Ok(Ok(agreed.clone()));
+        }
+        let merged = self.merged_content_of(heads, file)?;
+        for (head, _) in &holding {
+            same = same && self.merged_content_of(&[*head], file)?.references == merged.references;
+        }
+        Ok(match same {
+            true => Ok(agreed.clone()),
+            false => Err(Box::new(merged)),
+        })
     }
 
     /// The content of one file at `head`.
