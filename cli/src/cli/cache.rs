@@ -76,6 +76,19 @@ fn platform() -> Option<PathBuf> {
 }
 
 /// The directory one store's caches go in, or `None` where there is no base.
+/// Where caches are kept, as this process settled it.
+///
+/// Decision 0099: what `historica` hands the program it starts as
+/// `--cache-dir`, so that the two agree whichever of the flag, the
+/// environment and the platform decided it. That program starts nothing, and
+/// in it nothing asks.
+#[allow(dead_code)]
+pub(crate) fn base() -> Option<PathBuf> {
+    BASE.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
 pub(super) fn for_store(root: &Path) -> Option<PathBuf> {
     let base = BASE
         .lock()
@@ -93,7 +106,7 @@ pub(super) fn for_store(root: &Path) -> Option<PathBuf> {
 /// Never inside the store: a cache there is one a sync carries to devices it
 /// was never true for, which is what decision 0078 moved it out of. A base
 /// that would put it there keeps nothing.
-pub(super) fn open(root: &Path) -> Result<Store, StoreError> {
+pub(crate) fn open(root: &Path) -> Result<Store, StoreError> {
     let directory = for_store(root)
         .filter(|cache| !cache.starts_with(root))
         .map(Directory::new);
@@ -101,13 +114,13 @@ pub(super) fn open(root: &Path) -> Result<Store, StoreError> {
 }
 
 /// The directory `store` keeps its caches in, where it keeps any.
-pub(super) fn directory(store: &Store) -> Option<&Directory> {
+pub(crate) fn directory(store: &Store) -> Option<&Directory> {
     store.cache()
 }
 
 /// Walk the folder beside `store`, believing what the store's cache kept of
 /// it. Never a cache inside the folder, which would be walked.
-pub(super) fn working(repository: &Path, store: &Store) -> Result<Working, WorkingError> {
+pub(crate) fn working(repository: &Path, store: &Store) -> Result<Working, WorkingError> {
     match directory(store).filter(|cache| !cache.path().starts_with(repository)) {
         Some(cache) => Working::read_caching(repository, store.skipped(), cache),
         None => Working::read(repository, store.skipped()),

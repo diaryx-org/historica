@@ -616,6 +616,14 @@ paged manifest, and says to fetch the archive instead.
 `fetch` takes what a published copy holds and this store lacks, adding history
 and stopping — `update` is the folder's catch-up.
 
+The request is made by `historica-fetch`, the program installed beside
+`historica` — decision
+[0099](decisions/0099-the-transport-is-a-program-beside-this-one.md).
+`historica fetch` and `historica evict` start it with the arguments as given
+and end with its code, and a command that finds content held elsewhere
+starts it for that content. It is found in the directory `historica` is in,
+and on `PATH` only where nothing is there.
+
 A bookmark this store already holds moves to the publisher's reading where
 the move is forward along a line the copy follows — decision
 [0088](decisions/0088-a-fetch-moves-the-bookmarks-its-copy-follows.md): both

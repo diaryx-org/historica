@@ -1077,6 +1077,15 @@ depend on each other in.
   read whole, and `check` reports it regardless. Overturns 0061's "everything
   structural is still refused at open".
 
+- [0099 — The transport is a program beside this one](0099-the-transport-is-a-program-beside-this-one.md)
+  Linking 0057's HTTP stack into `historica` made every command load it
+  before `main`: 15M instructions and 5 ms of `help` against a
+  distribution's libcurl. The package now builds two programs from one tree.
+  `historica` links no transport and starts `historica-fetch`, from beside
+  itself, for `fetch`, `evict` and content held elsewhere; that one is the
+  same command line with `nyquest` in it. 0057 stands: the request is the
+  same code on the same stack.
+
 Not a decision, but the evaluation one of them rests on:
 [`docs/loro.md`](../loro.md) — the initial Loro evaluation, and the conditions
 that would reverse it.

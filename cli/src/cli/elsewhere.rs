@@ -21,16 +21,7 @@ use super::cache::{self, Store};
 
 /// The file in a store's cache directory that names the copy it last fetched
 /// from.
-const SOURCE: &str = "source.txt";
-
-/// Remember `url` as the copy this store last fetched from. A failure is
-/// ignored, as every failure to keep a cache is: the cost is a refusal later.
-pub fn remember_source(store: &Store, url: &str) {
-    if let Some(cache) = cache::directory(store) {
-        let _ = std::fs::create_dir_all(cache.path());
-        let _ = std::fs::write(cache.path().join(SOURCE), format!("{url}\n"));
-    }
-}
+pub(crate) const SOURCE: &str = "source.txt";
 
 /// The copy this store last fetched from, where the cache still says.
 pub fn remembered_source(store: &Store) -> Option<String> {
@@ -106,7 +97,7 @@ fn take(store: &mut Store, elsewhere: &TextElsewhere) -> Result<(), Failure> {
 
 #[cfg(feature = "http")]
 fn fetched(store: &mut Store, url: &str, digests: &[RevisionId]) -> Result<(), String> {
-    super::fetch::content(store, url, digests)
+    crate::transport::content(store, url, digests)
 }
 
 /// A build without a transport fetches nothing, so it says so.

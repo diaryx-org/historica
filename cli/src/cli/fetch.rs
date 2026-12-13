@@ -26,13 +26,13 @@ use historica::core::RevisionId;
 use historica::format;
 use historica::store::{Fetching, Keeping, Name, Source, Unreachable};
 
-use super::cache::Store;
+use crate::cli::cache::Store;
 use historica::tree::Kind;
 use historica::update;
 use historica::wrote::{Line, Statement};
 
-use super::ahead::{self, Ahead};
-use super::{Failure, elsewhere, locate, printing, render, target};
+use crate::ahead::{self, Ahead};
+use crate::cli::{Failure, elsewhere, locate, printing, render, target};
 
 /// `fetch <url> [--join-unrelated] [--no-bytes] [--history] [--name
 /// <bookmark>]... [<path>...]` — take what a published copy has and this
@@ -80,7 +80,7 @@ pub fn fetch(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
     }
     let (root, manifest) = addressed(&url)?;
 
-    let mut store = super::cache::open(&locate(base)?)?;
+    let mut store = crate::cli::cache::open(&locate(base)?)?;
     let source = Web::at(&root)?;
 
     // The files somebody named, and nothing else: the history is already
@@ -115,7 +115,7 @@ pub fn fetch(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
         let fetched = store
             .fetch_content(&source, &manifest, &wanted)
             .map_err(Failure::error)?;
-        elsewhere::remember_source(&store, &url);
+        remember_source(&store, &url);
         if fields {
             return printing(|out| render::wrote(out, &Statement::new()));
         }
@@ -147,7 +147,7 @@ pub fn fetch(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
         .fetch_following(&source, &manifest, asked, &rule)
         .map_err(Failure::error)?;
     // Decision 0089: where content a command needs is fetched from later.
-    elsewhere::remember_source(&store, &url);
+    remember_source(&store, &url);
 
     if fields {
         let mut statement = Statement::new();
@@ -290,7 +290,7 @@ pub fn evict(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
     let (root, manifest) = addressed(&url)?;
 
     let store_root = locate(base)?;
-    let mut store = super::cache::open(&store_root)?;
+    let mut store = crate::cli::cache::open(&store_root)?;
     let repository = store_root
         .parent()
         .ok_or_else(|| Failure::error("this store has no repository around it"))?
@@ -303,7 +303,7 @@ pub fn evict(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
     let plan = store
         .eviction_plan(&source, &manifest, &wanted)
         .map_err(Failure::error)?;
-    let working = super::cache::working(&repository, &store).map_err(Failure::error)?;
+    let working = crate::cli::cache::working(&repository, &store).map_err(Failure::error)?;
     let folder = update::plan_eviction(&store, &working, &payloads).map_err(Failure::error)?;
 
     if dry_run {
@@ -428,11 +428,20 @@ fn files_named(
     Ok((found, text))
 }
 
+/// Remember `url` as the copy this store last fetched from. A failure is
+/// ignored, as every failure to keep a cache is: the cost is a refusal later.
+fn remember_source(store: &Store, url: &str) {
+    if let Some(cache) = crate::cli::cache::directory(store) {
+        let _ = std::fs::create_dir_all(cache.path());
+        let _ = std::fs::write(cache.path().join(elsewhere::SOURCE), format!("{url}\n"));
+    }
+}
+
 /// The content a command needs, fetched from the copy at `url` by digest.
 ///
 /// Decision 0089, for [`elsewhere`]: `Err` says why not, in
 /// the transport's words or the fetch's.
-pub(super) fn content(store: &mut Store, url: &str, digests: &[RevisionId]) -> Result<(), String> {
+pub(crate) fn content(store: &mut Store, url: &str, digests: &[RevisionId]) -> Result<(), String> {
     let (root, manifest) =
         addressed(url).map_err(|failure| failure.message().unwrap_or_default().to_owned())?;
     let source =

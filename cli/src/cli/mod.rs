@@ -20,24 +20,20 @@ use historica::store::{
 use historica::working::{Pattern, Rule, SKIPPED_DIR, Scope};
 use historica::wrote::{self, Line, Statement};
 
-#[cfg(feature = "http")]
-mod ahead;
 mod arrange;
 mod blame;
-mod cache;
+pub(crate) mod cache;
 mod change_set;
 mod diff;
 #[cfg(feature = "dispatch")]
 mod dispatch;
-mod elsewhere;
+pub(crate) mod elsewhere;
 mod export;
-#[cfg(feature = "http")]
-mod fetch;
 mod offer;
 mod record;
-mod render;
+pub(crate) mod render;
 mod revert;
-mod target;
+pub(crate) mod target;
 mod update;
 
 /// What `historica help` prints, and what a usage error prints after itself.
@@ -451,9 +447,14 @@ pub fn run(arguments: impl IntoIterator<Item = String>) -> Result<u8, Failure> {
         "export" => export::export(&base, locate(&base)?, rest),
         "offer" => offer::offer(&base, rest),
         #[cfg(feature = "http")]
-        "fetch" => fetch::fetch(&base, rest),
+        "fetch" => crate::transport::fetch(&base, rest),
+        // Decision 0099: not a command a person types, so not in the usage
+        // text. It is what a command that finds content held elsewhere
+        // asks of the program that has the transport.
         #[cfg(feature = "http")]
-        "evict" => fetch::evict(&base, rest),
+        "fetch-content" => fetch_content(&base, rest),
+        #[cfg(feature = "http")]
+        "evict" => crate::transport::evict(&base, rest),
         #[cfg(not(feature = "http"))]
         "evict" => Err(Failure::usage(
             "this build of historica has no transport in it, so it cannot ask \
@@ -493,6 +494,56 @@ pub fn run(arguments: impl IntoIterator<Item = String>) -> Result<u8, Failure> {
             Err(failure)
         }
         done => done,
+    }
+}
+
+/// What `main` is, in either program this package builds.
+///
+/// Decision 0099: `historica` and `historica-fetch` are one command line, and
+/// differ in what [`crate::transport`] is. So the wording of a failure, and
+/// the name it is said under, are the same from both.
+pub fn main() -> std::process::ExitCode {
+    use std::process::ExitCode;
+    match run(env::args().skip(1)) {
+        Ok(code) => ExitCode::from(code),
+        Err(failure) => {
+            if let Some(message) = failure.message() {
+                eprintln!("historica: {message}");
+            }
+            if failure.wants_usage() {
+                eprintln!();
+                eprint!("{}", usage());
+            }
+            ExitCode::from(failure.code())
+        }
+    }
+}
+
+/// `fetch-content <url> <digest>...` — the content behind these digests, from
+/// the copy at this URL.
+///
+/// Decision 0099. [`elsewhere`] asks this of the program beside it, which
+/// reads the reason back from stderr, so a fetch that fails says why there
+/// with nothing in front of it and the code says that it failed.
+#[cfg(feature = "http")]
+fn fetch_content(base: &Path, rest: Vec<String>) -> Result<u8, Failure> {
+    let mut rest = rest.into_iter();
+    let url = rest
+        .next()
+        .ok_or_else(|| Failure::usage("`fetch-content` wants a URL"))?;
+    let digests = rest
+        .map(|word| {
+            word.parse::<historica::core::RevisionId>()
+                .map_err(|_| Failure::usage(format!("`{word}` is not a digest")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut store = cache::open(&locate(base)?)?;
+    match crate::transport::content(&mut store, &url, &digests) {
+        Ok(()) => Ok(0),
+        Err(because) => {
+            eprintln!("{because}");
+            Ok(1)
+        }
     }
 }
 
@@ -1886,7 +1937,7 @@ fn named(base: &Path, path: &str) -> PathBuf {
 /// only called `history` is passed over rather than opened and refused. The
 /// file is looked for, not read, which leaves a header from a future version
 /// to [`Store::open`] to say so in those words.
-fn locate(base: &Path) -> Result<PathBuf, Failure> {
+pub(crate) fn locate(base: &Path) -> Result<PathBuf, Failure> {
     let start = canonical(base)?;
     for directory in start.ancestors() {
         let candidate = directory.join(STORE_DIR);

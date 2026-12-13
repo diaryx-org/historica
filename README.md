@@ -108,6 +108,12 @@ libcurl in order to build code they had no way to call. A seam a caller has to
 know about is not a seam. So the transport sits in the package that has the
 command, and depending on the library costs a library.
 
+The command-line package installs a second program beside `historica`,
+`historica-fetch`, by decision 0099. It is the same command line with that
+HTTP stack linked into it, and `historica` starts it for `fetch`, `evict` and
+content a command finds held elsewhere, so that no other command loads a
+stack it does not use. A package that ships one ships both.
+
 Both build on stable Rust 1.88 or newer, which is the floor the `msrv` job
 holds them to, and both are MIT or Apache-2.0 at the reader's choice:
 [`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE).

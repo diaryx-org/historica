@@ -38,6 +38,23 @@ name = "historica"
 path = "src/main.rs"
 doc = false
 
+# Decision 0099. The same command line with the transport linked into it.
+# `historica` links none, so that no command but the ones asking a published
+# copy for something loads an HTTP stack to start, and it starts this one,
+# from beside itself, for `fetch`, `evict` and the content a command finds
+# held elsewhere. `cargo install historica-cli` installs both.
+#
+# Features are a package's and not a program's, so what separates the two is
+# which files each root names: `src/fetch_main.rs` takes `cli/fetch.rs` and
+# `cli/ahead.rs`, the only code that names `nyquest`, and `src/main.rs` takes
+# `sibling.rs` in their place. A program links the crates its code names, so
+# the first has the platform's stack in it and the second does not.
+[[bin]]
+name = "historica-fetch"
+path = "src/fetch_main.rs"
+doc = false
+required-features = ["http"]
+
 # `http` is decision 0057's transport: the platform's own HTTP stack, behind one
 # interface. On by default so that `cargo install historica-cli` fetches out of
 # the box, and off in one flag so the program still builds for a target with no

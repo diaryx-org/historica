@@ -12,21 +12,12 @@
 //! library's own words rather than picking an order.
 
 mod cli;
+// Decision 0099: this program links no transport. What needs one is handed
+// to `historica-fetch`, started from beside it.
+#[cfg(feature = "http")]
+#[path = "sibling.rs"]
+mod transport;
 
-use std::process::ExitCode;
-
-fn main() -> ExitCode {
-    match cli::run(std::env::args().skip(1)) {
-        Ok(code) => ExitCode::from(code),
-        Err(failure) => {
-            if let Some(message) = failure.message() {
-                eprintln!("historica: {message}");
-            }
-            if failure.wants_usage() {
-                eprintln!();
-                eprint!("{}", cli::usage());
-            }
-            ExitCode::from(failure.code())
-        }
-    }
+fn main() -> std::process::ExitCode {
+    cli::main()
 }
