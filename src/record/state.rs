@@ -62,6 +62,12 @@ pub enum StatedContent {
     },
     /// A link.
     Link(LinkTarget),
+    /// What the one parent holds, whatever its kind. Nothing is read or
+    /// stated about the content: a caller that knows a file did not change
+    /// says so rather than handing over the text to be diffed against
+    /// itself. Refused for a statement with other than one parent, and for
+    /// a file that parent does not hold.
+    Unchanged,
 }
 
 /// One revision, stated whole: who, when, on what, and the file set after it.
@@ -161,11 +167,30 @@ pub(super) fn plan_onto<F: Filesystem, C: Cache>(
             StatedContent::Lines(_) => Kind::Lines,
             StatedContent::Whole { .. } => Kind::Whole,
             StatedContent::Link(_) => Kind::Link,
+            // Whatever the parent holds, it holds still: a move or a mode
+            // is stated above, and there is nothing else to say.
+            StatedContent::Unchanged => {
+                if parents.len() != 1 {
+                    return Err(refused(
+                        file,
+                        "it is stated unchanged, which only one parent can say what from",
+                    ));
+                }
+                if was.is_none() {
+                    return Err(refused(
+                        file,
+                        "it is stated unchanged, and its parent does not hold it",
+                    ));
+                }
+                continue;
+            }
         };
         if was.is_some_and(|was| was.kind != kind) {
             return Err(refused(file, "a file's kind is fixed when it is added"));
         }
         match &is.content {
+            // Said above.
+            StatedContent::Unchanged => {}
             StatedContent::Link(target) => {
                 if was.and_then(|was| was.target.as_ref()) != Some(target) {
                     plan.links.insert(*file, target.clone());
