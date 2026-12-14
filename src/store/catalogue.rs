@@ -29,7 +29,7 @@
 //! the directory and never takes one from a host, is the command that holds a
 //! store to it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -271,6 +271,50 @@ pub(super) fn read<F: Filesystem + ?Sized, C: Cache + ?Sized>(
     root: &Path,
     cache: Option<&C>,
 ) -> Result<Pass, StoreError> {
+    pass(files, root, cache, None)
+}
+
+/// Catalogue `operations/` with nothing kept, reading the documents and
+/// placing each payload where its writer filed it.
+///
+/// `hints` is that filing: for a path under `operations/`, relative to the
+/// store, the digest the revision filed beside it states for the payload
+/// there (decisions 0016 and 0041). A payload at a hinted path is placed by
+/// its name and not read. That is the claim a held catalogue makes, *where a
+/// digest is*, and every reader already checks it by hashing what it finds
+/// (0049): a path that holds other bytes costs the search a misplaced
+/// digest always cost, never an answer. A payload no hint names is hashed
+/// here, so every file is placed, and every document is read and parsed as
+/// [`read`] reads it, because what forgets what is the claim nothing can
+/// check without reading.
+///
+/// One caller takes a placement without reading the file: `status`'s
+/// comparison of digests ([`super::Store::stated_digest`]), which asks only
+/// that the payload is placed. It took a held catalogue's word for that
+/// already, and takes a name's here. A payload damaged in place is `check`'s
+/// finding either way.
+///
+/// What comes back is a catalogue to look digests up in. It is marked as a
+/// held one is, since it cannot say what the whole of the directory holds,
+/// and it lists no `filings`.
+pub(super) fn read_hinted<F: Filesystem + ?Sized>(
+    files: &F,
+    root: &Path,
+    hints: &HashMap<OsString, RevisionId>,
+) -> Result<Pass, StoreError> {
+    pass(files, root, None::<&crate::cache::NoCache>, Some(hints))
+}
+
+fn pass<F: Filesystem + ?Sized, C: Cache + ?Sized>(
+    files: &F,
+    root: &Path,
+    cache: Option<&C>,
+    hints: Option<&HashMap<OsString, RevisionId>>,
+) -> Result<Pass, StoreError> {
+    debug_assert!(
+        cache.is_none() || hints.is_none(),
+        "a placement nothing hashed is not kept"
+    );
     // The directory as it stands, which is names and no contents. This is the
     // walk the store performed anyway, and it is what every belief below is
     // checked against.
@@ -306,11 +350,19 @@ pub(super) fn read<F: Filesystem + ?Sized, C: Cache + ?Sized>(
     let mut parsed: BTreeMap<RevisionId, OperationDocument> = BTreeMap::new();
     let mut resolutions: BTreeMap<RevisionId, ResolutionDocument> = BTreeMap::new();
     let mut filings: Vec<(RevisionId, Located)> = Vec::new();
+    // The digest a hint places at a path, which is believed and not read.
+    let hinted = |path: &Path| {
+        let relative = path.strip_prefix(root).ok()?;
+        hints?.get(relative.as_os_str()).copied()
+    };
+    // The digests placed by a hint alone, so that a file hashed to the same
+    // digest is the one a lookup is sent to.
+    let mut unread: BTreeSet<RevisionId> = BTreeSet::new();
     // Reconciliation skips known paths. Only batch a fresh pass.
     let mut batch = if held.is_empty() && here.len() >= 64 {
         let payloads: Vec<_> = here
             .iter()
-            .filter(|p| !claims(p, &OPERATION_SUFFIXES))
+            .filter(|p| !claims(p, &OPERATION_SUFFIXES) && hinted(p).is_none())
             .map(PathBuf::as_path)
             .collect();
         files.digest_batch(&payloads).map(Vec::into_iter)
@@ -323,6 +375,10 @@ pub(super) fn read<F: Filesystem + ?Sized, C: Cache + ?Sized>(
             Err(_) => path.clone(),
         };
         let document = claims(&path, &OPERATION_SUFFIXES);
+        let hint = match document {
+            true => None,
+            false => hints.and_then(|hints| hints.get(relative.as_os_str()).copied()),
+        };
         // A path the catalogue already accounted for is taken as it stands.
         // A path it did not is read: it is new to this store, or the
         // catalogue is one this version does not understand, and either way
@@ -335,6 +391,13 @@ pub(super) fn read<F: Filesystem + ?Sized, C: Cache + ?Sized>(
             // A payload has no grammar to read: what this pass wants of it is
             // its digest, and decision 0043 takes that in pieces rather than
             // holding a photograph to hash it.
+            None if !document && hint.is_some() => {
+                let id = hint.expect("just asked");
+                if !catalogue.at.contains_key(&id) {
+                    unread.insert(id);
+                }
+                (id, None)
+            }
             None if !document => {
                 let id = batch
                     .as_mut()
@@ -393,12 +456,22 @@ pub(super) fn read<F: Filesystem + ?Sized, C: Cache + ?Sized>(
         };
         // Every file, at the path it is at. What is lost below is only lost to
         // the lookup, which wants one address per digest and is right to.
-        filings.push((id, filed.clone()));
+        // A hinted pass is a lookup's alone, and lists nothing.
+        if hints.is_none() {
+            filings.push((id, filed.clone()));
+        }
         // Sorted by `walk`, so a duplicate resolves to the same path on every
-        // replica: the first one found keeps the entry.
-        catalogue.at.entry(id).or_insert(filed);
+        // replica: the first one found keeps the entry. A file that was read
+        // takes the entry from one a hint placed, since only one of the two
+        // is known to hold the digest.
+        if hint.is_none() && unread.remove(&id) {
+            catalogue.at.insert(id, filed);
+        } else {
+            catalogue.at.entry(id).or_insert(filed);
+        }
     }
     catalogue.index();
+    catalogue.kept = hints.is_some();
 
     // A kept state is named by the digest of the file it holds, which
     // is the digest the unredacted document states, so a reader takes it

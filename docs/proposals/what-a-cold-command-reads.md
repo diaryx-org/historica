@@ -3,7 +3,7 @@ title: What a cold command reads
 part_of: '[Proposals](/docs/proposals/proposals.md)'
 status: implemented
 created: 2026-12-03
-updated: 2026-12-03
+updated: 2026-12-14
 description: 'With caching left to the host, the speed that counts is the library opened with nothing kept. A cold command reads every revision and, for any content question, every operations document, so that it can find one by digest. A document can be looked for where its writer filed it and believed by its hash, and `log` can parse what it prints. A graph index is the wrong answer to this.'
 ---
 
@@ -31,6 +31,20 @@ What was built, against the body below:
   questions still read the whole directory, so a hint would save nothing
   without weakening 0014's guarantee. It would work only if forgetting
   documents had one known place in the format.
+- **Change 1 is built for payloads**, 2026-12-14, which is open question 3.
+  The objection above is about documents. A payload forgets nothing and is
+  never parsed, so with nothing kept the pass reads every document as
+  before and places each payload at the path its revision filed it under,
+  `operations/<month>/<stem>/<path>`, without reading it. A reader hashes
+  what it finds there, and other bytes at that path cost the search a
+  misplaced digest always cost. Only a payload stated by the revision that
+  adds its file has such a path; one restated later, renamed, or parted
+  from a colliding name is hashed as before. `check` reads every payload,
+  and so does a store with a cache, since a kept catalogue is believed by
+  the next pass. `status` compares digests on a placement nothing hashed,
+  as it already did on a kept catalogue's. On 1,000 files of 400 lines and
+  20 edits, with no cache, `cat` went from 5.2 ms to 2.6 and `status` from
+  10.4 to 7.6.
 - **Change 2 is built as proposed**: opening takes no stamps without a
   cache. 7,007 `statx` calls fell to 3,505 at 3,500 revisions.
 - **Change 3 is built**, and found a larger cost behind it:

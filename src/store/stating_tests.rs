@@ -319,3 +319,127 @@ fn batch_hashing_preserves_order_and_reports_errors_in_place() {
         );
     }
 }
+
+/// The file under `operations/` whose bytes are `content`, found by reading.
+fn filed_holding(root: &Path, content: &[u8]) -> PathBuf {
+    super::payload_files(&Disk, root)
+        .expect("a walk")
+        .into_iter()
+        .find(|path| Disk.read(path).expect("a payload") == content)
+        .expect("a payload holding those bytes")
+}
+
+/// With nothing kept, a payload is looked for where its writer filed it and
+/// believed by the hash of what is read there, so a hint that is wrong costs
+/// the search and never the answer.
+#[test]
+fn a_payload_is_placed_where_its_writer_filed_it() {
+    let folder = Scratch::new("hinted");
+    let mut store = Store::init(folder.join("history")).unwrap();
+    std::fs::write(folder.join("one.md"), "one\n").unwrap();
+    std::fs::write(folder.join("two.md"), "two\n").unwrap();
+    std::fs::create_dir(folder.join("deep")).unwrap();
+    std::fs::write(folder.join("deep/three.md"), "three\n").unwrap();
+    recorded(&mut store, &folder, vec![], "root");
+    let root = store.root().to_path_buf();
+    let [one, two, three] = [&b"one\n"[..], b"two\n", b"three\n"].map(crate::format::digest);
+    let at_one = filed_holding(&root, b"one\n");
+    let at_two = filed_holding(&root, b"two\n");
+
+    // Every payload has a hint, at the path it is at.
+    let store = Store::open(&root).unwrap();
+    let hints = store.payload_hints();
+    assert_eq!(hints.len(), 3);
+    for (id, content) in [(one, &b"one\n"[..]), (two, b"two\n"), (three, b"three\n")] {
+        let filed = store.catalogue().unwrap().at(&id).expect("placed");
+        assert_eq!(hints.get(filed.path.as_os_str()), Some(&id));
+        assert_eq!(store.payload(&id).unwrap().as_deref(), Some(content));
+    }
+
+    // Other bytes at a hinted path are placed by the name and refused by the
+    // hash. `check`'s store reads the file and never places them.
+    std::fs::write(&at_one, "not one\n").unwrap();
+    let store = Store::open(&root).unwrap();
+    assert!(store.catalogue().unwrap().at(&one).is_some());
+    assert_eq!(store.payload(&one).unwrap(), None);
+    assert_eq!(store.payload(&two).unwrap().as_deref(), Some(&b"two\n"[..]));
+    let reading = Store::open(&root).unwrap().reading_everything();
+    assert!(reading.catalogue().unwrap().at(&one).is_none());
+
+    // The bytes filed somewhere no hint names are found by hashing, and take
+    // the entry from the path that only claimed them.
+    let moved = root.join(super::OPERATIONS_DIR).join("zz elsewhere");
+    std::fs::write(&moved, "one\n").unwrap();
+    let store = Store::open(&root).unwrap();
+    assert_eq!(
+        root.join(store.catalogue().unwrap().at(&one).unwrap().path),
+        moved
+    );
+    assert_eq!(store.payload(&one).unwrap().as_deref(), Some(&b"one\n"[..]));
+
+    // A payload renamed has no hint and is found as it always was.
+    let renamed = at_two.with_file_name("renamed");
+    Disk.rename(&at_two, &renamed).unwrap();
+    let store = Store::open(&root).unwrap();
+    assert_eq!(
+        root.join(store.catalogue().unwrap().at(&two).unwrap().path),
+        renamed
+    );
+    assert_eq!(store.payload(&two).unwrap().as_deref(), Some(&b"two\n"[..]));
+}
+
+/// A stand-in beside a payload is found whether the directory was asked for
+/// one name or listed whole, and a listing does not outlive a stand-in this
+/// store writes.
+#[test]
+fn a_stand_in_beside_a_payload_is_found_in_a_listed_directory() {
+    let folder = Scratch::new("listed");
+    let mut store = Store::init(folder.join("history")).unwrap();
+    let names: Vec<String> = (0..8).map(|at| format!("f{at}.md")).collect();
+    for name in &names {
+        std::fs::write(folder.join(name), format!("{name}\n")).unwrap();
+    }
+    recorded(&mut store, &folder, vec![], "root");
+    let root = store.root().to_path_buf();
+    let digest_of = |name: &str| crate::format::digest(format!("{name}\n").as_bytes());
+    let stand_in = |name: &str| {
+        let forgotten = crate::format::ForgottenPayload {
+            forgets: digest_of(name),
+            length: name.len() + 1,
+        };
+        let mut beside = filed_holding(&root, format!("{name}\n").as_bytes()).into_os_string();
+        beside.push(super::OPERATION_SUFFIX);
+        (forgotten, PathBuf::from(beside))
+    };
+    // One a sync brought, beside the last payload asked about.
+    let (forgotten, beside) = stand_in("f7.md");
+    std::fs::write(&beside, forgotten.write()).unwrap();
+
+    let mut store = Store::open(&root).unwrap();
+    for name in &names[..7] {
+        assert!(store.payload(&digest_of(name)).unwrap().is_some(), "{name}");
+    }
+    assert!(
+        store
+            .read
+            .borrow()
+            .looked
+            .values()
+            .any(|looked| matches!(looked, super::Looked::Listed(_))),
+        "seven lookups in one directory list it"
+    );
+    assert_eq!(store.payload(&digest_of("f7.md")).unwrap(), None);
+
+    // One this store writes after the listing was taken.
+    let (forgotten, beside) = stand_in("f0.md");
+    let name = beside
+        .strip_prefix(root.join(super::OPERATIONS_DIR))
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    store
+        .insert_forgotten_payload_at(&forgotten, &name)
+        .unwrap();
+    assert_eq!(store.payload(&digest_of("f0.md")).unwrap(), None);
+}

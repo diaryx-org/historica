@@ -49,7 +49,7 @@
 //! finding and not a failure to open.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -66,6 +66,7 @@ use crate::format::{
 use crate::diff;
 use crate::fs::{self, Disk, Entry, Filesystem, read_to_string};
 use crate::merge::{self, Merged};
+use crate::naming;
 use crate::replay::{self, ReplayError, State};
 use crate::tree::{self, Kind, MergedTree, Stater, Tree, TreeError};
 use crate::working::{MalformedSkip, Rule, SKIPPED_DIR, Skipped};
@@ -1385,6 +1386,10 @@ pub struct Store<F = Disk, C = NoCache> {
     /// A host running without caches may still need to purge earlier
     /// materialisations when it destroys content.
     cleanup: Option<C>,
+    /// Whether this store reads every file it is asked about, believing
+    /// nothing about one from its name. [`Store::reading_everything`] sets
+    /// it, for `check`.
+    everything: bool,
     /// Whether a writer has filed something the catalogue a host keeps does
     /// not name yet. Decision 0077: set by the writers, cleared by
     /// [`Store::keep_catalogue`].
@@ -1472,7 +1477,28 @@ struct Read {
     /// What [`Store::holds_payload`] answered, having hashed the file, so
     /// that a command asking of one payload twice hashes it once.
     held: BTreeMap<RevisionId, bool>,
+    /// The directories [`Store::forgotten_beside`] has looked in, so that a
+    /// command asking beside every payload of one revision lists that
+    /// revision's directory once.
+    looked: HashMap<PathBuf, Looked>,
 }
+
+/// What is known of one directory a payload's stand-in was looked for in.
+#[derive(Debug, Clone)]
+enum Looked {
+    /// How many names were asked of it, one lookup each.
+    Asked(u8),
+    /// The files it holds, by name, as one listing found them.
+    Listed(HashSet<std::ffi::OsString>),
+}
+
+/// How many lookups one directory is given before it is listed whole.
+///
+/// A `cat` of one file asks beside one payload, and listing a directory of
+/// thousands for it would cost more than the lookup. A `status` asks beside
+/// every payload a revision brought, and there the listing is one read where
+/// the lookups were one each.
+const LISTED_AFTER: u8 = 4;
 
 /// File states held in memory, by the digest of their bytes, up to
 /// [`STATES_HELD`] bytes of them.
@@ -1526,6 +1552,7 @@ impl Read {
         self.absent.clear();
         self.beside.clear();
         self.held.clear();
+        self.looked.clear();
     }
 }
 
@@ -1787,6 +1814,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             scanned: Cell::new(false),
             cache,
             cleanup: None,
+            everything: false,
             unkept: Cell::new(false),
             names,
             skipped,
@@ -1802,6 +1830,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// the one that must not believe anything.
     pub fn reading_everything(mut self) -> Self {
         self.cache = None;
+        self.everything = true;
         self.forget_catalogue();
         self
     }
@@ -1947,7 +1976,15 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             self.read_the_top(&mut catalogue, cache)?;
             return Ok(self.catalogue.get_or_init(|| catalogue));
         }
-        let pass = catalogue::read(&self.files, &self.root, self.cache.as_ref())?;
+        // With nothing kept, a payload is placed where its writer filed it
+        // and not read to be found. `check` reads every one, and so does a
+        // store with somewhere to keep the catalogue, since what is kept is
+        // believed by the next pass about every path it names.
+        let pass = if self.cache.is_none() && !self.everything {
+            catalogue::read_hinted(&self.files, &self.root, &self.payload_hints())?
+        } else {
+            catalogue::read(&self.files, &self.root, self.cache.as_ref())?
+        };
         // Whatever cataloguing had to parse is already the answer to a
         // question this store is about to be asked, so it is kept rather than
         // dropped and read again.
@@ -1958,6 +1995,57 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         // Empty, because nothing above could have filled it: `read` takes
         // `&self.files` and cannot re-enter.
         Ok(self.catalogue.get_or_init(|| pass.catalogue))
+    }
+
+    /// Where each payload's writer filed it, by path relative to the store.
+    ///
+    /// Decisions 0016 and 0041: a revision at `revisions/<month>/<stem>.rev.txt`
+    /// files what it brings under `operations/<month>/<stem>/`, at the path
+    /// each file had. A revision that adds a file states that path beside the
+    /// payload's digest, so the path a `text` or `bytes` line's payload was
+    /// written to is known from the revision alone, as [`naming::scrubbed`]
+    /// spells it. A payload restated for a file an earlier revision added has
+    /// no path here and no hint. Neither has one [`naming::filed`] gave
+    /// another name, to part it from a file it would have met: the plain
+    /// name is then a directory, a document, or nothing at all, and never a
+    /// payload. Both are found by hashing, as before.
+    ///
+    /// A hint is where to look and never what is there. Two revisions that
+    /// would file different bytes at one path do not happen, since a stem is
+    /// one revision's, and where a store was rearranged into such a state the
+    /// later claim stands and the reader's hash refuses it.
+    ///
+    /// Keyed by the path as the walk spells it, which compares as bytes.
+    fn payload_hints(&self) -> HashMap<std::ffi::OsString, RevisionId> {
+        let revisions = self.root.join(REVISIONS_DIR);
+        let mut hints = HashMap::new();
+        for held in self.documents.values() {
+            let Ok(document) = held.whole() else {
+                continue;
+            };
+            if document.text.is_empty() && document.bytes.is_empty() {
+                continue;
+            }
+            let Some(stem) = held
+                .file
+                .strip_prefix(&revisions)
+                .ok()
+                .and_then(Path::to_str)
+                .and_then(|file| file.strip_suffix(REVISION_SUFFIX))
+            else {
+                continue;
+            };
+            let directory = Path::new(OPERATIONS_DIR).join(stem);
+            for (file, payload) in document.text.iter().chain(&document.bytes) {
+                if let Some(path) = document.added.get(file) {
+                    hints.insert(
+                        within(&directory, &naming::scrubbed(path)).into_os_string(),
+                        *payload,
+                    );
+                }
+            }
+        }
+        hints
     }
 
     /// Read what sits at the top of `operations/` under a digest the held
@@ -2762,10 +2850,8 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         let mut beside = path.as_os_str().to_owned();
         beside.push(OPERATION_SUFFIX);
         let beside = PathBuf::from(beside);
-        match self.files.look(&beside) {
-            Ok(Some(fs::Kind::File)) => {}
-            Ok(_) => return Ok(false),
-            Err(error) => return Err(StoreError::io(&beside, error)),
+        if !self.file_stands_at(&beside)? {
+            return Ok(false);
         }
         let bytes = match self.files.read(&beside) {
             Ok(bytes) => bytes,
@@ -2786,6 +2872,57 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         read.forgotten.insert(found, document);
         read.beside.insert(*id, found);
         Ok(true)
+    }
+
+    /// Whether a file stands at `path`, for [`Store::forgotten_beside`].
+    ///
+    /// Asked of the directory one name at a time until [`LISTED_AFTER`] of
+    /// them have been asked, and of one listing of it from then on. The
+    /// listing is names and kinds, taken once and held until this store
+    /// writes or destroys something there, so the answer is the directory's
+    /// either way and only how many times it was asked differs.
+    fn file_stands_at(&self, path: &Path) -> Result<bool, StoreError> {
+        let look = || match self.files.look(path) {
+            Ok(kind) => Ok(kind == Some(fs::Kind::File)),
+            Err(error) => Err(StoreError::io(path, error)),
+        };
+        let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+            return look();
+        };
+        {
+            let mut read = self.read.borrow_mut();
+            match read.looked.get_mut(directory) {
+                Some(Looked::Listed(names)) => return Ok(names.contains(name)),
+                Some(Looked::Asked(asked)) if *asked < LISTED_AFTER => {
+                    *asked += 1;
+                    drop(read);
+                    return look();
+                }
+                Some(Looked::Asked(_)) => {}
+                None => {
+                    read.looked
+                        .insert(directory.to_path_buf(), Looked::Asked(1));
+                    drop(read);
+                    return look();
+                }
+            }
+        }
+        let names: HashSet<_> = match self.files.entries(directory) {
+            Ok(entries) => entries
+                .into_iter()
+                .filter(|entry| entry.kind == fs::Kind::File)
+                .filter_map(|entry| entry.path.file_name().map(ToOwned::to_owned))
+                .collect(),
+            // A directory that will not list is asked one name at a time, as
+            // before, and says of each what it always said.
+            Err(_) => return look(),
+        };
+        let stands = names.contains(name);
+        self.read
+            .borrow_mut()
+            .looked
+            .insert(directory.to_path_buf(), Looked::Listed(names));
+        Ok(stands)
     }
 
     /// Which file holds one payload's bytes, verified, whatever forgets them.
@@ -4706,7 +4843,11 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         write_once(&self.files, &path, &bytes)?;
         let filed = self.located(&path, Some(document.forgets));
         self.catalogue_to_add()?.insert(id, filed);
-        self.read.borrow_mut().forgotten.insert(id, *document);
+        let mut read = self.read.borrow_mut();
+        read.forgotten.insert(id, *document);
+        // A stand-in is what a listing is asked about, and this one is new.
+        read.looked.clear();
+        drop(read);
         Ok(id)
     }
 

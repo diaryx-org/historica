@@ -868,6 +868,9 @@ pub(crate) fn plan_at<F: Filesystem, G: Filesystem, C: Cache>(
 
     let recorded = RecordedBytes::over(store, overwrite);
     let mut update = Update::default();
+    // Every placed path is compared by digest below, so a folder with many
+    // files nothing has hashed is hashed together where that is offered.
+    working.prepare_digests(|path| placed.contains_key(path));
     // The paths left without a file for want of bytes, by those bytes, which
     // a file the folder holds somewhere else may be moved to.
     let mut absent: BTreeMap<RevisionId, Vec<String>> = BTreeMap::new();
@@ -953,7 +956,7 @@ pub(crate) fn plan_at<F: Filesystem, G: Filesystem, C: Cache>(
         if entry.kind == Kind::Lines
             && working.holds(path)
             && let Some(stated) = store.stated_digest(target, file)?
-            && working.reread_digest(path)? == stated
+            && working.digest(path)? == stated
         {
             match working.executable(path)?.map(Mode::of) {
                 Some(mode) if mode != entry.mode => update.modes.push(Chmod {
@@ -1019,7 +1022,14 @@ pub(crate) fn plan_at<F: Filesystem, G: Filesystem, C: Cache>(
             // The folder's copy is compared by digest, whichever kind it is:
             // decision 0043's question, and the one thing both sides of it
             // already have.
-            let held = working.reread_digest(path)?;
+            // A file kept is a file nothing is done to, so what the folder is
+            // believed to hold answers for it, as it does for `status`. One
+            // that differs is about to be written over, removed or refused,
+            // and is read again before any of those is planned on it.
+            let mut held = working.digest(path)?;
+            if held != wanted.digest() {
+                held = working.reread_digest(path)?;
+            }
             let held_mode = working.executable(path)?.map(Mode::of);
             if held == wanted.digest() {
                 // The folder holds the bytes the target names, whether or not
