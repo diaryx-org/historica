@@ -1477,6 +1477,9 @@ struct Read {
     /// What [`Store::holds_payload`] answered, having hashed the file, so
     /// that a command asking of one payload twice hashes it once.
     held: BTreeMap<RevisionId, bool>,
+    /// The payloads a name placed whose file turned out to hold other bytes,
+    /// once [`Store::misplaced`] has hashed them all. `None` until it has.
+    misplaced: Option<BTreeSet<RevisionId>>,
     /// The directories [`Store::forgotten_beside`] has looked in, so that a
     /// command asking beside every payload of one revision lists that
     /// revision's directory once.
@@ -1552,6 +1555,7 @@ impl Read {
         self.absent.clear();
         self.beside.clear();
         self.held.clear();
+        self.misplaced = None;
         self.looked.clear();
     }
 }
@@ -3475,6 +3479,11 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         let Some(filed) = catalogue.at(&payload).filter(|filed| !filed.document) else {
             return Ok(None);
         };
+        // Placed by its name, with nothing kept: the comparison stands on
+        // the bytes being here, so they are hashed before it is made.
+        if catalogue.is_unread(&payload) && self.misplaced(catalogue).contains(&payload) {
+            return Ok(None);
+        }
         if self
             .forgotten_beside(&payload, &self.root.join(&filed.path))
             .map_err(MaterialiseError::unreadable)?
@@ -3482,6 +3491,41 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             return Ok(None);
         }
         Ok(Some(payload))
+    }
+
+    /// Whether a payload the catalogue placed by its name alone is not at
+    /// that name after all.
+    ///
+    /// Every such payload is hashed the first time this is asked, together
+    /// where the filesystem offers it, and the answer is held for the rest of
+    /// the command. That is what the pass paid before it took a name's word,
+    /// and it is paid here by the one caller that reads no payload itself:
+    /// a `status` asks this of every file an import brought. A file that will
+    /// not read is not the payload either.
+    fn misplaced(&self, catalogue: &Catalogue) -> std::cell::Ref<'_, BTreeSet<RevisionId>> {
+        if self.read.borrow().misplaced.is_none() {
+            let (ids, paths): (Vec<RevisionId>, Vec<PathBuf>) = catalogue
+                .unread()
+                .map(|(id, path)| (*id, self.root.join(path)))
+                .unzip();
+            let borrowed: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+            let found = self.files.digest_batch(&borrowed).unwrap_or_else(|| {
+                borrowed
+                    .iter()
+                    .map(|path| crate::fs::digest_of(&self.files, path))
+                    .collect()
+            });
+            let misplaced = ids
+                .into_iter()
+                .zip(found)
+                .filter(|(id, found)| found.as_ref().ok() != Some(id))
+                .map(|(id, _)| id)
+                .collect();
+            self.read.borrow_mut().misplaced = Some(misplaced);
+        }
+        std::cell::Ref::map(self.read.borrow(), |read| {
+            read.misplaced.as_ref().expect("just hashed")
+        })
     }
 
     /// The file set at `head`.

@@ -341,6 +341,14 @@ fn a_payload_is_placed_where_its_writer_filed_it() {
     std::fs::create_dir(folder.join("deep")).unwrap();
     std::fs::write(folder.join("deep/three.md"), "three\n").unwrap();
     recorded(&mut store, &folder, vec![], "root");
+    let head = *store.history().tips().iter().next().expect("a head");
+    let file_one = store
+        .tree(&head)
+        .unwrap()
+        .entries()
+        .find(|(_, entry)| entry.path == "one.md")
+        .map(|(file, _)| *file)
+        .expect("one.md");
     let root = store.root().to_path_buf();
     let [one, two, three] = [&b"one\n"[..], b"two\n", b"three\n"].map(crate::format::digest);
     let at_one = filed_holding(&root, b"one\n");
@@ -355,6 +363,7 @@ fn a_payload_is_placed_where_its_writer_filed_it() {
         assert_eq!(hints.get(filed.path.as_os_str()), Some(&id));
         assert_eq!(store.payload(&id).unwrap().as_deref(), Some(content));
     }
+    assert_eq!(store.stated_digest(&head, &file_one).unwrap(), Some(one));
 
     // Other bytes at a hinted path are placed by the name and refused by the
     // hash. `check`'s store reads the file and never places them.
@@ -362,6 +371,8 @@ fn a_payload_is_placed_where_its_writer_filed_it() {
     let store = Store::open(&root).unwrap();
     assert!(store.catalogue().unwrap().at(&one).is_some());
     assert_eq!(store.payload(&one).unwrap(), None);
+    // And the comparison `status` makes does not stand on the name.
+    assert_eq!(store.stated_digest(&head, &file_one).unwrap(), None);
     assert_eq!(store.payload(&two).unwrap().as_deref(), Some(&b"two\n"[..]));
     let reading = Store::open(&root).unwrap().reading_everything();
     assert!(reading.catalogue().unwrap().at(&one).is_none());

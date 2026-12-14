@@ -74,9 +74,23 @@ pub(super) struct Catalogue {
     /// what, and never about what the whole of the directory holds: that is
     /// the question a pass answers.
     kept: bool,
+    /// The digests a hint placed and nothing has read ([`read_hinted`]).
+    unread: BTreeSet<RevisionId>,
 }
 
 impl Catalogue {
+    /// Where the payloads a name alone placed are, by digest.
+    pub(super) fn unread(&self) -> impl Iterator<Item = (&RevisionId, &Path)> {
+        self.unread
+            .iter()
+            .filter_map(|id| Some((id, self.at.get(id)?.path.as_path())))
+    }
+
+    /// Whether this digest was placed by a name alone.
+    pub(super) fn is_unread(&self, id: &RevisionId) -> bool {
+        self.unread.contains(id)
+    }
+
     /// Where the bytes with this digest are, if this store holds them.
     pub(super) fn at(&self, id: &RevisionId) -> Option<Located> {
         self.at.get(id).cloned()
@@ -124,11 +138,13 @@ impl Catalogue {
                 standing.push(id);
             }
         }
+        self.unread.remove(&id);
         self.at.insert(id, filed);
     }
 
     /// Let go of one file, and of the index entry standing for it.
     pub(super) fn remove(&mut self, id: &RevisionId) -> Option<Located> {
+        self.unread.remove(id);
         let filed = self.at.remove(id)?;
         if let Some(target) = filed.forgets
             && let Some(standing) = self.forgetting.get_mut(&target)
@@ -288,11 +304,11 @@ pub(super) fn read<F: Filesystem + ?Sized, C: Cache + ?Sized>(
 /// [`read`] reads it, because what forgets what is the claim nothing can
 /// check without reading.
 ///
-/// One caller takes a placement without reading the file: `status`'s
-/// comparison of digests ([`super::Store::stated_digest`]), which asks only
-/// that the payload is placed. It took a held catalogue's word for that
-/// already, and takes a name's here. A payload damaged in place is `check`'s
-/// finding either way.
+/// One caller takes a placement without reading the file it names:
+/// `status`'s comparison of digests ([`super::Store::stated_digest`]), which
+/// asks only that the payload is placed. A name is not enough for that, so
+/// the digests placed by one are handed back ([`Catalogue::unread`]) and that
+/// caller hashes them first.
 ///
 /// What comes back is a catalogue to look digests up in. It is marked as a
 /// held one is, since it cannot say what the whole of the directory holds,
@@ -472,6 +488,7 @@ fn pass<F: Filesystem + ?Sized, C: Cache + ?Sized>(
     }
     catalogue.index();
     catalogue.kept = hints.is_some();
+    catalogue.unread = unread;
 
     // A kept state is named by the digest of the file it holds, which
     // is the digest the unredacted document states, so a reader takes it
