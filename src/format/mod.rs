@@ -825,10 +825,10 @@ fn repeatable(rank: u8) -> bool {
 }
 
 /// One header line, kept with its position so an error can name it.
-struct Header {
+struct Header<'a> {
     at: usize,
-    key: String,
-    value: String,
+    key: &'a str,
+    value: &'a str,
 }
 
 /// A cursor over a document's lines, shared by the format's two parsers.
@@ -954,7 +954,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Read the header block, then take the message verbatim to the last byte.
-    fn headers_and_message(&mut self) -> Result<(Vec<Header>, String), ParseError> {
+    fn headers_and_message(&mut self) -> Result<(Vec<Header<'a>>, String), ParseError> {
         let mut headers = Vec::new();
         while let Some((line, terminated)) = self.next_line() {
             let at = self.lines.line;
@@ -971,18 +971,14 @@ impl<'a> Parser<'a> {
                 return Err(ParseError::new(at, ParseErrorKind::UnterminatedLine));
             }
             let (key, value) = split_header(line, at)?;
-            headers.push(Header {
-                at,
-                key: key.to_owned(),
-                value: value.to_owned(),
-            });
+            headers.push(Header { at, key, value });
         }
         Ok((headers, String::new()))
     }
 
     fn assemble(
         self,
-        headers: Vec<Header>,
+        headers: Vec<Header<'a>>,
         message: String,
     ) -> Result<RevisionDocument, ParseError> {
         let mut change: Option<ChangeId> = None;
@@ -1003,43 +999,37 @@ impl<'a> Parser<'a> {
         let mut links: BTreeMap<FileId, LinkTarget> = BTreeMap::new();
         let mut extensions: BTreeMap<String, String> = BTreeMap::new();
 
-        let mut previous: Option<(u8, String, String)> = None;
+        let mut previous: Option<(u8, &str, &str)> = None;
 
         for Header { at, key, value } in headers {
-            let Some(this_rank) = rank(&key) else {
+            let Some(this_rank) = rank(key) else {
                 return Err(ParseError::new(
                     at,
-                    ParseErrorKind::UnknownHeader { key: key.clone() },
+                    ParseErrorKind::UnknownHeader {
+                        key: key.to_owned(),
+                    },
                 ));
             };
 
-            check_order(
-                previous
-                    .as_ref()
-                    .map(|(rank, key, value)| (*rank, key.as_str(), value.as_str())),
-                this_rank,
-                &key,
-                &value,
-                at,
-            )?;
-            previous = Some((this_rank, key.clone(), value.clone()));
+            check_order(previous, this_rank, key, value, at)?;
+            previous = Some((this_rank, key, value));
 
-            match key.as_str() {
-                "change" => change = Some(parse_change_id(&value, at)?),
+            match key {
+                "change" => change = Some(parse_change_id(value, at)?),
                 "parent" => {
-                    parents.insert(parse_digest(&value, at, "parent")?);
+                    parents.insert(parse_digest(value, at, "parent")?);
                 }
                 "supersedes" => {
-                    supersedes.insert(parse_digest(&value, at, "supersedes")?);
+                    supersedes.insert(parse_digest(value, at, "supersedes")?);
                 }
-                "author" => author = Some(value),
-                "when" => when = Some(Timestamp::parse(&value, at)?),
-                "revised-by" => revised_by = Some(value),
-                "revised" => revised = Some(Timestamp::parse(&value, at)?),
+                "author" => author = Some(value.to_owned()),
+                "when" => when = Some(Timestamp::parse(value, at)?),
+                "revised-by" => revised_by = Some(value.to_owned()),
+                "revised" => revised = Some(Timestamp::parse(value, at)?),
                 "add" | "move" => {
                     let adding = key == "add";
                     let key = if adding { "add" } else { "move" };
-                    let (file, path) = split_entry(&value, at, key)?;
+                    let (file, path) = split_entry(value, at, key)?;
                     let file = parse_file_id(file, at)?;
                     let path = parse_path(path, at)?;
                     let seen = if adding {
@@ -1058,7 +1048,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 "mode" => {
-                    let (file, spelling) = split_entry(&value, at, "mode")?;
+                    let (file, spelling) = split_entry(value, at, "mode")?;
                     let file = parse_file_id(file, at)?;
                     let mode = match spelling {
                         "plain" => Mode::Plain,
@@ -1083,7 +1073,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 "drop" => {
-                    let file = parse_file_id(&value, at)?;
+                    let file = parse_file_id(value, at)?;
                     if !dropped.insert(file) {
                         return Err(ParseError::new(
                             at,
@@ -1095,12 +1085,12 @@ impl<'a> Parser<'a> {
                     }
                 }
                 "edit" | "text" | "bytes" => {
-                    let key: &'static str = match key.as_str() {
+                    let key: &'static str = match key {
                         "edit" => "edit",
                         "text" => "text",
                         _ => "bytes",
                     };
-                    let (file, named) = split_entry(&value, at, key)?;
+                    let (file, named) = split_entry(value, at, key)?;
                     let file = parse_file_id(file, at)?;
                     // Decision 0083: a payload stated whole may say how big it
                     // is, as a third word. Only `bytes` has one; on `edit` and
@@ -1129,7 +1119,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 "link" => {
-                    let (file, target) = split_entry(&value, at, "link")?;
+                    let (file, target) = split_entry(value, at, "link")?;
                     let file = parse_file_id(file, at)?;
                     // Decision 0040: the target is the rest of the line, so a
                     // target holding a space is a target rather than a
@@ -1150,7 +1140,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 _ => {
-                    extensions.insert(key, value);
+                    extensions.insert(key.to_owned(), value.to_owned());
                 }
             }
         }

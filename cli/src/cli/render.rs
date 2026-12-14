@@ -904,13 +904,12 @@ pub(super) fn abbreviations<T: Copy + Ord + Display>(
     ids: impl IntoIterator<Item = T>,
     floor: usize,
 ) -> BTreeMap<T, String> {
-    let mut spellings: Vec<(String, T)> = ids
+    let spellings: Vec<(String, T)> = ids
         .into_iter()
         .map(|id| (id.to_string(), id))
         .collect::<BTreeMap<_, _>>()
         .into_iter()
         .collect();
-    spellings.sort();
 
     let mut out = BTreeMap::new();
     for (index, (spelling, id)) in spellings.iter().enumerate() {

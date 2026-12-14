@@ -132,7 +132,7 @@ impl<F: Filesystem> Directory<F> {
     /// Replace one file, and say nothing about whether it worked.
     fn keep(&self, name: &str, bytes: &[u8]) {
         let _ = self.files.create_directory(&self.path);
-        let _ = self.files.write(&self.path.join(name), bytes);
+        let _ = self.files.write_cache(&self.path.join(name), bytes);
     }
 }
 

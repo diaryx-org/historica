@@ -121,7 +121,9 @@ impl Shape {
 }
 
 pub fn usage() -> String {
-    "usage: cargo xtask bench [files=N] [revisions=N] [lines=N] [runs=N]\n\n  \
+    "usage: cargo xtask bench [--git] [--no-cache] [files=N] [revisions=N] [lines=N] [runs=N]\n\n  \
+     --no-cache      disable Historica cache reads and writes throughout\n  \
+     --git           compare with Git on the same generated history\n  \
      files=30        how many files the store holds\n  \
      revisions=120   how many rounds of edits to record\n  \
      lines=400       how many lines each file starts with\n  \
@@ -133,7 +135,14 @@ pub fn usage() -> String {
 
 /// Build the binary, build a store with it, and time the reading commands.
 pub fn bench(sh: &Sh, args: &[&str]) -> Result<()> {
-    let shape = Shape::parse(args)?;
+    let disabled = args.contains(&"--no-cache");
+    let compare = args.contains(&"--git");
+    let settings: Vec<_> = args
+        .iter()
+        .copied()
+        .filter(|arg| !matches!(*arg, "--git" | "--no-cache"))
+        .collect();
+    let shape = Shape::parse(&settings)?;
 
     // Release, because a debug build measures the borrow checker's opinion of
     // the code rather than the code. The package is named because the
@@ -146,7 +155,8 @@ pub fn bench(sh: &Sh, args: &[&str]) -> Result<()> {
         return Err(format!("no binary at {}", binary.display()));
     }
 
-    let store = Bench::new(&binary, &shape)?;
+    let mut store = Bench::new(&binary, &shape)?;
+    store.disabled = disabled;
     println!(
         "\n\x1b[1m━━ a store of {} files × {} revisions × {} lines{} ━━\x1b[0m",
         shape.files,
@@ -163,8 +173,10 @@ pub fn bench(sh: &Sh, args: &[&str]) -> Result<()> {
     let stalest = format!("f{}.txt", shape.stalest());
     let path = stalest.as_str();
     let cat = format!("cat <head> {path}");
-    let commands: [(&str, Vec<&str>); 6] = [
+    let commands: [(&str, Vec<&str>); 8] = [
+        ("startup", vec!["--version"]),
         ("log", vec!["log"]),
+        ("log --limit 1", vec!["log", "--limit", "1"]),
         ("files <head>", vec!["files", &head]),
         (cat.as_str(), vec!["cat", &head, path]),
         ("status", vec!["status"]),
@@ -172,24 +184,30 @@ pub fn bench(sh: &Sh, args: &[&str]) -> Result<()> {
         ("check", vec!["check"]),
     ];
 
-    // Twice, because the question this exists to answer is what the cache is
-    // worth. Emptied first so the cold column is honestly cold — decision 0035
-    // makes that a supported thing to do to a store, which is the other half
-    // of what is being demonstrated. The commands then fill it as they go,
-    // exactly as they would for anybody, and the warm column is the second
-    // time each one is asked.
+    // Disabled runs never read or populate a cache, even while recording.
+    let mut uncached = Vec::new();
+    store.disabled = true;
+    for (label, args) in &commands {
+        uncached.push(store.time(label, args, shape.runs, Cache::Kept)?);
+    }
+    store.disabled = disabled;
     let mut cold = Vec::new();
-    for (label, arguments) in &commands {
-        cold.push(store.time(label, arguments, shape.runs, Cache::Cleared)?);
-    }
     let mut warm = Vec::new();
-    for (label, arguments) in &commands {
-        warm.push(store.time(label, arguments, shape.runs, Cache::Kept)?);
+    if !disabled {
+        for (label, args) in &commands {
+            cold.push(store.time(label, args, shape.runs, Cache::Cleared)?);
+        }
+        for (label, args) in &commands {
+            store.run(args)?;
+            warm.push(store.time(label, args, shape.runs, Cache::Kept)?);
+        }
+    } else if store.cache.exists() {
+        return Err("disabled run created a cache".into());
     }
-    let held = store.cache_size()?;
-
     println!("  {:<24}{}", "store on disk", store.size()?);
-    println!("  {:<24}{held}", "cache after one pass");
+    if !disabled {
+        println!("  {:<24}{}", "cache after one pass", store.cache_size()?);
+    }
     println!("  {:<24}{}\n", "fastest of", shape.runs);
     println!(
         "  {:<28}{:>9.1} ms  ({:.2} ms per file)",
@@ -203,13 +221,73 @@ pub fn bench(sh: &Sh, args: &[&str]) -> Result<()> {
         recording.edits.as_secs_f64() * 1000.0,
         shape.revisions
     );
-    println!("  {:<24}{:>12}{:>12}", "", "no cache", "cached");
-    for ((label, without), (_, with)) in cold.iter().zip(&warm) {
-        println!(
-            "  {label:<24}{:>9.1} ms{:>9.1} ms",
-            without.as_secs_f64() * 1000.0,
-            with.as_secs_f64() * 1000.0
+    let mode = if disabled { "disabled" } else { "warm" };
+    println!(
+        "  {:<24}{:>12}{}",
+        "reads (ms)",
+        "disabled",
+        if disabled {
+            ""
+        } else {
+            "       empty        warm"
+        }
+    );
+    for (i, (label, elapsed)) in uncached.iter().enumerate() {
+        print!("  {label:<24}{:>12.2}", elapsed.as_secs_f64() * 1000.);
+        if !disabled {
+            print!(
+                "{:>12.2}{:>12.2}",
+                cold[i].1.as_secs_f64() * 1000.,
+                warm[i].1.as_secs_f64() * 1000.
+            );
+        }
+        println!();
+    }
+    if compare {
+        let git = Bench::git(&shape)?;
+        let captures = git.build()?;
+        println!("\n  Fastest captures and {mode} reads (ms). Git import includes git add.");
+        println!("  {:<24}{:>12}{:>12}  Git command", "", "Historica", "Git");
+        let row = |label: &str, h: Duration, g: Duration, cmd: &str| {
+            println!(
+                "  {label:<24}{:>12.2}{:>12.2}  {cmd}",
+                h.as_secs_f64() * 1000.,
+                g.as_secs_f64() * 1000.
+            );
+        };
+        row(
+            "first capture",
+            recording.first,
+            captures.first,
+            "add . + commit",
         );
+        row(
+            "edit capture",
+            recording.edits,
+            captures.edits,
+            if shape.edits.is_some() {
+                "commit -- <paths>"
+            } else {
+                "commit -a"
+            },
+        );
+        let object = format!("HEAD:{path}");
+        for (label, args) in [
+            ("startup", vec!["--version"]),
+            ("status", vec!["status"]),
+            ("log", vec!["log"]),
+            ("log --limit 1", vec!["log", "-1"]),
+            ("files <head>", vec!["ls-tree", "-r", "--name-only", "HEAD"]),
+            (cat.as_str(), vec!["show", object.as_str()]),
+        ] {
+            let (_, historica) = (if disabled { &uncached } else { &warm })
+                .iter()
+                .find(|(name, _)| *name == label)
+                .expect("matching Historica command");
+            git.run(&args)?;
+            let (_, elapsed) = git.time(label, &args, shape.runs, Cache::Kept)?;
+            row(label, *historica, elapsed, &args.join(" "));
+        }
     }
     println!();
     Ok(())
@@ -234,6 +312,8 @@ struct Recording {
 
 /// A generated store, and the binary that reads it.
 struct Bench<'a> {
+    disabled: bool,
+    git: bool,
     binary: &'a Path,
     root: PathBuf,
     /// Where the binary keeps what it reads, beside the store rather than in
@@ -258,9 +338,25 @@ impl<'a> Bench<'a> {
         std::fs::create_dir_all(&root)
             .map_err(|e| format!("could not create {}: {e}", root.display()))?;
         Ok(Bench {
+            disabled: false,
+            git: false,
             binary,
             root,
             cache,
+            shape,
+        })
+    }
+
+    fn git(shape: &'a Shape) -> Result<Self> {
+        let root = std::env::temp_dir().join(format!("historica-bench-git-{}", std::process::id()));
+        std::fs::create_dir(&root)
+            .map_err(|e| format!("could not create {}: {e}", root.display()))?;
+        Ok(Self {
+            disabled: false,
+            git: true,
+            binary: Path::new("git"),
+            root,
+            cache: PathBuf::new(),
             shape,
         })
     }
@@ -280,14 +376,19 @@ impl<'a> Bench<'a> {
         }
         let mut first = Duration::MAX;
         for _ in 0..self.shape.runs {
-            let history = self.root.join("history");
+            let history = self.root.join(if self.git { ".git" } else { "history" });
             if history.exists() {
                 std::fs::remove_dir_all(&history)
                     .map_err(|e| format!("could not clear {}: {e}", history.display()))?;
             }
             self.run(&["init"])?;
             let start = Instant::now();
-            self.run(&["record", "-m", "the import"])?;
+            if self.git {
+                self.run(&["add", "."])?;
+                self.run(&["commit", "-m", "the import"])?;
+            } else {
+                self.run(&["record", "-m", "the import"])?;
+            }
             first = first.min(start.elapsed());
         }
 
@@ -309,7 +410,20 @@ impl<'a> Bench<'a> {
                 })?;
             }
             let message = format!("revision {revision}");
-            let mut arguments = vec!["record", "-m", message.as_str()];
+            let mut arguments = if self.git {
+                vec![
+                    "commit",
+                    "-m",
+                    message.as_str(),
+                    if self.shape.edits.is_some() {
+                        "--"
+                    } else {
+                        "-a"
+                    },
+                ]
+            } else {
+                vec!["record", "-m", message.as_str()]
+            };
             // Named where a round edits a few, as a writer that knows what it
             // changed does: the rest of the folder is left unlooked at.
             let named: Vec<String> = edited.iter().map(|file| format!("f{file}.txt")).collect();
@@ -435,20 +549,54 @@ impl<'a> Bench<'a> {
     /// Output is captured rather than inherited so that writing a page of
     /// `status` to a terminal is not part of what is being timed.
     fn output(&self, args: &[&str]) -> Result<String> {
-        let output = Command::new(self.binary)
-            .env("HISTORICA_CACHE_DIR", &self.cache)
+        let mut command = Command::new(self.binary);
+        if self.git {
+            // Keep the caller's repository, hooks and signing configuration out of the fixture.
+            for (name, _) in std::env::vars_os() {
+                if name.to_string_lossy().starts_with("GIT_") {
+                    command.env_remove(name);
+                }
+            }
+            command
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env(
+                    "GIT_CONFIG_GLOBAL",
+                    if cfg!(windows) { "NUL" } else { "/dev/null" },
+                )
+                .env("GIT_AUTHOR_NAME", "Bench")
+                .env("GIT_COMMITTER_NAME", "Bench")
+                .env("GIT_AUTHOR_EMAIL", "bench@example.com")
+                .env("GIT_COMMITTER_EMAIL", "bench@example.com");
+        } else {
+            if self.disabled {
+                command.arg("--no-cache");
+            }
+            command
+                .env("HISTORICA_CACHE_DIR", &self.cache)
+                .env("HISTORICA_AUTHOR", "Bench <bench@example.com>");
+        }
+        let output = command
             .args(args)
             .current_dir(&self.root)
             .output()
             .map_err(|e| format!("could not run the binary: {e}"))?;
         if !output.status.success() {
             return Err(format!(
-                "`historica {}` failed ({})\n{}",
+                "`{} {}` failed ({})\n{}",
+                self.binary.display(),
                 args.join(" "),
                 output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+}
+
+impl Drop for Bench<'_> {
+    fn drop(&mut self) {
+        if self.git {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
     }
 }

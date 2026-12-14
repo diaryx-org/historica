@@ -76,7 +76,27 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         // that names it.
         let mut asked: BTreeMap<FileId, BTreeSet<String>> = BTreeMap::new();
         for revision in revisions {
-            let tree = self.tree(revision)?;
+            let resolved = self.resolved_tree(&[*revision])?;
+            let tree = &resolved.tree;
+            // A complete copy needs no per-file sets of paths and digests.
+            // Use exactly the positive lookup that lacks_content uses below.
+            // A miss still goes through the full check, including stand-ins.
+            if revisions.len() == 1
+                && tree
+                    .entries()
+                    .any(|(_, e)| e.kind == Kind::Lines && covers(&e.path))
+                && let Ok(catalogue) = self.catalogue()
+                && self.documents.values().all(|held| {
+                    held.whole.get().is_some_and(|doc| {
+                        doc.text
+                            .values()
+                            .chain(doc.edited.values())
+                            .all(|id| catalogue.contains(id))
+                    })
+                })
+            {
+                return Ok(TextElsewhere::default());
+            }
             for (file, entry) in tree.entries() {
                 if entry.kind == Kind::Lines && covers(&entry.path) {
                     asked.entry(*file).or_default().insert(entry.path.clone());
@@ -161,7 +181,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// damaged file is found. Where it does not, a miss proves nothing
     /// (decision 0079), so the slower questions are asked.
     pub(super) fn lacks_content(&self, digest: &RevisionId) -> Result<bool, StoreError> {
-        if self.catalogue()?.at(digest).is_some() {
+        if self.catalogue()?.contains(digest) {
             return Ok(false);
         }
         if self.effective_body(digest)?.is_some() {

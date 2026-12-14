@@ -140,30 +140,24 @@ pub fn diff_command(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> 
             Some(paths)
         }
     };
-    match right {
+    let pairs = match right {
         Some(id) => {
-            let sides: Vec<RevisionId> = left.into_iter().chain([id]).collect();
+            let sides: Vec<_> = left.into_iter().chain([id]).collect();
             super::elsewhere::held_whole(&mut store, &sides, limited.as_deref())?;
+            recorded(&store, left, id, limit.as_ref())?
         }
         None => {
-            if let Some(left) = left {
-                let repository = root
-                    .parent()
-                    .ok_or_else(|| Failure::error("this store has no repository around it"))?;
-                let working = super::cache::working(repository, &store).map_err(Failure::error)?;
-                super::elsewhere::folder_held_whole(
-                    &mut store,
-                    &working,
-                    &[left],
-                    limited.as_deref(),
-                )?;
-            }
+            let repository = root
+                .parent()
+                .ok_or_else(|| Failure::error("this store has no repository around it"))?;
+            let working = super::elsewhere::read_folder(
+                &mut store,
+                repository,
+                left.as_slice(),
+                limited.as_deref(),
+            )?;
+            folder(&store, &working, left, limit.as_ref())?
         }
-    }
-
-    let pairs = match right {
-        Some(id) => recorded(&store, left, id, limit.as_ref())?,
-        None => folder(&store, &root, left, limit.as_ref())?,
     };
 
     // Decided once, before anything is written, so that every line of one run
@@ -448,26 +442,38 @@ fn shown(tree: &Tree, entry: &historica::tree::Entry) -> Option<Shown> {
 /// guessed would be inventing a fact the store would then not record.
 fn folder(
     store: &Store,
-    root: &Path,
+    working: &historica::working::Working,
     left: Option<RevisionId>,
     limit: Option<&Named>,
 ) -> Result<Vec<Pair>, Failure> {
-    let repository = root
-        .parent()
-        .ok_or_else(|| Failure::error("this store has no repository around it"))?
-        .to_path_buf();
-    let working = super::cache::working(&repository, store).map_err(Failure::error)?;
-
-    let tree = match left {
-        Some(id) => store.tree(&id).map_err(Failure::error)?,
-        None => Tree::empty(),
+    let resolved = store
+        .resolved_tree(left.as_slice())
+        .map_err(Failure::error)?;
+    let tree = &resolved.tree;
+    // A named comparison only needs one path. Keep the last claimant
+    // just as collecting the whole tree into the map does.
+    let selected = match limit {
+        Some(Named::Path(path)) => Some(path.as_str()),
+        Some(Named::File(file)) => tree.path(file),
+        None => None,
     };
-    let held: BTreeMap<&str, FileId> = tree.files().map(|(file, path)| (path, *file)).collect();
-
+    if limit.is_some() && selected.is_none() {
+        return Ok(Vec::new());
+    }
+    let held: BTreeMap<&str, FileId> = tree
+        .files()
+        .filter(|(_, path)| selected.is_none_or(|name| name == *path))
+        .map(|(file, path)| (path, *file))
+        .collect();
     let paths: BTreeSet<String> = held
         .keys()
         .map(|path| (*path).to_owned())
-        .chain(working.iter().map(|(path, _)| path.clone()))
+        .chain(
+            working
+                .iter()
+                .filter(|(path, _)| selected.is_none_or(|name| name == path.as_str()))
+                .map(|(path, _)| path.clone()),
+        )
         .collect();
 
     let mut pairs = Vec::new();
@@ -497,7 +503,7 @@ fn folder(
         let before = match (file, left) {
             (Some(file), Some(id)) if recorded_link.is_none() => Some(
                 store
-                    .content_in(&tree, &[id], &file)
+                    .content_in(tree, &[id], &file)
                     .map_err(Failure::error)?,
             ),
             _ => None,
@@ -505,12 +511,13 @@ fn folder(
         // Decision 0040: a link on either side has a target instead of
         // content, and the two are compared as targets on their own line.
         let targets = retargeting(
-            recorded_link.and_then(|entry| shown(&tree, entry)),
+            recorded_link.and_then(|entry| shown(tree, entry)),
             working.link_target(&path).map(|held| Shown {
                 at: held.to_owned(),
                 file: None,
             }),
         );
+        let mut held_size = None;
         let after = if there && !working.is_link(&path) {
             // A file the tree holds keeps the kind it was added with (0017);
             // one the tree does not is whatever the recorder would call it.
@@ -519,16 +526,22 @@ fn folder(
             // has recorded is not read into a diff that will not print it, and
             // the first is settled without reading the file at all where the
             // tree says it holds bytes.
-            match file.and_then(|file| tree.kind(&file)) {
+            match entry.map(|entry| entry.kind) {
                 Some(Kind::Lines) => {
                     let text = working.text(&path).map_err(Failure::error)?;
                     Some(Content::Lines(State::from_text(&text)))
                 }
-                Some(_) => Some(Content::Whole(
-                    working.reread_digest(&path).map_err(Failure::error)?,
-                )),
+                Some(_) => {
+                    let (found, size) = working.reread_measured(&path).map_err(Failure::error)?;
+                    held_size = Some(size);
+                    Some(Content::Whole(found))
+                }
                 None => {
-                    let (found, text) = working.sniff(&path).map_err(Failure::error)?;
+                    let (found, size, text) =
+                        working.sniff_measured(&path).map_err(Failure::error)?;
+                    if text.is_none() {
+                        held_size = Some(size);
+                    }
                     Some(match text {
                         Some(bytes) => {
                             Content::Lines(State::from_text(&String::from_utf8_lossy(&bytes)))
@@ -555,21 +568,10 @@ fn folder(
             },
             _ => None,
         };
-        // The folder's own side is stamped rather than stored: the file is
-        // right there, and the directory says how long it is.
-        let held = match &after {
-            Some(Content::Whole(_)) => {
-                historica::fs::Filesystem::stamp(working.filesystem(), &working.on_disk(&path))
-                    .ok()
-                    .flatten()
-                    .map(|stamp| stamp.size)
-            }
-            _ => None,
-        };
         let mut pair = Pair {
             from: file.map(|_| path.clone()),
             to: there.then(|| path.clone()),
-            sizes: (None, held),
+            sizes: (None, held_size),
             before,
             after,
             modes,

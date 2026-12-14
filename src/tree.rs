@@ -526,6 +526,10 @@ pub fn merge<'a>(events: impl IntoIterator<Item = Event<'a>>) -> Result<MergedTr
     let events: Vec<Event<'a>> = events.into_iter().collect();
     let ancestors = ancestry(&events)?;
 
+    if let Some(tree) = text_tree(&events) {
+        return Ok(tree);
+    }
+
     // Every fact anybody stated about every file, gathered by file.
     let mut facts: BTreeMap<FileId, Facts> = BTreeMap::new();
     for event in &events {
@@ -770,26 +774,79 @@ pub fn merge<'a>(events: impl IntoIterator<Item = Event<'a>>) -> Result<MergedTr
         });
     }
 
-    // Two files at one path is a legitimate state a person resolves, so it is
-    // reported rather than refused, and neither file is renamed to fit.
-    let mut by_path: BTreeMap<&str, Vec<FileId>> = BTreeMap::new();
-    for (file, entry) in &files {
-        by_path.entry(entry.path.as_str()).or_default().push(*file);
-    }
-    for (path, holders) in by_path {
-        if holders.len() > 1 {
-            contested.push(TreeContest::Path {
-                path: path.to_owned(),
-                files: holders,
+    Ok(report_paths(files, contested))
+}
+
+/// Only after the caller has established that the ancestry is complete.
+pub(crate) fn text_tree(events: &[Event<'_>]) -> Option<MergedTree> {
+    // In a history of text additions and edits, only additions affect
+    // the tree. Repeated adds and unknown files need the usual rules below.
+    if events.iter().all(|event| {
+        let doc = event.document;
+        doc.moved.is_empty()
+            && doc.dropped.is_empty()
+            && doc.modes.is_empty()
+            && doc.bytes.is_empty()
+            && doc.links.is_empty()
+    }) {
+        let mut files = BTreeMap::new();
+        let unique = events
+            .iter()
+            .flat_map(|event| &event.document.added)
+            .all(|(file, path)| {
+                files
+                    .insert(
+                        *file,
+                        Entry {
+                            path: path.clone(),
+                            kind: Kind::Lines,
+                            payload: None,
+                            size: None,
+                            target: None,
+                            mode: Mode::default(),
+                        },
+                    )
+                    .is_none()
             });
+        if unique
+            && events
+                .iter()
+                .flat_map(|event| event.document.edited.keys())
+                .all(|id| files.contains_key(id))
+        {
+            return Some(report_paths(files, Vec::new()));
         }
     }
 
+    None
+}
+
+fn report_paths(files: BTreeMap<FileId, Entry>, mut contested: Vec<TreeContest>) -> MergedTree {
+    // Two files at one path is a legitimate state a person resolves, so it is
+    // reported rather than refused, and neither file is renamed to fit.
+    let mut first = std::collections::HashMap::with_capacity(files.len());
+    let mut conflicts = BTreeMap::new();
+    for (file, entry) in &files {
+        let path = entry.path.as_str();
+        if let Some(previous) = first.insert(path, *file) {
+            conflicts
+                .entry(path)
+                .or_insert_with(|| vec![previous])
+                .push(*file);
+        }
+    }
+    for (path, holders) in conflicts {
+        contested.push(TreeContest::Path {
+            path: path.to_owned(),
+            files: holders,
+        });
+    }
+
     contested.sort();
-    Ok(MergedTree {
+    MergedTree {
         tree: Tree { files },
         contested,
-    })
+    }
 }
 
 /// Who states each file's content, over every revision handed in.
@@ -806,31 +863,69 @@ pub(crate) fn stating<'a>(
     let events: Vec<Event<'a>> = events.into_iter().collect();
     let ancestors = ancestry(&events)?;
 
-    // Every revision that states a file's content, whichever way: a `text`
-    // creating it, or an `edit` naming an operation document or a resolution.
-    // In the order the ancestry puts them, earliest first.
-    let mut stated: BTreeMap<FileId, Vec<RevisionId>> = BTreeMap::new();
-    for event in &events {
-        let document = event.document;
-        for file in document.text.keys().chain(document.edited.keys()) {
-            let held = stated.entry(*file).or_default();
-            if held.last() != Some(&event.revision) {
-                held.push(event.revision);
+    Ok(index_statements(&events, ancestors, None))
+}
+
+/// A complete parent chain supplied in oldest-first order. Positions
+/// already give both the causal order and the ancestry relation.
+pub(crate) fn chain_statements(events: &[Event<'_>], only: Option<FileId>) -> Stating {
+    let positions: Vec<_> = (0..events.len()).collect();
+    let ancestors = Ancestors {
+        index: events
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.revision, i))
+            .collect(),
+        ancestry: Ancestry::Chain {
+            position: positions.clone(),
+        },
+        ranks: positions,
+    };
+    index_statements(events, ancestors, only)
+}
+
+fn index_statements(events: &[Event<'_>], ancestors: Ancestors, only: Option<FileId>) -> Stating {
+    // Keep one digest per revision. Each file's history only stores
+    // integer positions into that table, ordered by causal rank.
+    let mut ids =
+        vec![RevisionId::from_bytes([0; crate::core::REVISION_ID_LEN]); ancestors.index.len()];
+    let mut stated: BTreeMap<FileId, Vec<usize>> = BTreeMap::new();
+    for event in events {
+        let at = ancestors.index[&event.revision];
+        ids[at] = event.revision;
+        if let Some(file) = only {
+            if event.document.text.contains_key(&file) || event.document.edited.contains_key(&file)
+            {
+                stated.entry(file).or_default().push(at);
             }
+            continue;
+        }
+        for file in event
+            .document
+            .text
+            .keys()
+            .chain(event.document.edited.keys())
+        {
+            stated.entry(*file).or_default().push(at);
         }
     }
-    for held in stated.values_mut() {
-        held.sort_by_key(|revision| ancestors.rank(revision));
-        held.dedup();
+    for positions in stated.values_mut() {
+        positions.sort_unstable_by_key(|i| ancestors.ranks[*i]);
+        positions.dedup();
     }
-    Ok(Stating { ancestors, stated })
+    Stating {
+        ancestors,
+        ids,
+        stated,
+    }
 }
 
 /// Which revisions state each file's content, and the ancestry that orders
 /// them, over the revisions one [`stating`] was handed.
 pub(crate) struct Stating {
     ancestors: Ancestors,
-    stated: BTreeMap<FileId, Vec<RevisionId>>,
+    ids: Vec<RevisionId>,
+    stated: BTreeMap<FileId, Vec<usize>>,
 }
 
 impl fmt::Debug for Stating {
@@ -865,17 +960,26 @@ impl Stating {
         let Some(stated) = self.stated.get(file) else {
             return Stater::Nothing;
         };
-        let reaches =
-            |revision: &RevisionId| revision == at || self.ancestors.is_ancestor(revision, at);
-        // Latest first: the first statement `at` reaches is one no later
-        // statement it reaches can have replaced, since a descendant sits
-        // later in the order.
-        let mut reached = stated.iter().rev().filter(|revision| reaches(revision));
+        let Some(&at) = self.ancestors.index.get(at) else {
+            return Stater::Nothing;
+        };
+        let ancestry = &self.ancestors.ancestry;
+        if let Ancestry::Chain { position } = ancestry {
+            let end = stated.partition_point(|&i| position[i] <= position[at]);
+            return stated[..end]
+                .last()
+                .map_or(Stater::Nothing, |&i| Stater::One(self.ids[i]));
+        }
+        let mut reached = stated
+            .iter()
+            .copied()
+            .rev()
+            .filter(|&i| i == at || ancestry.saw(at, i));
         let Some(latest) = reached.next() else {
             return Stater::Nothing;
         };
-        if reached.all(|earlier| self.ancestors.is_ancestor(earlier, latest)) {
-            Stater::One(*latest)
+        if reached.all(|earlier| ancestry.saw(latest, earlier)) {
+            Stater::One(self.ids[latest])
         } else {
             Stater::Several
         }
@@ -963,14 +1067,6 @@ impl Ancestors {
             (Some(earlier), Some(later)) => self.ancestry.saw(*later, *earlier),
             _ => false,
         }
-    }
-
-    /// A revision's place in the causal order, or past the end for one this
-    /// was not handed.
-    fn rank(&self, revision: &RevisionId) -> usize {
-        self.index
-            .get(revision)
-            .map_or(usize::MAX, |at| self.ranks[*at])
     }
 }
 
@@ -1391,6 +1487,20 @@ mod tests {
         let merged = merged(&[root, moved, again]);
         assert_eq!(merged.tree.path(&file(ONE)), Some("there.md"));
         assert!(merged.contested.is_empty(), "causality is not disagreement");
+    }
+
+    #[test]
+    fn additions_alone_still_report_path_conflicts_in_file_order() {
+        let left = revision_with(&[], &[line(&format!("add {ONE} same.md"))]);
+        let right = revision_with(&[], &[line(&format!("add {TWO} same.md"))]);
+        let joined = merged(&[right, left]);
+        assert_eq!(
+            joined.contested,
+            vec![TreeContest::Path {
+                path: "same.md".to_owned(),
+                files: vec![file(ONE), file(TWO)]
+            }]
+        );
     }
 
     #[test]

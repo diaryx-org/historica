@@ -45,7 +45,7 @@
 //! present, in the folder, exactly as the folder has it, and the claim is
 //! checked against the directory before it is used.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use crate::cache::{Cache, FolderEntry, Kept};
 use crate::core::RevisionId;
@@ -60,14 +60,14 @@ use crate::fs::{Stamp, nanoseconds};
 /// back missing exactly the files they touched.
 pub(super) fn believed<C: Cache + ?Sized>(
     cache: &C,
-    stamps: &BTreeMap<String, Stamp>,
-) -> BTreeMap<String, RevisionId> {
+    stamps: &HashMap<String, Stamp>,
+) -> HashMap<String, RevisionId> {
     if stamps.is_empty() {
-        return BTreeMap::new();
+        return HashMap::new();
     }
     match cache.folder() {
         Some(kept) => standing(kept, stamps),
-        None => BTreeMap::new(),
+        None => HashMap::new(),
     }
 }
 
@@ -76,14 +76,14 @@ pub(super) fn believed<C: Cache + ?Sized>(
 /// Separated from the asking so that the rule can be tested without a host.
 fn standing(
     kept: Kept<FolderEntry>,
-    stamps: &BTreeMap<String, Stamp>,
-) -> BTreeMap<String, RevisionId> {
+    stamps: &HashMap<String, Stamp>,
+) -> HashMap<String, RevisionId> {
     // A host that cannot say when it kept the catalogue loses the catalogue
     // rather than the rule, which is the safe half of the trade.
     let Some(written) = kept.written.and_then(nanoseconds) else {
-        return BTreeMap::new();
+        return HashMap::new();
     };
-    let mut believed = BTreeMap::new();
+    let mut believed = HashMap::with_capacity(kept.entries.len());
     for entry in kept.entries {
         let Some(stamp) = stamps.get(&entry.path) else {
             // A path the folder no longer offers is not a file anybody is
@@ -109,14 +109,14 @@ fn standing(
 /// The catalogue to hand a host: every digest worked out, with the stamp the
 /// directory reported when it was.
 ///
-/// By path, which a `BTreeMap` already is. A path whose stamp the directory
+/// Sorted by path only when handed back. A path whose stamp the directory
 /// would not report is one nothing can be believed about later, so it is left
 /// out rather than handed over with a made-up one.
 pub(super) fn entries(
-    digests: &BTreeMap<String, RevisionId>,
-    stamps: &BTreeMap<String, Stamp>,
+    digests: &HashMap<String, RevisionId>,
+    stamps: &HashMap<String, Stamp>,
 ) -> Vec<FolderEntry> {
-    digests
+    let mut entries: Vec<_> = digests
         .iter()
         .filter_map(|(path, digest)| {
             Some(FolderEntry {
@@ -125,7 +125,9 @@ pub(super) fn entries(
                 digest: *digest,
             })
         })
-        .collect()
+        .collect();
+    entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    entries
 }
 
 #[cfg(test)]
@@ -156,11 +158,11 @@ mod tests {
     /// entry the reader has to throw away.
     #[test]
     fn a_path_with_no_stamp_is_left_out() {
-        let digests = BTreeMap::from([
+        let digests = HashMap::from([
             ("seen.md".to_owned(), digest(b"seen")),
             ("unseen.md".to_owned(), digest(b"unseen")),
         ]);
-        let stamps = BTreeMap::from([("seen.md".to_owned(), stamp(4, 1))]);
+        let stamps = HashMap::from([("seen.md".to_owned(), stamp(4, 1))]);
 
         let handed = entries(&digests, &stamps);
         assert_eq!(handed.len(), 1);
@@ -175,7 +177,7 @@ mod tests {
             stamp: stamp(size, modified),
             digest: digest(path.as_bytes()),
         };
-        let stamps = BTreeMap::from([
+        let stamps = HashMap::from([
             ("same.md".to_owned(), stamp(4, 100)),
             ("grew.md".to_owned(), stamp(5, 100)),
             ("touched.md".to_owned(), stamp(4, 101)),

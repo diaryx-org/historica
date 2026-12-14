@@ -31,33 +31,44 @@ pub fn remembered_source(store: &Store) -> Option<String> {
 }
 
 /// Hold whole every file of lines at `revisions`, narrowed to `paths`,
-/// fetching what this store lacks, or refuse.
+/// fetching what this store lacks, or refuse. True if the store reopened.
 pub fn held_whole(
     store: &mut Store,
     revisions: &[RevisionId],
     paths: Option<&[String]>,
-) -> Result<(), Failure> {
+) -> Result<bool, Failure> {
     let elsewhere = store
         .text_elsewhere(revisions, paths)
         .map_err(Failure::error)?;
-    take(store, &elsewhere)
+    take(store, &elsewhere)?;
+    Ok(!elsewhere.is_empty())
 }
 
-/// Hold whole every file of lines at `parents` that the folder holds,
-/// narrowed to `paths`, so that
-/// `record` and `status` can diff it. A file the folder lacks is left where
-/// it is: the survey reads it as held elsewhere, not as deleted.
-pub fn folder_held_whole(
+/// Walk the folder while the store checks which text it lacks. The
+/// fetch still waits for both reads so only files actually present qualify.
+pub fn read_folder(
     store: &mut Store,
-    working: &Working,
+    repository: &std::path::Path,
     parents: &[RevisionId],
     paths: Option<&[String]>,
-) -> Result<(), Failure> {
-    let mut elsewhere = store
-        .text_elsewhere(parents, paths)
-        .map_err(Failure::error)?;
+) -> Result<Working, Failure> {
+    let (working, elsewhere) = std::thread::scope(|scope| {
+        let walk = cache::folder_reader(repository, store);
+        let reader = std::thread::Builder::new().spawn_scoped(scope, walk);
+        let elsewhere = store.text_elsewhere(parents, paths);
+        let working = match reader {
+            Ok(reader) => reader
+                .join()
+                .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+            Err(_) => walk(),
+        };
+        (working, elsewhere)
+    });
+    let working = working.map_err(Failure::error)?;
+    let mut elsewhere = elsewhere.map_err(Failure::error)?;
     elsewhere.files.retain(|path, _| working.holds(path));
-    take(store, &elsewhere)
+    take(store, &elsewhere)?;
+    Ok(working)
 }
 
 /// Fetch what `elsewhere` lacks from the remembered copy, then open the store

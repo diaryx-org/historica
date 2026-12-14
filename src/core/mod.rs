@@ -63,16 +63,21 @@ impl RevisionId {
     /// Digest prefixes change whenever content changes, so they are for reading
     /// rather than remembering. A [`ChangeId`] prefix is the stable one.
     pub fn abbreviate(&self, chars: usize) -> String {
-        self.to_string().chars().take(chars).collect()
+        let mut text = self.to_string();
+        text.truncate(chars);
+        text
     }
 }
 
 impl fmt::Display for RevisionId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in &self.0 {
-            write!(f, "{byte:02x}")?;
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut text = [0; REVISION_ID_LEN * 2];
+        for (pair, byte) in text.as_chunks_mut::<2>().0.iter_mut().zip(self.0) {
+            pair[0] = HEX[usize::from(byte >> 4)];
+            pair[1] = HEX[usize::from(byte & 15)];
         }
-        Ok(())
+        f.write_str(std::str::from_utf8(&text).expect("hex digits are ASCII"))
     }
 }
 
@@ -95,16 +100,34 @@ impl FromStr for RevisionId {
         // The length is already exactly `REVISION_ID_LEN * 2`, so the remainder
         // this discards is empty.
         let (pairs, _) = value.as_chunks::<2>();
+        // Decode the fixed-width field with one validity check for the
+        // whole digest. Invalid digits set the high bit before shifting.
+        const HEX: [u8; 256] = {
+            let mut table = [0xff; 256];
+            let mut i = 0;
+            while i < 256 {
+                if let Some(nibble) = hex_nibble(i as u8) {
+                    table[i] = nibble;
+                }
+                i += 1;
+            }
+            table
+        };
+        let mut seen = 0;
         for (slot, pair) in bytes.iter_mut().zip(pairs) {
-            let high = hex_nibble(pair[0]).ok_or(InvalidRevisionId)?;
-            let low = hex_nibble(pair[1]).ok_or(InvalidRevisionId)?;
+            let high = HEX[usize::from(pair[0])];
+            let low = HEX[usize::from(pair[1])];
+            seen |= high | low;
             *slot = (high << 4) | low;
+        }
+        if seen > 15 {
+            return Err(InvalidRevisionId);
         }
         Ok(Self(bytes))
     }
 }
 
-fn hex_nibble(character: u8) -> Option<u8> {
+const fn hex_nibble(character: u8) -> Option<u8> {
     match character {
         b'0'..=b'9' => Some(character - b'0'),
         b'a'..=b'f' => Some(character - b'a' + 10),
@@ -928,6 +951,19 @@ mod tests {
         }
 
         assert_eq!(history.tips(), BTreeSet::from([rev("b"), rev("c'")]));
+    }
+
+    #[test]
+    fn a_bad_digit_in_either_half_of_any_byte_invalidates_the_digest() {
+        let mut text = [b'0'; REVISION_ID_LEN * 2];
+        for i in 0..text.len() {
+            text[i] = b'F';
+            assert_eq!(
+                std::str::from_utf8(&text).unwrap().parse::<RevisionId>(),
+                Err(InvalidRevisionId)
+            );
+            text[i] = b'0';
+        }
     }
 
     #[test]

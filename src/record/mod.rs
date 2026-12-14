@@ -651,12 +651,9 @@ fn survey_laid<F: Filesystem, C: Cache>(
 ) -> Result<Survey, RecordError> {
     restricted(parents, moves, only)?;
     let joining = parents.len() > 1;
-    let (tree, contested) = if parents.is_empty() {
-        (Tree::empty(), Vec::new())
-    } else {
-        let merged = store.merged_tree_of(parents)?;
-        (merged.tree, merged.contested)
-    };
+    let merged = store.resolved_tree(parents)?;
+    let tree = &merged.tree;
+    let contested = merged.contested.clone();
 
     // Where each file the tree holds sits after the renames a person stated.
     let mut placed: BTreeMap<FileId, String> = tree
@@ -772,27 +769,18 @@ fn survey_laid<F: Filesystem, C: Cache>(
     // A path two files claim is not a name for either of them. 0008 lets a
     // merge produce this and 0012's `--at` is how a person settles it; until
     // they have, it is reported rather than resolved to whichever a map kept.
-    let mut claimants: BTreeMap<&str, Vec<FileId>> = BTreeMap::new();
-    for (file, path) in &placed {
-        claimants.entry(path.as_str()).or_default().push(*file);
-    }
-    let mut held: BTreeMap<String, FileId> = BTreeMap::new();
+    let mut held = BTreeMap::new();
     let mut unsettled: BTreeMap<String, Vec<FileId>> = BTreeMap::new();
-    for (path, files) in claimants {
-        match files.as_slice() {
-            [one] => {
-                held.insert(path.to_owned(), *one);
-            }
-            // A path nobody is looking at is a contest nobody has to settle
-            // yet: `plan` refuses on this list, and refusing over a file this
-            // record was never going to state would be the restriction
-            // failing to restrict.
-            several if only.covers(path) => {
-                unsettled.insert(path.to_owned(), several.to_vec());
-            }
-            _ => {}
+    for (file, path) in &placed {
+        if let Some(several) = unsettled.get_mut(path) {
+            several.push(*file);
+        } else if let Some(first) = held.insert(path.clone(), *file) {
+            held.remove(path);
+            unsettled.insert(path.clone(), vec![first, *file]);
         }
     }
+    // A contest outside the restriction does not block a partial record.
+    unsettled.retain(|path, _| only.covers(path));
 
     let mut survey = Survey {
         moved,
@@ -822,6 +810,15 @@ fn survey_laid<F: Filesystem, C: Cache>(
 
     // A path in the folder is either a file the tree already holds, or a file
     // nobody has recorded yet, which recording mints an identifier for.
+    if !parents.is_empty() {
+        working.prepare_digests(|path| {
+            only.covers(path)
+                && held
+                    .get(path)
+                    .is_some_and(|id| tree.kind(id) == Some(Kind::Lines))
+        });
+    }
+    let mut present = 0;
     for (path, _) in working.iter() {
         // A path outside the restriction is not compared with anything, which
         // is what leaves it exactly as unrecorded as it was.
@@ -832,12 +829,14 @@ fn survey_laid<F: Filesystem, C: Cache>(
             continue;
         }
         let mut file = held.get(path.as_str()).copied();
+        present += usize::from(file.is_some());
 
         // Decision 0040: a link is a third kind of file, fixed at `add`, so a
         // path that changed between a link and a file is a `drop` and an
         // `add` — the same answer 0017 gives a file whose content model
         // changed, and for the same reason.
-        let was = file.and_then(|file| tree.kind(&file));
+        let entry = file.and_then(|file| tree.entry(&file));
+        let was = entry.map(|entry| entry.kind);
         if let Some(previous) = file
             && working.is_link(path) != (was == Some(Kind::Link))
         {
@@ -885,7 +884,7 @@ fn survey_laid<F: Filesystem, C: Cache>(
         // has no such bit, and the recorded value stands.
         if let Some(executable) = working.executable(path)? {
             let observed = Mode::of(executable);
-            let recorded = file.and_then(|file| tree.mode(&file)).unwrap_or_default();
+            let recorded = file.and(entry).map(|entry| entry.mode).unwrap_or_default();
             if observed != recorded {
                 survey.modes.insert(path.clone(), observed);
             }
@@ -948,7 +947,7 @@ fn survey_laid<F: Filesystem, C: Cache>(
 
         // Decision 0017: a file the tree holds is addressed as the kind it was
         // added as. `placed` is built from the tree, so the entry is there.
-        let Some(kind) = tree.kind(&file) else {
+        let Some(kind) = was else {
             debug_assert!(false, "a placed file the tree does not hold");
             continue;
         };
@@ -1101,19 +1100,28 @@ fn survey_laid<F: Filesystem, C: Cache>(
         Some(laid) => Some(store.tree(laid)?),
         None => None,
     };
-    let laid_from = laid.as_ref().unwrap_or(&tree);
+    let laid_from = laid.as_ref().unwrap_or(tree);
     // Decision 0089: a file of lines whose content this store does not hold
     // whole, which nothing here could have put in the folder either. Asked
     // only of the files the folder lacks, since a file it holds is diffed,
     // and the caller fetched what that needs.
-    let absent_lines: BTreeSet<FileId> = placed
+    // A unique claim seen in the walk accounts for one placed file.
+    // Only search for missing files if any remain unaccounted for.
+    let absent: Vec<_> = if present == placed.len() {
+        Vec::new()
+    } else {
+        placed
+            .iter()
+            .filter(|(_, path)| only.covers(path) && !working.holds(path))
+            .collect()
+    };
+    let absent_lines: BTreeSet<FileId> = absent
         .iter()
-        .filter(|(file, path)| {
-            only.covers(path)
-                && !working.holds(path)
-                && laid_from
-                    .entry(file)
-                    .is_some_and(|entry| entry.kind == Kind::Lines)
+        .copied()
+        .filter(|(file, _)| {
+            laid_from
+                .entry(file)
+                .is_some_and(|entry| entry.kind == Kind::Lines)
         })
         .map(|(file, _)| *file)
         .collect();
@@ -1139,10 +1147,7 @@ fn survey_laid<F: Filesystem, C: Cache>(
         None => BTreeSet::new(),
     };
     let mut unstatable = Vec::new();
-    for (file, path) in &placed {
-        if !only.covers(path) || working.holds(path) {
-            continue;
-        }
+    for (file, path) in absent {
         let named = only.paths().any(|named| named == path);
         let entry = tree.entry(file).filter(|entry| entry.kind == Kind::Whole);
         // Decision 0008's divergence, with no version in the folder: that
@@ -1200,15 +1205,14 @@ fn survey_laid<F: Filesystem, C: Cache>(
     // this revision states is `placed` less what it drops, plus what it adds —
     // so a link pointing at a file arriving in the same record resolves to it,
     // and a link pointing at a file leaving in the same record does not.
-    let mut stated: BTreeMap<&str, Option<FileId>> = BTreeMap::new();
-    for (file, path) in &placed {
-        if survey.dropped.contains_key(file) {
-            continue;
+    let mut stated = std::collections::HashSet::new();
+    if !pointing.is_empty() {
+        for (file, path) in &placed {
+            if !survey.dropped.contains_key(file) {
+                stated.insert(path.as_str());
+            }
         }
-        stated.insert(path.as_str(), Some(*file));
-    }
-    for path in &survey.added {
-        stated.insert(path.as_str(), None);
+        stated.extend(survey.added.iter().map(String::as_str));
     }
 
     for (path, spelling) in &pointing {
@@ -1224,11 +1228,11 @@ fn survey_laid<F: Filesystem, C: Cache>(
         // this revision states. Resolving it would demote the reference to
         // that dead string — a retarget nobody made, undoing the one property
         // the reference exists for, at the moment it earns its keep.
-        if standing(&tree, &held, &survey.dropped, path).as_deref() == Some(spelling.as_str()) {
+        if standing(tree, &held, &survey.dropped, path).as_deref() == Some(spelling.as_str()) {
             continue;
         }
         let observed = match resolution(path, spelling) {
-            Some(at) if stated.contains_key(at.as_str()) => Targeted::Reference(at),
+            Some(at) if stated.contains(at.as_str()) => Targeted::Reference(at),
             // Escaping the folder, absolute, or naming nothing this history
             // holds: the honest record is the string a person chose.
             _ => Targeted::Verbatim(spelling.clone()),
@@ -1257,22 +1261,23 @@ fn survey_laid<F: Filesystem, C: Cache>(
     // link resolves to nothing tracked and is restated verbatim above — so
     // what is left here is a link this record was not looking at, which no
     // restatement can reach.
-    for (file, path) in &placed {
-        if survey.dropped.contains_key(file) || pointing.contains_key(path) {
-            continue;
-        }
-        let Some(named) = tree.target(file).and_then(LinkTarget::reference) else {
-            continue;
-        };
-        if let Some(gone) = survey.dropped.get(&named) {
-            return Err(RecordError::WouldDangle {
-                link: path.clone(),
-                target: gone.clone(),
-            });
+    if !survey.dropped.is_empty() {
+        for (file, path) in &placed {
+            if survey.dropped.contains_key(file) || pointing.contains_key(path) {
+                continue;
+            }
+            let Some(named) = tree.target(file).and_then(LinkTarget::reference) else {
+                continue;
+            };
+            if let Some(gone) = survey.dropped.get(&named) {
+                return Err(RecordError::WouldDangle {
+                    link: path.clone(),
+                    target: gone.clone(),
+                });
+            }
         }
     }
-
-    survey.renames = renames(store, parents, &tree, &survey.dropped, &arrived)?;
+    survey.renames = renames(store, parents, tree, &survey.dropped, &arrived)?;
     survey.held = held;
     // Decision 0043: one write, here, where the folder has finished being
     // asked. A survey that wrote after every question would rewrite the whole

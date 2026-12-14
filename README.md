@@ -321,6 +321,25 @@ format exists to make — every directory under `tests/corpus/` carries a
 for d in tests/corpus/*/; do (cd "$d" && shasum -a 256 -c MANIFEST); done
 ```
 
+### Measuring performance
+
+Run the same workload with 1,000 files and 100 single-file edits:
+
+```console
+cargo xtask bench --git files=1000 revisions=100 edits=1 lines=3 runs=5
+cargo xtask bench --git --no-cache files=1000 revisions=100 edits=1 lines=3 runs=5
+```
+
+The first command measures reads with Historica's cache disabled, empty,
+and warm. It compares warm reads with Git. The second disables Historica's
+persistent cache throughout, including during capture. Git keeps its index
+and both programs use the operating system's normal page cache. The benchmark
+reports the fastest samples. Edit time is the fastest edit across revisions.
+
+You can also pass `--no-cache` to the Historica CLI. This skips cached reads
+and writes, including remembered remote addresses. Commands such as `forget`
+still remove previously cached copies.
+
 ### Releasing
 
 A release is a tag, the GitHub release cut from it, and a `cargo publish` run by

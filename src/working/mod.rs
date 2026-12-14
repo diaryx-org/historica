@@ -16,7 +16,7 @@
 //! having read the folder, which is what it would have done anyway.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -859,7 +859,8 @@ pub struct Working<F = Disk> {
     /// Decision 0043. Empty on a filesystem that reports no
     /// [`Stamp`](crate::fs::Stamp), which is the whole of what such a
     /// filesystem loses: every digest below is worked out by reading.
-    stamps: BTreeMap<String, Stamp>,
+    stamps: HashMap<String, Stamp>,
+    modes: HashMap<String, bool>,
     /// The digest of each tracked file, once anything has asked for it.
     ///
     /// Seeded from what a host kept of the folder with the entries the
@@ -880,7 +881,7 @@ pub struct Working<F = Disk> {
 /// of it the expensive way.
 #[derive(Debug, Clone, Default)]
 struct Known {
-    digests: BTreeMap<String, RevisionId>,
+    digests: HashMap<String, RevisionId>,
     /// Whether anything here was worked out rather than taken from the
     /// catalogue. A folder nobody has touched learns nothing, and rewriting
     /// the file for it would be the whole catalogue's bytes for no change at
@@ -926,7 +927,8 @@ impl<F: Filesystem> Working<F> {
             root: root.to_path_buf(),
             files: BTreeMap::new(),
             links: BTreeMap::new(),
-            stamps: BTreeMap::new(),
+            stamps: HashMap::new(),
+            modes: HashMap::new(),
             known: RefCell::new(Known::default()),
             refused: Vec::new(),
             stores: Vec::new(),
@@ -998,7 +1000,7 @@ impl<F: Filesystem> Working<F> {
         // did before this existed.
         let digests = match cache {
             Some(cache) => catalogue::believed(cache, &found.stamps),
-            None => BTreeMap::new(),
+            None => HashMap::new(),
         };
         Ok(Self {
             filesystem,
@@ -1006,6 +1008,7 @@ impl<F: Filesystem> Working<F> {
             files: found.files,
             links: found.links,
             stamps: found.stamps,
+            modes: found.modes,
             known: RefCell::new(Known {
                 digests,
                 learned: false,
@@ -1044,6 +1047,38 @@ impl<F: Filesystem> Working<F> {
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
             })
             .map(String::as_str)
+    }
+
+    /// Hash missing regular files together where supported. Leave
+    /// failures to the ordinary lookup to report in survey order.
+    pub(crate) fn prepare_digests(&self, wants: impl Fn(&str) -> bool) {
+        if self
+            .files
+            .len()
+            .saturating_sub(self.known.borrow().digests.len())
+            < 64
+        {
+            return;
+        }
+        let (names, paths): (Vec<_>, Vec<_>) = {
+            let known = self.known.borrow();
+            self.files
+                .iter()
+                .filter(|(name, _)| {
+                    !known.digests.contains_key(*name) && !self.is_link(name) && wants(name)
+                })
+                .map(|(name, path)| (name, path.as_path()))
+                .unzip()
+        };
+        if let Some(results) = self.filesystem.digest_batch(&paths) {
+            let mut known = self.known.borrow_mut();
+            for (name, result) in names.into_iter().zip(results) {
+                if let Ok(id) = result {
+                    known.digests.insert(name.clone(), id);
+                    known.learned = true;
+                }
+            }
+        }
     }
 
     /// Every tracked path, in order, with where it is on disk.
@@ -1127,10 +1162,13 @@ impl<F: Filesystem> Working<F> {
     /// them, so a photograph costs a buffer rather than its own size. Which of
     /// the two happened changes how long this took and nothing else.
     pub fn digest(&self, path: &str) -> Result<RevisionId, WorkingError> {
-        let on_disk = self.regular(path)?;
-        if let Some(known) = self.known.borrow().digests.get(path).copied() {
+        // Only regular files from this walk can populate the digest map.
+        if !self.is_link(path)
+            && let Some(known) = self.known.borrow().digests.get(path).copied()
+        {
             return Ok(known);
         }
+        let on_disk = self.regular(path)?;
         let digest = crate::fs::digest_of(&self.filesystem, on_disk)
             .map_err(|error| WorkingError::io(on_disk, error))?;
         let mut known = self.known.borrow_mut();
@@ -1271,6 +1309,11 @@ impl<F: Filesystem> Working<F> {
     /// bit states nothing about it and leaves the recorded value standing,
     /// which is what stops two machines flipping it at each other.
     pub fn executable(&self, path: &str) -> Result<Option<bool>, WorkingError> {
+        if !self.is_link(path)
+            && let Some(&mode) = self.modes.get(path)
+        {
+            return Ok(Some(mode));
+        }
         let on_disk = self.files.get(path).ok_or_else(|| WorkingError::Missing {
             path: path.to_owned(),
         })?;
@@ -1408,7 +1451,8 @@ impl TextSniff {
 struct Found {
     files: BTreeMap<String, PathBuf>,
     links: BTreeMap<String, Option<String>>,
-    stamps: BTreeMap<String, Stamp>,
+    stamps: HashMap<String, Stamp>,
+    modes: HashMap<String, bool>,
     refused: Vec<(String, String)>,
     stores: Vec<String>,
 }
@@ -1433,11 +1477,7 @@ fn walk<F: Filesystem + ?Sized>(
         kind,
     } in entries
     {
-        let Some(name) = on_disk
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(str::to_owned)
-        else {
+        let Some(name) = on_disk.file_name().and_then(|name| name.to_str()) else {
             // A name that cannot be spelled cannot be walked into either, so a
             // directory refused here is one refusal rather than one per file
             // beneath it.
@@ -1450,7 +1490,7 @@ fn walk<F: Filesystem + ?Sized>(
         // is where a name the filesystem handed back decomposed becomes the
         // path it was recorded as. `on_disk` keeps the spelling the folder
         // actually uses, because that is what has to be opened.
-        let name = crate::format::nfc(&name).into_owned();
+        let name = crate::format::nfc(name).into_owned();
         let path = if prefix.is_empty() {
             name
         } else {
@@ -1514,15 +1554,20 @@ fn walk<F: Filesystem + ?Sized>(
                 Err(error) => return Err(WorkingError::io(&on_disk, error)),
             };
             found.links.insert(path.clone(), target);
-        } else if let Ok(Some(stamp)) = filesystem.stamp(&on_disk) {
-            // Decision 0043: taken here, with the walk, because this is where
-            // the entry is known to be a regular file and because a stamp
-            // taken later would be a stamp of a folder that has moved on.
-            // A filesystem with no such thing to report, and a file that
-            // vanished between the listing and the question, are the same
-            // answer: nothing is remembered about it and the next command that
-            // wants its digest reads it.
-            found.stamps.insert(path.clone(), stamp);
+        } else if let Ok((stamp, mode)) = filesystem.stamp_with_mode(&on_disk) {
+            if let Some(mode) = mode {
+                found.modes.insert(path.clone(), mode);
+            }
+            if let Some(stamp) = stamp {
+                // Decision 0043: taken here, with the walk, because this is where
+                // the entry is known to be a regular file and because a stamp
+                // taken later would be a stamp of a folder that has moved on.
+                // A filesystem with no such thing to report, and a file that
+                // vanished between the listing and the question, are the same
+                // answer: nothing is remembered about it and the next command that
+                // wants its digest reads it.
+                found.stamps.insert(path.clone(), stamp);
+            }
         }
         found.files.insert(path, on_disk);
     }
@@ -1668,6 +1713,23 @@ impl std::error::Error for WorkingError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(unix, feature = "disk"))]
+    #[test]
+    fn executable_uses_the_mode_from_the_walk() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = std::env::temp_dir().join(format!("historica-mode-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("script");
+        std::fs::write(&file, b"run").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let before = Working::read_on(&Disk, &root, &skipped("")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let after = Working::read(&root, &skipped("")).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(before.executable("script").unwrap(), Some(true));
+        assert_eq!(after.executable("script").unwrap(), Some(false));
+    }
 
     fn skipped(text: &str) -> Skipped {
         Skipped::from_rules(text.lines().filter(|line| !line.is_empty()).map(|line| {

@@ -38,6 +38,8 @@ fn program() -> Command {
     };
     if let Some(directory) = cache::base() {
         command.arg("--cache-dir").arg(directory);
+    } else {
+        command.arg("--no-cache");
     }
     command
 }

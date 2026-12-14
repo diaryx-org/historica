@@ -177,9 +177,18 @@ pub const PATH_PREFIX: &str = "path:";
 /// exactly, for the file whose own name would otherwise be read as a spelling.
 pub fn file_in(store: &Store, revision: &RevisionId, spelling: &str) -> Result<FileId, Failure> {
     let tree = store.tree(revision).map_err(Failure::error)?;
+    file_in_tree(store, &tree, revision, spelling)
+}
 
+/// Resolve a spelling against the tree the caller already materialised.
+pub fn file_in_tree(
+    store: &Store,
+    tree: &Tree,
+    revision: &RevisionId,
+    spelling: &str,
+) -> Result<FileId, Failure> {
     if let Some(named) = spelling.strip_prefix(FILE_PREFIX) {
-        return file_named(store, &tree, revision, named);
+        return file_named(store, tree, revision, named);
     }
     // Decision 0033: a store spells a path in normal form C, and a person's
     // keyboard, shell, and tab completion may not.

@@ -1360,6 +1360,9 @@ pub struct Store<F = Disk, C = NoCache> {
     /// missing a parent — which leaves every reader on the walk. Let go of
     /// whenever the documents change.
     stating: OnceCell<Option<std::sync::Arc<tree::Stating>>>,
+    /// Only the latest request is retained. A survey and its content
+    /// preflight can share this without retaining every historical tree.
+    resolved: RefCell<Option<Resolved>>,
     /// File states this command has already held, by the digest of their
     /// bytes: the cache's states, kept in memory rather than on disk, so that
     /// one command reading a file twice replays it once. Emptied with the
@@ -1379,6 +1382,9 @@ pub struct Store<F = Disk, C = NoCache> {
     /// forgets what the one thing a reader believes without re-reading it, so
     /// the command that holds a store to its own rules must not take it.
     cache: Option<C>,
+    /// A host running without caches may still need to purge earlier
+    /// materialisations when it destroys content.
+    cleanup: Option<C>,
     /// Whether a writer has filed something the catalogue a host keeps does
     /// not name yet. Decision 0077: set by the writers, cleared by
     /// [`Store::keep_catalogue`].
@@ -1402,6 +1408,12 @@ pub(super) struct Document {
     /// can still name it.
     file: PathBuf,
     whole: OnceCell<RevisionDocument>,
+}
+
+#[derive(Debug, Clone)]
+struct Resolved {
+    heads: Vec<RevisionId>,
+    merged: std::sync::Arc<MergedTree>,
 }
 
 impl Document {
@@ -1768,11 +1780,13 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             catalogue: OnceCell::new(),
             walked: OnceCell::new(),
             stating: OnceCell::new(),
+            resolved: RefCell::new(None),
             read: RefCell::new(Read::default()),
             states: RefCell::new(States::default()),
             settled: RefCell::new(BTreeMap::new()),
             scanned: Cell::new(false),
             cache,
+            cleanup: None,
             unkept: Cell::new(false),
             names,
             skipped,
@@ -1789,6 +1803,14 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     pub fn reading_everything(mut self) -> Self {
         self.cache = None;
         self.forget_catalogue();
+        self
+    }
+
+    /// Register an old cache for state deletion only. No cache reads
+    /// or writes are enabled. Used by the CLI when caching is disabled
+    /// and a command such as forget must still remove derived copies.
+    pub fn with_state_cleanup(mut self, cache: C) -> Self {
+        self.cleanup = Some(cache);
         self
     }
 
@@ -3141,6 +3163,110 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         })
     }
 
+    /// Share the file set between readers of the same heads. Only tree
+    /// facts are shared. Content still goes through the forgetting checks.
+    pub fn resolved_tree(
+        &self,
+        heads: &[RevisionId],
+    ) -> Result<std::sync::Arc<MergedTree>, MaterialiseError> {
+        if let Some(held) = self.resolved.borrow().as_ref()
+            && held.heads == heads
+        {
+            return Ok(held.merged.clone());
+        }
+        let tree = match heads {
+            [head] => self.linear_tree(*head),
+            _ => None,
+        };
+        let merged = std::sync::Arc::new(match tree {
+            Some(tree) => tree,
+            None => self.merged_tree_of(heads)?,
+        });
+        *self.resolved.borrow_mut() = Some(Resolved {
+            heads: heads.to_vec(),
+            merged: merged.clone(),
+        });
+        Ok(merged)
+    }
+
+    /// Follow the one parent edge directly. Anything needing the general
+    /// rules or a diagnostic falls back to the ordinary merge. Only a
+    /// chain covering the entire store can populate the store-wide index.
+    fn chain(&self, mut id: RevisionId) -> Option<Vec<tree::Event<'_>>> {
+        let mut events = Vec::new();
+        loop {
+            if events.len() >= self.documents.len() {
+                return None;
+            }
+            let document = self.documents.get(&id)?.whole().ok()?;
+            events.push(tree::Event {
+                revision: id,
+                document,
+            });
+            match document.parents.len() {
+                0 => break,
+                1 => id = *document.parents.first()?,
+                _ => return None,
+            }
+        }
+        events.reverse();
+        Some(events)
+    }
+
+    fn linear_tree(&self, id: RevisionId) -> Option<MergedTree> {
+        let events = self.chain(id)?;
+        let merged = tree::text_tree(&events)?;
+        if events.len() == self.documents.len() && self.stating.get().is_none() {
+            self.stating
+                .get_or_init(|| Some(std::sync::Arc::new(tree::chain_statements(&events, None))));
+        }
+        Some(merged)
+    }
+
+    /// Read a single text path in a linear history of edits to an
+    /// initial import, without building a tree or indexing other files.
+    /// None requests ordinary resolution, including fetches, diagnostics
+    /// and path contests. The normal replay still verifies the content.
+    pub fn local_text_at_path(&self, head: &RevisionId, path: &str) -> Option<State> {
+        let events = self.chain(*head)?;
+        let root = events.first()?.document;
+        if events.iter().enumerate().any(|(i, event)| {
+            let doc = event.document;
+            (i != 0 && !doc.added.is_empty())
+                || !doc.dropped.is_empty()
+                || !doc.moved.is_empty()
+                || !doc.links.is_empty()
+                || !doc.bytes.is_empty()
+                || !doc.modes.is_empty()
+                || doc.edited.keys().any(|file| !root.added.contains_key(file))
+        }) {
+            return None;
+        }
+        let mut matches = root.added.iter().filter(|(_, name)| name.as_str() == path);
+        let (&file, _) = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        let catalogue = self.catalogue().ok()?;
+        for event in &events {
+            let doc = event.document;
+            for digest in doc.text.get(&file).into_iter().chain(doc.edited.get(&file)) {
+                if !catalogue.contains(digest) {
+                    return None;
+                }
+            }
+        }
+        let index = tree::chain_statements(&events, Some(file));
+        match self
+            .walked_content(head, &file, Caching::Take, Verify::Asked, Some(&index))
+            .ok()?
+        {
+            Stated::Known(state) => Some(Rc::unwrap_or_clone(state)),
+            Stated::Absent => Some(State::empty()),
+            Stated::Unstated => None,
+        }
+    }
+
     /// Which revisions state each file's content, over every revision held.
     ///
     /// Decision 0081: built on first need and kept until the documents
@@ -3625,7 +3751,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         caching: Caching,
     ) -> Result<Stated, MaterialiseError> {
         match caching {
-            Caching::Replay => self.walked_content(head, file, caching, Verify::EveryStep),
+            Caching::Replay => self.walked_content(head, file, caching, Verify::EveryStep, None),
             // Decision 0092: a refusal names the document it named before.
             // A walk that hashed only the state asked for may have passed a
             // wrong digest on the way and then failed later, on the hash or
@@ -3634,9 +3760,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             // before, every step hashed, and its refusal is the one returned.
             // Failing costs a second walk; succeeding costs none.
             Caching::Take => self
-                .walked_content(head, file, caching, Verify::Asked)
+                .walked_content(head, file, caching, Verify::Asked, None)
                 .map_err(|error| {
-                    match self.walked_content(head, file, caching, Verify::EveryStep) {
+                    match self.walked_content(head, file, caching, Verify::EveryStep, None) {
                         Err(first) => first,
                         // Every step hashed is every check the first walk
                         // made and more, so this does not happen; if it
@@ -3728,6 +3854,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         file: &FileId,
         caching: Caching,
         verify: Verify,
+        targeted: Option<&tree::Stating>,
     ) -> Result<Stated, MaterialiseError> {
         let mut known: BTreeMap<RevisionId, Stated> = BTreeMap::new();
         let mut stack = vec![*head];
@@ -3735,13 +3862,15 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         // work: a revision that says nothing about the file holds what the one
         // statement it sees says, so the walk goes there rather than through
         // every revision between. `check` walks every step.
-        let stating = match caching {
-            Caching::Take => self.stating(),
-            Caching::Replay => None,
+        let all = if targeted.is_none() && caching == Caching::Take {
+            self.stating()
+        } else {
+            None
         };
+        let stating = targeted.or(all.as_deref());
         // Decision 0093: who reads each state, so the last reader moves it
         // rather than copying it.
-        let mut readers = self.readers(head, file, caching, stating.as_deref());
+        let mut readers = self.readers(head, file, caching, stating);
         // What this walk cost, in operation documents it had to apply rather
         // than read an answer for. It is what decides whether the answer is
         // kept. A revision that says nothing about the file costs nothing to
@@ -4101,7 +4230,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     fn clear_cache(&self) {
         self.states.borrow_mut().clear();
         self.settled.borrow_mut().clear();
-        if let Some(cache) = &self.cache {
+        for cache in self.cache.iter().chain(&self.cleanup) {
             cache.forget_states();
         }
     }
@@ -4398,6 +4527,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         let _ = held.whole.set(document.clone());
         self.documents.insert(id, held);
         self.stating = OnceCell::new();
+        self.resolved.get_mut().take();
         // And where the catalogue is kept, for the same reason: whatever a
         // writer filed since the last revision is now named by one, and a
         // reader in the next command should find it without walking
@@ -4438,6 +4568,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         let _ = held.whole.set(document.clone());
         self.documents.insert(id, held);
         self.stating = OnceCell::new();
+        self.resolved.get_mut().take();
         Some(id)
     }
 
@@ -4450,6 +4581,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     pub(crate) fn withdraw(&mut self, id: &RevisionId) {
         self.documents.remove(id);
         self.stating = OnceCell::new();
+        self.resolved.get_mut().take();
     }
 
     /// Whether this store already holds the bytes `id` names, for a writer

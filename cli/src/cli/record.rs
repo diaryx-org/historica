@@ -173,11 +173,7 @@ pub fn record(base: &Path, root: PathBuf, arguments: Vec<String>) -> Result<u8, 
         perform(&repository, from, to)?;
     }
 
-    let working = super::cache::working(&repository, &store).map_err(Failure::error)?;
-    // Decision 0089: a file the folder holds is diffed against its base, so
-    // content a fetch left with the copy is fetched first, or the record is
-    // refused whole. A file the folder lacks is read as held elsewhere.
-    super::elsewhere::folder_held_whole(&mut store, &working, &parents, None)?;
+    let working = super::elsewhere::read_folder(&mut store, &repository, &parents, None)?;
 
     // A kind is a fact about a file, so a path with no file under it has
     // nothing to be a fact about. Said here rather than passed over, because
@@ -337,20 +333,17 @@ pub fn amend(root: PathBuf, arguments: Vec<String>) -> Result<u8, Failure> {
 
     // A reword states what its predecessor stated, so there is nothing here
     // for a walk of the folder to find.
-    let working = match rewording {
-        true => Working::unread(&repository),
-        false => super::cache::working(&repository, &store).map_err(Failure::error)?,
-    };
-    // Decision 0089, as `record` asks it: the folder holds the amended
-    // revision, and is surveyed against that revision's parents.
-    if !rewording {
+    let working = if rewording {
+        Working::unread(&repository)
+    } else {
+        // The folder holds the amended revision and is surveyed against its parents.
         let mut laid: Vec<RevisionId> = store
             .revision(&revision)
             .map(|held| held.parents.iter().copied().collect())
             .unwrap_or_default();
         laid.push(revision);
-        super::elsewhere::folder_held_whole(&mut store, &working, &laid, None)?;
-    }
+        super::elsewhere::read_folder(&mut store, &repository, &laid, None)?
+    };
     let mut platform = Platform;
 
     if dry_run {

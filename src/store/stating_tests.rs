@@ -267,3 +267,55 @@ fn a_keep_into_a_payload_does_not_read_every_document() {
         "the catalogue files this digest as a payload, and that is an answer"
     );
 }
+
+#[test]
+fn a_single_head_reuses_its_tree_and_a_new_revision_invalidates_it() {
+    let folder = Scratch::new("resolved");
+    let mut store = Store::init(folder.join("history")).unwrap();
+    std::fs::write(folder.join("one"), "first\n").unwrap();
+    std::fs::write(folder.join("two"), "second\n").unwrap();
+    let root = recorded(&mut store, &folder, vec![], "root");
+    let first = store.resolved_tree(&[root]).unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        &first,
+        &store.resolved_tree(&[root]).unwrap()
+    ));
+    std::fs::write(folder.join("one"), "changed\n").unwrap();
+    let next = recorded(&mut store, &folder, vec![root], "edit");
+    assert!(store.resolved.borrow().is_none());
+    assert_eq!(
+        store.local_text_at_path(&next, "one").unwrap().text(),
+        "changed\n"
+    );
+    assert_eq!(
+        store.local_text_at_path(&next, "two").unwrap().text(),
+        "second\n"
+    );
+    assert!(store.local_text_at_path(&next, "absent").is_none());
+    assert_eq!(
+        *store.resolved_tree(&[next]).unwrap(),
+        store.merged_tree(&next).unwrap()
+    );
+    answers_alike("linear", &store);
+}
+
+#[test]
+fn batch_hashing_preserves_order_and_reports_errors_in_place() {
+    let folder = Scratch::new("digest-batch");
+    let small = folder.join("small");
+    let large = folder.join("large");
+    let missing = folder.join("absent");
+    std::fs::write(&small, b"small").unwrap();
+    std::fs::write(&large, vec![42; 131073]).unwrap();
+    let mut paths = vec![small.as_path(); 260];
+    paths[67] = &large;
+    paths[140] = &missing;
+    let results = Disk.digest_batch(&paths).unwrap();
+    assert_eq!(results.len(), paths.len());
+    for (path, result) in paths.iter().zip(results) {
+        assert_eq!(
+            result.map_err(|e| e.kind()),
+            crate::fs::digest_of(&Disk, path).map_err(|e| e.kind())
+        );
+    }
+}

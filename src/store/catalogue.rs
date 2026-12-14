@@ -82,6 +82,10 @@ impl Catalogue {
         self.at.get(id).cloned()
     }
 
+    pub(super) fn contains(&self, id: &RevisionId) -> bool {
+        self.at.contains_key(id)
+    }
+
     /// Every digest catalogued, with where it is.
     ///
     /// Only ever asked of a catalogue a pass built. What the whole of a
@@ -199,24 +203,32 @@ impl Catalogue {
 /// produce: the store looks where `forget` files a stand-in before it
 /// believes this.
 pub(super) fn cached<C: Cache + ?Sized>(cache: &C) -> Option<Catalogue> {
-    let mut filings = cache.catalogue()?;
+    let filings = cache.catalogue()?;
     if filings.is_empty() {
         return None;
     }
-    // By path, so that two files a host kept under one digest resolve to the
-    // one a pass would have kept: the first in walk order.
-    super::sort_by_path(&mut filings, |filing| filing.path.as_path());
     let mut catalogue = Catalogue {
         kept: true,
         ..Catalogue::default()
     };
     for filing in filings {
         let document = claims(&filing.path, &OPERATION_SUFFIXES);
-        catalogue.at.entry(filing.digest).or_insert(Located {
+        // Only duplicate digests need path comparison. Keep the first in
+        // walk order, just as a stable sort by path followed by insertion did.
+        let located = Located {
             path: filing.path,
             forgets: filing.forgets,
             document,
-        });
+        };
+        catalogue
+            .at
+            .entry(filing.digest)
+            .and_modify(|held| {
+                if located.path < held.path {
+                    *held = located.clone();
+                }
+            })
+            .or_insert(located);
     }
     catalogue.index();
     Some(catalogue)
@@ -294,6 +306,17 @@ pub(super) fn read<F: Filesystem + ?Sized, C: Cache + ?Sized>(
     let mut parsed: BTreeMap<RevisionId, OperationDocument> = BTreeMap::new();
     let mut resolutions: BTreeMap<RevisionId, ResolutionDocument> = BTreeMap::new();
     let mut filings: Vec<(RevisionId, Located)> = Vec::new();
+    // Reconciliation skips known paths. Only batch a fresh pass.
+    let mut batch = if held.is_empty() && here.len() >= 64 {
+        let payloads: Vec<_> = here
+            .iter()
+            .filter(|p| !claims(p, &OPERATION_SUFFIXES))
+            .map(PathBuf::as_path)
+            .collect();
+        files.digest_batch(&payloads).map(Vec::into_iter)
+    } else {
+        None
+    };
     for path in here {
         let relative = match path.strip_prefix(root) {
             Ok(relative) => relative.to_path_buf(),
@@ -313,7 +336,10 @@ pub(super) fn read<F: Filesystem + ?Sized, C: Cache + ?Sized>(
             // its digest, and decision 0043 takes that in pieces rather than
             // holding a photograph to hash it.
             None if !document => {
-                let id = crate::fs::digest_of(files, &path)
+                let id = batch
+                    .as_mut()
+                    .and_then(Iterator::next)
+                    .unwrap_or_else(|| crate::fs::digest_of(files, &path))
                     .map_err(|error| StoreError::io(&path, error))?;
                 (id, None)
             }
@@ -411,6 +437,30 @@ pub(super) fn read<F: Filesystem + ?Sized, C: Cache + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_filings_keep_the_first_in_path_order() {
+        struct Copies;
+        impl Cache for Copies {
+            fn catalogue(&self) -> Option<Vec<Filing>> {
+                Some(
+                    ["a.txt", "a/b.ops.txt", "z"]
+                        .into_iter()
+                        .map(|name| Filing {
+                            digest: digest(b"copy"),
+                            path: PathBuf::from(name),
+                            forgets: (name == "a/b.ops.txt").then(|| digest(b"old")),
+                        })
+                        .collect(),
+                )
+            }
+        }
+        let catalogue = cached(&Copies).unwrap();
+        let located = catalogue.at(&digest(b"copy")).unwrap();
+        assert_eq!(located.path, PathBuf::from("a/b.ops.txt"));
+        assert!(located.document);
+        assert_eq!(catalogue.forgetting(&digest(b"old")), [digest(b"copy")]);
+    }
 
     fn filed(path: &str, forgets: Option<RevisionId>) -> Located {
         Located {

@@ -252,7 +252,7 @@ fn usage() -> String {
     // Measuring is not CI: see `bench` for why a timing must not fail a build.
     out.push_str(&format!(
         "  {:<20}{}\n",
-        "bench [<shape>]", "time the reading commands on a store built to order"
+        "bench [<options>]", "time captures and reads with optional --git and --no-cache"
     ));
     // Nor is searching for longer than a build should take.
     out.push_str(&format!(

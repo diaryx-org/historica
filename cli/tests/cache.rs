@@ -231,7 +231,16 @@ fn an_entry_holding_a_different_file_is_never_reached() {
 
 #[test]
 fn forgetting_destroys_the_copies_a_cache_would_otherwise_keep() {
-    let directory = recorded("forgotten");
+    check_forgetting("forgotten", false);
+}
+
+#[test]
+fn disabling_the_cache_still_removes_forgotten_content() {
+    check_forgetting("forgotten-disabled", true);
+}
+
+fn check_forgetting(test: &str, disabled: bool) {
+    let directory = recorded(test);
     let head = head(&directory);
 
     let secret = "line 3\n";
@@ -244,10 +253,11 @@ fn forgetting_destroys_the_copies_a_cache_would_otherwise_keep() {
         "the cache should be holding the file that is about to be redacted"
     );
 
-    let output = run(
-        &directory,
-        &["forget", &head, "notes.txt", "--lines", "3..3"],
-    );
+    let mut args = vec!["forget", &head, "notes.txt", "--lines", "3..3"];
+    if disabled {
+        args.insert(0, "--no-cache");
+    }
+    let output = run(&directory, &args);
     assert!(
         output.status.success(),
         "forgetting failed: {}",
@@ -891,4 +901,32 @@ fn a_store_made_again_where_one_was_takes_nothing_from_its_cache() {
     stdout(&directory, &["record", "-m", "again"]);
     assert_eq!(stdout(&directory, &["cat", "head", "notes.txt"]), text);
     assert!(stdout(&directory, &["check"]).ends_with("nothing to report\n"));
+}
+
+#[test]
+fn no_cache_skips_reads_and_writes_even_with_a_configured_directory() {
+    let directory = scratch("disabled");
+    let cache = cache_of(&directory);
+    stdout(&directory, &["--no-cache", "init"]);
+    for i in 0..132 {
+        fs::write(directory.join(format!("file{i}")), format!("line {i}\n")).unwrap();
+    }
+    stdout(&directory, &["--no-cache", "record", "-m", "initial"]);
+    let clean = stdout(&directory, &["--no-cache", "status"]);
+    assert!(!cache.exists());
+    assert_eq!(clean, stdout(&directory, &["status"]));
+    let remembered = fs::read(cache.join("working.txt")).unwrap();
+    fs::write(directory.join("file42"), "edited\n").unwrap();
+    let changed = stdout(&directory, &["--no-cache", "status"]);
+    assert!(changed.contains("file42"));
+    assert_eq!(fs::read(cache.join("working.txt")).unwrap(), remembered);
+    assert_eq!(changed, stdout(&directory, &["status"]));
+    assert!(
+        !run(
+            &directory,
+            &["--no-cache", "--cache-dir", "elsewhere", "status"]
+        )
+        .status
+        .success()
+    );
 }

@@ -72,7 +72,7 @@ const FETCHING: &str =
 const FETCHING: &str = "";
 
 const COMMANDS: &str = "\
-usage: historica [-C <dir>] [--cache-dir <dir>] <command> [<arguments>]
+usage: historica [-C <dir>] [--cache-dir <dir> | --no-cache] <command> [<arguments>]
 
 reading a store
   status [--onto <target>] [--merge <target>]
@@ -283,6 +283,7 @@ what a command has read is kept outside the store, so the next one need not
 read it again, in a directory per store below --cache-dir, or
 $HISTORICA_CACHE_DIR, or $XDG_CACHE_HOME/historica, or ~/Library/Caches/historica
 on macOS and ~/.cache/historica elsewhere. deleting any of it loses nothing.
+--no-cache skips cache reads and writes. forgetting still removes cached copies.
 ";
 
 /// The last paragraph, in a build that can reach a program beside this one.
@@ -378,6 +379,7 @@ fn no_statement_of_a_plan(command: &str, dry_run: bool, fields: bool) -> Result<
 pub fn run(arguments: impl IntoIterator<Item = String>) -> Result<u8, Failure> {
     let mut arguments = arguments.into_iter();
     let mut base: Option<PathBuf> = None;
+    let mut disabled = false;
     let mut cache_dir: Option<PathBuf> = None;
 
     let command = loop {
@@ -391,6 +393,7 @@ pub fn run(arguments: impl IntoIterator<Item = String>) -> Result<u8, Failure> {
                     .ok_or_else(|| Failure::usage("`-C` wants a directory"))?;
                 base = Some(PathBuf::from(directory));
             }
+            "--no-cache" => disabled = true,
             "--cache-dir" => {
                 let directory = arguments
                     .next()
@@ -411,7 +414,10 @@ pub fn run(arguments: impl IntoIterator<Item = String>) -> Result<u8, Failure> {
     };
 
     let rest: Vec<String> = arguments.collect();
-    cache::init(cache_dir);
+    if disabled && cache_dir.is_some() {
+        return Err(Failure::usage("choose either --cache-dir or --no-cache"));
+    }
+    cache::init(cache_dir, disabled);
     // Decision 0074: a command asked for a statement leaves one behind even
     // when it stops. Asked here rather than in each command because the point
     // is to cover the paths a command has no answer for — an I/O failure part
@@ -1042,10 +1048,7 @@ fn status(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
     // folder somebody typed `mv` in shows an `added` and a `dropped` — and the
     // suggestion beside them is where the survey says it noticed.
     let parents = target::parents(&store, onto.as_deref(), &joining)?;
-    let working = cache::working(&repository, &store).map_err(Failure::error)?;
-    // Decision 0089: a file the folder holds is compared with its content
-    // here, which is fetched from the copy where a fetch left it there.
-    elsewhere::folder_held_whole(&mut store, &working, &parents, None)?;
+    let working = elsewhere::read_folder(&mut store, &repository, &parents, None)?;
     // The whole folder: `status` says how the folder and the store differ, and
     // a report of some of that difference is a report a person has to
     // remember the shape of.
@@ -1389,7 +1392,11 @@ fn files(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
 
     let id = target::resolve(&store, &spelling)?;
     let tree = store.tree(&id).map_err(Failure::error)?;
-    printing(|out| render::files(out, &tree))
+    printing(|out| {
+        let mut buffered = io::BufWriter::new(out);
+        render::files(&mut buffered, &tree)?;
+        buffered.flush()
+    })
 }
 
 /// `cat <target> <path>` — one file, materialised.
@@ -1409,30 +1416,44 @@ fn cat(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
     }
 
     let id = target::resolve(&store, &spelling)?;
-    let file = target::file_in(&store, &id, &path)?;
+    if !path.starts_with(target::FILE_PREFIX) {
+        let name = historica::format::nfc(path.strip_prefix(target::PATH_PREFIX).unwrap_or(&path));
+        if let Some(state) = store.local_text_at_path(&id, &name) {
+            return printing(|out| out.write_all(state.text().as_bytes()));
+        }
+    }
+    let resolved = store.resolved_tree(&[id]).map_err(Failure::error)?;
+    let tree = &resolved.tree;
+    let file = target::file_in_tree(&store, tree, &id, &path)?;
     // Decision 0040: a link has no bytes, and printing the target where the
     // content goes would be a rendering standing in for a file. Named here
     // rather than left to the store's own refusal so that the reader is told
     // what it points at, which is the question they were asking.
-    let tree = store.tree(&id).map_err(Failure::error)?;
     if let Some(target) = tree.target(&file) {
         return Err(Failure::error(format!(
             "`{path}` is a link to `{}`, so there is nothing to print; \
              what it holds is where it points",
-            historica::update::materialise(&tree, tree.path(&file).unwrap_or(&path), target)
+            historica::update::materialise(tree, tree.path(&file).unwrap_or(&path), target)
                 .unwrap_or_else(|| target.to_string())
         )));
     }
     // Decision 0089: a file of lines whose content a fetch left with the
     // copy is fetched from it before a byte is printed, or refused whole.
-    if let Some(at) = tree.path(&file) {
+    let reopened = if let Some(at) = tree.path(&file) {
         let at = [at.to_owned()];
-        elsewhere::held_whole(&mut store, &[id], Some(&at))?;
-    }
+        elsewhere::held_whole(&mut store, &[id], Some(&at))?
+    } else {
+        false
+    };
     // Decision 0017: whichever kind of file it is, byte for byte. A picture
     // written to a terminal is a mess and a picture written to a pipe is a
     // picture, and choosing between those is the shell's business.
-    let content = store.content_at(&id, &file).map_err(Failure::error)?;
+    let content = if reopened {
+        store.content_at(&id, &file)
+    } else {
+        store.content_in(tree, &[id], &file)
+    }
+    .map_err(Failure::error)?;
     match content {
         Content::Lines(state) => printing(|out| out.write_all(state.text().as_bytes())),
         // Decision 0067: straight from the store's file to the stream, in

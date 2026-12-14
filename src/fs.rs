@@ -256,6 +256,10 @@ pub trait Filesystem {
     /// file; afterwards it must see the complete new one, never a missing or
     /// partially written destination.
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
+    /// Atomically replace a disposable cache file. Its directory entry need not survive a crash.
+    fn write_cache(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.write(path, bytes)
+    }
 
     /// Write a file that must not already exist, indivisibly.
     ///
@@ -421,6 +425,19 @@ pub trait Filesystem {
         Ok(None)
     }
 
+    /// Return the stamp and, when available from the same lookup, the
+    /// executable bit. With no bit here the caller asks executable on demand.
+    fn stamp_with_mode(&self, path: &Path) -> io::Result<(Option<Stamp>, Option<bool>)> {
+        self.stamp(path).map(|stamp| (stamp, None))
+    }
+
+    /// Optionally hash regular files in input order. Each result must
+    /// match digest_of. Return None to use ordinary sequential reads.
+    fn digest_batch(&self, paths: &[&Path]) -> Option<Vec<io::Result<crate::core::RevisionId>>> {
+        let _ = paths;
+        None
+    }
+
     /// Hand one file's bytes over in pieces, or `None` to be asked for it
     /// whole.
     ///
@@ -556,6 +573,9 @@ impl<T: Filesystem + ?Sized> Filesystem for &T {
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         (**self).write(path, bytes)
     }
+    fn write_cache(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        (**self).write_cache(path, bytes)
+    }
     fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         (**self).create_new(path, bytes)
     }
@@ -595,6 +615,12 @@ impl<T: Filesystem + ?Sized> Filesystem for &T {
     fn stamp(&self, path: &Path) -> io::Result<Option<Stamp>> {
         (**self).stamp(path)
     }
+    fn stamp_with_mode(&self, path: &Path) -> io::Result<(Option<Stamp>, Option<bool>)> {
+        (**self).stamp_with_mode(path)
+    }
+    fn digest_batch(&self, paths: &[&Path]) -> Option<Vec<io::Result<crate::core::RevisionId>>> {
+        (**self).digest_batch(paths)
+    }
     fn read_in_pieces(&self, path: &Path, each: &mut dyn FnMut(&[u8])) -> io::Result<Option<()>> {
         (**self).read_in_pieces(path, each)
     }
@@ -624,6 +650,9 @@ macro_rules! forwarding {
             }
             fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
                 (**self).write(path, bytes)
+            }
+            fn write_cache(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+                (**self).write_cache(path, bytes)
             }
             fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
                 (**self).create_new(path, bytes)
@@ -673,6 +702,15 @@ macro_rules! forwarding {
             }
             fn stamp(&self, path: &Path) -> io::Result<Option<Stamp>> {
                 (**self).stamp(path)
+            }
+            fn stamp_with_mode(&self, path: &Path) -> io::Result<(Option<Stamp>, Option<bool>)> {
+                (**self).stamp_with_mode(path)
+            }
+            fn digest_batch(
+                &self,
+                paths: &[&Path],
+            ) -> Option<Vec<io::Result<crate::core::RevisionId>>> {
+                (**self).digest_batch(paths)
             }
             fn read_in_pieces(
                 &self,
@@ -891,6 +929,14 @@ impl Filesystem for Disk {
         // this write's own flushes then order the name after it.
         owed::settle()?;
         fs_transaction::exec::block_on(fs_transaction::StdFs.write_atomic(path, bytes))
+    }
+
+    fn write_cache(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        use fs_transaction::fs::Storage as _;
+        // Keep the staging, ordering and atomic rename. Only the final
+        // directory flush is unnecessary for a disposable cache.
+        owed::settle()?;
+        fs_transaction::exec::block_on(fs_transaction::StdFs.replace(path, bytes))
     }
 
     fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -1121,37 +1167,72 @@ impl Filesystem for Disk {
     }
 
     fn stamp(&self, path: &Path) -> io::Result<Option<Stamp>> {
+        self.stamp_with_mode(path).map(|(stamp, _)| stamp)
+    }
+    fn stamp_with_mode(&self, path: &Path) -> io::Result<(Option<Stamp>, Option<bool>)> {
         // The link itself, as every other question this trait answers is: a
         // stamp read through a link would describe the file at the other end,
         // and the walk that asks for one has already refused to follow it.
         let metadata = std::fs::symlink_metadata(path)?;
-        // A platform with no modification time is one this cannot speak for,
-        // and saying so costs a command the read it would have done anyway.
-        let Ok(modified) = metadata.modified() else {
-            return Ok(None);
-        };
-        Ok(Some(Stamp {
+        let stamp = metadata.modified().ok().map(|modified| Stamp {
             size: metadata.len(),
             modified,
+        });
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::PermissionsExt as _;
+            Some(metadata.permissions().mode() & 0o111 != 0)
+        };
+        #[cfg(not(unix))]
+        let mode = None;
+        Ok((stamp, mode))
+    }
+
+    fn digest_batch(&self, paths: &[&Path]) -> Option<Vec<io::Result<crate::core::RevisionId>>> {
+        if paths.len() < 64 {
+            return None;
+        }
+        // Bound simultaneous opens and scratch buffers. A failed spawn
+        // leaves its share of the work to the caller.
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(4)
+            .min(paths.len().div_ceil(64));
+        let hash = |chunk: &[&Path]| {
+            let mut buffer = vec![0; PIECE];
+            chunk
+                .iter()
+                .map(|path| {
+                    let mut hasher = crate::format::Hasher::new();
+                    stream_file(path, &mut buffer, &mut |piece| hasher.update(piece))?;
+                    Ok(hasher.finish())
+                })
+                .collect::<Vec<_>>()
+        };
+        Some(std::thread::scope(|scope| {
+            let mut chunks = paths.chunks(paths.len().div_ceil(workers));
+            let first = chunks.next().expect("nonempty batch");
+            let pending: Vec<_> = chunks
+                .map(|chunk| {
+                    (
+                        chunk,
+                        std::thread::Builder::new().spawn_scoped(scope, move || hash(chunk)),
+                    )
+                })
+                .collect();
+            let mut out = hash(first);
+            for (chunk, task) in pending {
+                out.extend(match task {
+                    Ok(task) => task.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                    Err(_) => hash(chunk),
+                });
+            }
+            out
         }))
     }
-
     fn read_in_pieces(&self, path: &Path, each: &mut dyn FnMut(&[u8])) -> io::Result<Option<()>> {
-        use io::Read as _;
-
-        let mut file = std::fs::File::open(path)?;
-        // One buffer, reused, and the only memory a fifty-megabyte photograph
-        // costs a command that wanted its digest.
-        let mut buffer = vec![0u8; PIECE];
-        loop {
-            let read = file.read(&mut buffer)?;
-            if read == 0 {
-                return Ok(Some(()));
-            }
-            each(&buffer[..read]);
-        }
+        stream_file(path, &mut vec![0; PIECE], each).map(Some)
     }
-
     fn write_in_pieces(
         &self,
         path: &Path,
@@ -1528,6 +1609,19 @@ fn io_error(error: fs_transaction::Error) -> io::Error {
     match error {
         fs_transaction::Error::Io(error) => error,
         other => io::Error::other(other),
+    }
+}
+
+#[cfg(feature = "disk")]
+fn stream_file(path: &Path, buffer: &mut [u8], each: &mut dyn FnMut(&[u8])) -> io::Result<()> {
+    use io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    loop {
+        let read = file.read(buffer)?;
+        if read == 0 {
+            return Ok(());
+        }
+        each(&buffer[..read]);
     }
 }
 

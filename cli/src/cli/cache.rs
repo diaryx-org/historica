@@ -39,10 +39,10 @@ pub type Store = historica::store::Store<Disk, Directory>;
 ///
 /// A lock rather than a `OnceLock` because [`super::run`] may be called more
 /// than once in one process, and each call decides afresh.
-static BASE: Mutex<Option<PathBuf>> = Mutex::new(None);
+static BASE: Mutex<(Option<PathBuf>, bool)> = Mutex::new((None, false));
 
 /// Decide the base for this run, from the flag if it was given.
-pub(super) fn init(flag: Option<PathBuf>) {
+pub(super) fn init(flag: Option<PathBuf>, disabled: bool) {
     let base = flag
         .or_else(|| given("HISTORICA_CACHE_DIR"))
         .or_else(|| {
@@ -55,7 +55,7 @@ pub(super) fn init(flag: Option<PathBuf>) {
             true => path,
             false => env::current_dir().map_or(path.clone(), |here| here.join(&path)),
         });
-    *BASE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = base;
+    *BASE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = (base, disabled);
 }
 
 /// An environment variable that holds a path, where it holds anything.
@@ -84,21 +84,22 @@ fn platform() -> Option<PathBuf> {
 /// in it nothing asks.
 #[allow(dead_code)]
 pub(crate) fn base() -> Option<PathBuf> {
+    let (base, disabled) = settings();
+    if disabled { None } else { base }
+}
+
+fn settings() -> (Option<PathBuf>, bool) {
     BASE.lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone()
 }
 
-pub(super) fn for_store(root: &Path) -> Option<PathBuf> {
-    let base = BASE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()?;
+fn for_store(root: &Path, base: PathBuf) -> PathBuf {
     // Canonical, so that `offer .` and a command run from a subdirectory name
     // the same store by the same path, and so the same directory.
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let named = digest(root.as_os_str().as_encoded_bytes()).to_string();
-    Some(base.join(&named[..16]))
+    base.join(&named[..16])
 }
 
 /// Open the store at `root`, caching where this run decided.
@@ -107,10 +108,15 @@ pub(super) fn for_store(root: &Path) -> Option<PathBuf> {
 /// was never true for, which is what decision 0078 moved it out of. A base
 /// that would put it there keeps nothing.
 pub(crate) fn open(root: &Path) -> Result<Store, StoreError> {
-    let directory = for_store(root)
+    let (base, disabled) = settings();
+    let directory = base
+        .map(|base| for_store(root, base))
         .filter(|cache| !cache.starts_with(root))
         .map(Directory::new);
-    Store::open_caching(root, directory)
+    match directory {
+        Some(cache) if disabled => Ok(Store::open_caching(root, None)?.with_state_cleanup(cache)),
+        directory => Store::open_caching(root, directory),
+    }
 }
 
 /// The directory `store` keeps its caches in, where it keeps any.
@@ -121,8 +127,18 @@ pub(crate) fn directory(store: &Store) -> Option<&Directory> {
 /// Walk the folder beside `store`, believing what the store's cache kept of
 /// it. Never a cache inside the folder, which would be walked.
 pub(crate) fn working(repository: &Path, store: &Store) -> Result<Working, WorkingError> {
-    match directory(store).filter(|cache| !cache.path().starts_with(repository)) {
-        Some(cache) => Working::read_caching(repository, store.skipped(), cache),
-        None => Working::read(repository, store.skipped()),
+    folder_reader(repository, store)()
+}
+
+/// Borrow just the rules and cache so the walk can overlap store reads.
+pub(crate) fn folder_reader<'a>(
+    repository: &'a Path,
+    store: &'a Store,
+) -> impl Fn() -> Result<Working, WorkingError> + Send + Copy + 'a {
+    let cache = directory(store).filter(|cache| !cache.path().starts_with(repository));
+    let skipped = store.skipped();
+    move || match cache {
+        Some(cache) => Working::read_caching(repository, skipped, cache),
+        None => Working::read(repository, skipped),
     }
 }
