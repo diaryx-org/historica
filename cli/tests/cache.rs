@@ -495,26 +495,36 @@ fn the_revisions_file_is_written_and_then_taken() {
 
     let held = fs::read_to_string(revisions_file_of(&directory)).expect("a revisions file");
     assert!(held.starts_with("historica-revisions-1\n"), "{held}");
-    // Every document in the store is in it, at the path it is at.
-    for path in revision_files(&directory) {
-        let relative = path
-            .strip_prefix(directory.join("history"))
-            .expect("a path under the store");
-        assert!(
-            held.contains(&format!(" {}\n", relative.display())),
-            "the file does not account for {}",
-            relative.display()
-        );
-    }
+    // Documents in the store are in it, at the path each is at. Not every
+    // one: a document written since the file was last kept is opened by each
+    // command until enough of them have gathered to be worth the write, so a
+    // `record` does not rewrite the whole history for the command after it.
+    let accounted: Vec<PathBuf> = revision_files(&directory)
+        .into_iter()
+        .filter(|path| {
+            let relative = path
+                .strip_prefix(directory.join("history"))
+                .expect("a path under the store");
+            held.contains(&format!(" {}\n", relative.display()))
+        })
+        .collect();
+    let all = revision_files(&directory).len();
+    assert!(!accounted.is_empty(), "the file accounts for no document");
+    assert!(
+        all - accounted.len() < 32,
+        "the file leaves {} of {all} documents to be opened",
+        all - accounted.len()
+    );
     // And it holds the documents themselves, verbatim: that is the whole of
     // what makes it cheaper than opening them, and the reason it can be
     // checked rather than believed.
-    let one = revision_files(&directory).pop().expect("a document");
-    assert!(
-        held.contains(&fs::read_to_string(&one).expect("a document")),
-        "the file does not hold {}",
-        one.display()
-    );
+    for one in &accounted {
+        assert!(
+            held.contains(&fs::read_to_string(one).expect("a document")),
+            "the file does not hold {}",
+            one.display()
+        );
+    }
 
     // Reading again with it in place is the same answer, and leaves it alone:
     // nothing changed, so nothing is rewritten.

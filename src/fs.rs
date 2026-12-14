@@ -933,9 +933,14 @@ impl Filesystem for Disk {
 
     fn write_cache(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         use fs_transaction::fs::Storage as _;
-        // Keep the staging, ordering and atomic rename. Only the final
-        // directory flush is unnecessary for a disposable cache.
-        owed::settle()?;
+        // Keep the staging, ordering and atomic rename. The final directory
+        // flush is unnecessary for a disposable cache, and so is settling
+        // what the store owes (decision 0095): that is paid before a write
+        // that names documents, so the name cannot outlive them, and a cache
+        // names nothing. What it says of a path is checked against the path
+        // by whoever reads it, and a path a crash took is one it is wrong
+        // about. Settling here made every cached `record` flush the whole
+        // filesystem a second time, for the revision it had just written.
         fs_transaction::exec::block_on(fs_transaction::StdFs.replace(path, bytes))
     }
 

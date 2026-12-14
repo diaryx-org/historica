@@ -64,6 +64,14 @@ use crate::fs::{Filesystem, Stamp, nanoseconds};
 
 use super::{REVISION_SUFFIXES, REVISIONS_DIR, StoreError, files_claiming};
 
+/// How many revision documents a pass opens before it hands the host every
+/// copy again.
+///
+/// Measured on Linux and btrfs: replacing the kept copies costs a flush of
+/// three to five milliseconds whatever their size, and opening one document
+/// costs about ten microseconds.
+const KEPT_AFTER: usize = 32;
+
 /// Read every revision document, taking what the host kept where it still
 /// stands.
 ///
@@ -169,10 +177,17 @@ pub(super) fn load<F: Filesystem + ?Sized, C: Cache>(
         }
     }
 
-    // Handed back when this pass and the host disagreed: a path it had to
-    // open, or one the host kept and the directory has since lost.
+    // Handed back when this pass and the host disagreed by enough to be
+    // worth a write: a host that kept nothing, a path it kept and the
+    // directory has since lost, or [`KEPT_AFTER`] paths this had to open. A write is every document this
+    // store holds, replaced durably, and a `record` adds one path, so handing
+    // back for each made every capture rewrite the whole history for the
+    // command after it. A few documents nobody kept cost that command one
+    // open each, which is less than the write by a wide margin.
     if let Some(cache) = cache
-        && (!opened.is_empty() || taken.len() != held.len())
+        && (opened.len() >= KEPT_AFTER
+            || taken.len() != held.len()
+            || (held.is_empty() && !opened.is_empty()))
     {
         let mut copies: Vec<&RevisionCopy> = taken
             .iter()
