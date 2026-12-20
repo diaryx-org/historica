@@ -1463,6 +1463,11 @@ struct Read {
     forgotten: BTreeMap<RevisionId, ForgottenPayload>,
     /// Digests looked for and not found, so a miss is not re-read either.
     absent: BTreeSet<RevisionId>,
+    /// Digests looked for as a document and found as a payload, its file
+    /// hashed. Decision 0049: holding the bytes is this store saying nothing
+    /// here forgot them, so no directory is walked to ask what stands in for
+    /// one of these.
+    whole: BTreeSet<RevisionId>,
     /// Which held documents forget which digest, as a full pass found them.
     ///
     /// A catalogue taken from the cache alone is believed about where a digest
@@ -2267,6 +2272,19 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         // a borrow held across it would be a borrow held across a call that
         // can ask this store questions of its own.
         let mut body = self.filed_body(id)?;
+        // A digest the catalogue files as a payload is not a document, and
+        // that is the catalogue answering rather than failing to: decision
+        // 0032 lets a `keep` count into a payload's lines, so every merge
+        // that kept lines of a file as it arrived asks this of a payload.
+        // Believed as any filing is, by hashing the file it names, and a hit
+        // proves itself (0049): the directory is walked for a digest nothing
+        // places, and this one is placed.
+        if body.is_none() && self.files_as_a_payload(id)? {
+            let mut read = self.read.borrow_mut();
+            read.absent.insert(*id);
+            read.whole.insert(*id);
+            return Ok(());
+        }
         // The catalogue could not produce it. That is an undelivered document
         // most of the time and a catalogue somebody edited the rest of it,
         // and the two are told apart by looking — which decision 0003
@@ -2278,14 +2296,13 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             self.upgrade()?;
             body = self.filed_body(id)?;
         }
-        // A digest the pass files as a payload is not a document, and that is
-        // the catalogue answering rather than failing to: decision 0032 lets
-        // a `keep` count into a payload's lines, so every merge that kept
-        // lines of a file as it arrived asks this of a payload. Believed as
-        // any filing is, by hashing the file it names; one that does not hash
-        // goes on to the scan.
+        // The pass may place as a payload what the held catalogue placed
+        // nowhere, or at a path that no longer hashes to it. One that still
+        // does not hash goes on to the scan.
         if body.is_none() && self.files_as_a_payload(id)? {
-            self.read.borrow_mut().absent.insert(*id);
+            let mut read = self.read.borrow_mut();
+            read.absent.insert(*id);
+            read.whole.insert(*id);
             return Ok(());
         }
         if body.is_none() {
@@ -2466,6 +2483,13 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         Ok(standing)
     }
 
+    /// Whether *nothing stands in for this* still has to be read from the
+    /// directory: no scan has answered it, and the store has not hashed the
+    /// digest's own bytes as a payload it holds (decision 0049).
+    fn absence_unread(&self, target: &RevisionId) -> bool {
+        !self.scanned.get() && !self.read.borrow().whole.contains(target)
+    }
+
     /// Every held forgetting document standing in for `target`.
     ///
     /// Decision 0014: a revision's `edit` line still names the destroyed
@@ -2481,7 +2505,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         // only reading them says so. This is reached when a document or a
         // payload was not found, which has already paid for that pass — and
         // where it has not, an absence is worth one.
-        if standing.is_empty() && !self.scanned.get() {
+        if standing.is_empty() && self.absence_unread(target) {
             self.upgrade()?;
             standing = self.standing(target)?;
         }
@@ -2599,7 +2623,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         // *Nothing stands in for this* is the one answer a catalogue taken
         // from the cache alone must not give, for the reason
         // [`Store::forgetting`] states at length.
-        if standing.is_empty() && !self.scanned.get() {
+        if standing.is_empty() && self.absence_unread(target) {
             self.upgrade()?;
             standing = self.standing(target)?;
         }
@@ -2632,7 +2656,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         let mut standing = self.standing(target)?;
         // *Nothing stands in for this* is the answer no cheap catalogue may
         // give, for the reason [`Store::forgetting`] states.
-        if standing.is_empty() && !self.scanned.get() {
+        if standing.is_empty() && self.absence_unread(target) {
             self.upgrade()?;
             standing = self.standing(target)?;
         }

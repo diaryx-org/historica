@@ -1233,6 +1233,95 @@ fn a_content_read_does_not_list_the_directory_the_catalogue_places_it_in() {
     );
 }
 
+/// Decision 0032 lets a `keep` count into the lines of a file as it arrived,
+/// so a merge that kept some of them names a payload where a document would
+/// be. The catalogue files that digest as a payload, which is the catalogue
+/// answering: the bytes are here, hashed, and 0049 makes holding them the
+/// answer to whether anything forgot them. So reading the merged file lists
+/// nothing below the top of `operations/`, where it used to walk all of it.
+#[test]
+fn a_merge_that_kept_lines_of_a_payload_is_read_without_a_walk() {
+    let files = Stamped::new();
+    files
+        .create_directory(Path::new(ROOT))
+        .expect("the working copy");
+    let notes = Path::new(ROOT).join("notes.md");
+    let mut store =
+        Store::init_on(files.clone(), Path::new(ROOT).join("history")).expect("a new store");
+    files
+        .write(&notes, b"one\ntwo\nthree\n")
+        .expect("a journal");
+    let root = record_at(&files, &mut store, Vec::new(), "a journal");
+    files.write(&notes, b"ONE\ntwo\nthree\n").expect("one side");
+    let left = record_at(&files, &mut store, vec![root], "one side");
+    files
+        .write(&notes, b"one\ntwo\nTHREE\n")
+        .expect("the other");
+    let right = record_at(&files, &mut store, vec![root], "the other");
+    files
+        .write(&notes, b"ONE\ntwo\nTHREE\n")
+        .expect("both together");
+    let merge = record_at(&files, &mut store, vec![left, right], "both together");
+    let file = *store
+        .tree(&merge)
+        .expect("a tree")
+        .files()
+        .next()
+        .expect("the file")
+        .0;
+    let payload = *store
+        .get(&root)
+        .expect("readable")
+        .expect("held")
+        .text
+        .get(&file)
+        .expect("the file arrived whole");
+    let named = *store
+        .get(&merge)
+        .expect("readable")
+        .expect("held")
+        .edited
+        .get(&file)
+        .expect("the merge states the file");
+    let resolution = store
+        .resolution(&named)
+        .expect("readable")
+        .expect("a merge whose sides differ states a resolution");
+    assert!(
+        resolution.pieces.iter().any(|piece| matches!(
+            piece,
+            historica::format::Piece::Keep { document, .. } if *document == payload
+        )),
+        "this history does not keep a line of the payload, so it tests nothing: {resolution:?}"
+    );
+
+    // One read first, for the answer to compare against, and to catalogue
+    // what a store that cached nothing recorded.
+    let open = || {
+        Store::open_caching_on(
+            files.clone(),
+            Path::new(ROOT).join("history"),
+            Some(Directory::on(files.clone(), CACHE)),
+        )
+        .expect("the store")
+    };
+    let first = open().content(&merge, &file).expect("the content");
+    assert_eq!(first.text(), "ONE\ntwo\nTHREE\n");
+
+    let listings = files.listings_under("history/operations");
+    assert_eq!(
+        open().content(&merge, &file).expect("the content"),
+        first,
+        "the same file, read the cheap way"
+    );
+    // Decision 0079's look at the top of `operations/`, and nothing else.
+    assert_eq!(
+        files.listings_under("history/operations"),
+        listings + 1,
+        "a `keep` into a payload the store holds walked the directory"
+    );
+}
+
 /// Decision 0077: a writer asks the catalogue it holds whether the bytes it is
 /// about to file are there, rather than walking `operations/` to find out, and
 /// keeps the catalogue as the revision lands. So a record into a store whose
