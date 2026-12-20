@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::core::{FileId, RevisionId};
 use crate::format::{
@@ -984,7 +985,34 @@ fn check_resolutions<F: Filesystem + ?Sized>(
         .flat_map(|(_, document)| document.bytes.keys().copied())
         .collect();
 
-    for (revision, document) in documents.iter().copied() {
+    // Parents before children, so that a merge's parents are read from where
+    // an earlier merge's left off: each state is replayed once by this
+    // command and held, rather than once for every merge above it. What is
+    // found is reported in digest order, as it was when that was the order
+    // they were read in.
+    let by_digest: BTreeMap<RevisionId, &RevisionDocument> = documents
+        .iter()
+        .map(|(revision, document)| (**revision, *document))
+        .collect();
+    let order = super::causal_order(
+        &by_digest
+            .iter()
+            .map(|(revision, document)| (*revision, document.parents.iter().copied().collect()))
+            .collect(),
+    );
+    // A revision with a parent that is not here is in no causal order, and
+    // is read last, in digest order.
+    let ordered: BTreeSet<RevisionId> = order.iter().copied().collect();
+    let unordered: Vec<RevisionId> = by_digest
+        .keys()
+        .filter(|revision| !ordered.contains(revision))
+        .copied()
+        .collect();
+    let mut replayed = super::Replayed::default();
+    let mut found: BTreeMap<RevisionId, Vec<Finding>> = BTreeMap::new();
+    for revision in order.iter().chain(&unordered) {
+        let document = by_digest[revision];
+        let report = found.entry(*revision).or_default();
         let parents: Vec<RevisionId> = document.parents.iter().copied().collect();
         if parents.len() < 2 {
             continue;
@@ -1001,7 +1029,7 @@ fn check_resolutions<F: Filesystem + ?Sized>(
             let mut states = Vec::new();
             let mut undelivered = false;
             for parent in &parents {
-                match store.replayed_content_of(parent, file) {
+                match store.replayed_content_of(&mut replayed, parent, file) {
                     // A side whose history never mentions the file is not a
                     // side that disagrees about it.
                     Ok(None) => {}
@@ -1027,7 +1055,7 @@ fn check_resolutions<F: Filesystem + ?Sized>(
             // question `record` asked before it wrote one.
             let differ = states
                 .windows(2)
-                .any(|pair| super::differ(&pair[0], &pair[1]));
+                .any(|pair| !Rc::ptr_eq(&pair[0], &pair[1]) && super::differ(&pair[0], &pair[1]));
 
             let resolves = document
                 .edited
@@ -1060,7 +1088,7 @@ fn check_resolutions<F: Filesystem + ?Sized>(
                 continue;
             }
             let named = document.edited[file];
-            if let Err(error) = store.replayed_content_of(revision, file) {
+            if let Err(error) = store.replayed_content_of(&mut replayed, revision, file) {
                 match error {
                     MaterialiseError::Content {
                         error: ReplayError::UnknownDocument { document },
@@ -1077,6 +1105,9 @@ fn check_resolutions<F: Filesystem + ?Sized>(
                 }
             }
         }
+    }
+    for finding in found.into_values().flatten() {
+        report.push(finding);
     }
 }
 

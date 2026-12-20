@@ -1221,6 +1221,23 @@ impl Readers {
     }
 }
 
+/// The states one `check` has replayed, by file and revision, so that it
+/// replays each once.
+///
+/// `check` asks for the work rather than the answer (decision 0035), and
+/// takes nothing a cache kept. This is not that: every state here was
+/// replayed by this command, each step held to the digest stated of it, and
+/// asking for it again is not doing less than was done. What it saves is the
+/// merges: decision 0032's obligation is asked of every file at every merge,
+/// of each parent, and each of those walked the file's whole history again.
+///
+/// Only what a walk that succeeded settled is held, so a history that
+/// refuses somewhere refuses for every reader that reaches it.
+#[derive(Debug, Default)]
+pub(crate) struct Replayed {
+    known: HashMap<(FileId, RevisionId), Stated>,
+}
+
 /// The digests stated about one revision's state that nothing has hashed it
 /// against yet: which revision stated each, and what it stated. Shared, since
 /// every revision that says nothing of the file holds its parent's.
@@ -3427,7 +3444,14 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         }
         let index = tree::chain_statements(&events, Some(file));
         match self
-            .walked_content(head, &file, Caching::Take, Verify::Asked, Some(&index))
+            .walked_content(
+                head,
+                &file,
+                Caching::Take,
+                Verify::Asked,
+                Some(&index),
+                None,
+            )
             .ok()?
         {
             Stated::Known(state) => Some(Rc::unwrap_or_clone(state)),
@@ -3918,12 +3942,32 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// running decision 0031's check that they produce what the document says
     /// they do — which is exactly the check `check` exists to run. Every
     /// other command wants the answer; this one wants the work.
+    ///
+    /// What the walk settled is held in `replayed`, and it stops at what an
+    /// earlier walk of the same command put there. The state is shared with
+    /// what is held, so two revisions one statement reaches hand back one
+    /// allocation, and a caller comparing them need not read either.
     pub(crate) fn replayed_content_of(
         &self,
+        replayed: &mut Replayed,
         head: &RevisionId,
         file: &FileId,
-    ) -> Result<Option<State>, MaterialiseError> {
-        self.content_of_with(head, file, Caching::Replay)
+    ) -> Result<Option<Rc<State>>, MaterialiseError> {
+        let stated = self.walked_content(
+            head,
+            file,
+            Caching::Replay,
+            Verify::EveryStep,
+            None,
+            Some(replayed),
+        )?;
+        match stated {
+            Stated::Known(state) => Ok(Some(state)),
+            Stated::Absent => Ok(None),
+            // A merge that states no resolution — a hand that omitted it —
+            // reads by the algorithm instead.
+            Stated::Unstated => Ok(Some(Rc::new(self.merged_content(head, file)?.state))),
+        }
     }
 
     fn content_of_with(
@@ -3993,7 +4037,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         caching: Caching,
     ) -> Result<Stated, MaterialiseError> {
         match caching {
-            Caching::Replay => self.walked_content(head, file, caching, Verify::EveryStep, None),
+            Caching::Replay => {
+                self.walked_content(head, file, caching, Verify::EveryStep, None, None)
+            }
             // Decision 0092: a refusal names the document it named before.
             // A walk that hashed only the state asked for may have passed a
             // wrong digest on the way and then failed later, on the hash or
@@ -4002,9 +4048,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             // before, every step hashed, and its refusal is the one returned.
             // Failing costs a second walk; succeeding costs none.
             Caching::Take => self
-                .walked_content(head, file, caching, Verify::Asked, None)
+                .walked_content(head, file, caching, Verify::Asked, None, None)
                 .map_err(|error| {
-                    match self.walked_content(head, file, caching, Verify::EveryStep, None) {
+                    match self.walked_content(head, file, caching, Verify::EveryStep, None, None) {
                         Err(first) => first,
                         // Every step hashed is every check the first walk
                         // made and more, so this does not happen; if it
@@ -4031,12 +4077,18 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         file: &FileId,
         caching: Caching,
         stating: Option<&tree::Stating>,
+        replayed: Option<&Replayed>,
     ) -> Readers {
         let mut readers = Readers::default();
         let mut reached: BTreeSet<RevisionId> = BTreeSet::new();
         let mut stack = vec![*head];
         while let Some(id) = stack.pop() {
             if !reached.insert(id) {
+                continue;
+            }
+            // Settled by an earlier walk of this command, which the walk
+            // takes and reads nothing behind.
+            if replayed.is_some_and(|replayed| replayed.known.contains_key(&(*file, id))) {
                 continue;
             }
             let Some(document) = self
@@ -4097,6 +4149,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         caching: Caching,
         verify: Verify,
         targeted: Option<&tree::Stating>,
+        settled: Option<&mut Replayed>,
     ) -> Result<Stated, MaterialiseError> {
         let mut known: BTreeMap<RevisionId, Stated> = BTreeMap::new();
         let mut stack = vec![*head];
@@ -4112,7 +4165,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         let stating = targeted.or(all.as_deref());
         // Decision 0093: who reads each state, so the last reader moves it
         // rather than copying it.
-        let mut readers = self.readers(head, file, caching, stating);
+        let mut readers = self.readers(head, file, caching, stating, settled.as_deref());
         // What this walk cost, in operation documents it had to apply rather
         // than read an answer for. It is what decides whether the answer is
         // kept. A revision that says nothing about the file costs nothing to
@@ -4132,6 +4185,14 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         };
         while let Some(id) = stack.last().copied() {
             if known.contains_key(&id) {
+                stack.pop();
+                continue;
+            }
+            if let Some(stated) = settled
+                .as_deref()
+                .and_then(|replayed| replayed.known.get(&(*file, id)))
+            {
+                known.insert(id, stated.clone());
                 stack.pop();
                 continue;
             }
@@ -4326,6 +4387,14 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             known.insert(id, stated);
         }
 
+        // What this walk settled and still holds, for the next walk of the
+        // same command to stop at. A state its last reader took is not here,
+        // and a walk that wants it replays it.
+        if let Some(settled) = settled {
+            for (id, stated) in &known {
+                settled.known.insert((*file, *id), stated.clone());
+            }
+        }
         let stated = known.remove(head).unwrap_or(Stated::Unstated);
         // The states the rest of the walk shared go with it, so the one asked
         // for is usually held once and is handed over rather than copied.
