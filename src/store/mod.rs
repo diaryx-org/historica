@@ -3471,7 +3471,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// does not place or a stand-in sits beside, and any store holding a
     /// forgetting document, since a redaction makes the file what no
     /// document's digest describes.
-    pub(crate) fn stated_digest(
+    pub fn stated_digest(
         &self,
         head: &RevisionId,
         file: &FileId,
@@ -3519,6 +3519,25 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             return Ok(None);
         }
         Ok(Some(payload))
+    }
+
+    /// Whether one revision states `file`'s content for both `left` and
+    /// `right`, so the file at one is the file at the other.
+    ///
+    /// Decision 0081, for a comparison of two revisions: where the nearest
+    /// statement behind each is the same statement, both read the same
+    /// documents through the same redactions, and nothing is materialised to
+    /// learn that they agree. `false` wherever that is not one lookup a side
+    /// — concurrent statements, or a store that cannot order its revisions —
+    /// which leaves the comparison to whoever reads both.
+    pub fn stated_alike(&self, left: &RevisionId, right: &RevisionId, file: &FileId) -> bool {
+        let Some(stating) = self.stating() else {
+            return false;
+        };
+        match (stating.stater(file, left), stating.stater(file, right)) {
+            (Stater::One(one), Stater::One(other)) => one == other,
+            _ => false,
+        }
     }
 
     /// Whether a payload the catalogue placed by its name alone is at that

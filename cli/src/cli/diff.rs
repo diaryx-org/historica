@@ -371,6 +371,18 @@ fn recorded(
         {
             continue;
         }
+        // Decision 0081: a file of lines one revision states for both sides
+        // is the same file on both, and where it also sits at the same path
+        // with the same mode there is nothing to show and nothing to replay.
+        if let (Some(id), Some(was), Some(now)) = (left, was, now)
+            && was.kind == Kind::Lines
+            && now.kind == Kind::Lines
+            && was.path == now.path
+            && was.mode == now.mode
+            && store.stated_alike(&id, &right, &file)
+        {
+            continue;
+        }
         // Decision 0040: a link holds a target instead of content, so asking
         // for its content would be asking a question it has no answer to.
         // Each side is asked of the tree already merged for it, rather than
@@ -496,6 +508,24 @@ fn folder(
                 .filter(|entry| entry.kind == Kind::Whole)
                 .and_then(|entry| entry.payload)
             && store.held_elsewhere(&payload).map_err(Failure::error)?
+        {
+            continue;
+        }
+        // Decision 0081: a file of lines the folder holds as the one revision
+        // stating it says differs in nothing but, perhaps, its mode, and
+        // settling that is the comparison of digests `status` makes. Nothing
+        // is replayed, and the folder's copy is read only where the kept
+        // catalogue cannot answer for it (0043).
+        if let (Some(file), Some(id), Some(entry)) = (file, left, entry)
+            && entry.kind == Kind::Lines
+            && there
+            && !working.is_link(&path)
+            && let Some(stated) = store.stated_digest(&id, &file).map_err(Failure::error)?
+            && working.digest(&path).map_err(Failure::error)? == stated
+            && working
+                .executable(&path)
+                .map_err(Failure::error)?
+                .is_none_or(|held| Mode::of(held) == entry.mode)
         {
             continue;
         }
