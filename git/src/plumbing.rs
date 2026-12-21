@@ -219,6 +219,35 @@ impl Repository {
         Ok(tree)
     }
 
+    /// Which blob a commit has at each path, and under which mode.
+    ///
+    /// [`Repository::tree_of`] without the bytes: an export asks this of a
+    /// commit it wrote before, to name the blobs a commit standing on it
+    /// leaves as they were.
+    pub fn blobs_of(&self, oid: &str) -> Result<BTreeMap<Vec<u8>, (Mode, String)>, Error> {
+        let listed = self.ask(&["ls-tree", "-r", "-z", oid], &[])?;
+        let mut blobs = BTreeMap::new();
+        for record in listed.split(|byte| *byte == 0) {
+            let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
+                continue;
+            };
+            let head = String::from_utf8_lossy(&record[..tab]);
+            let mut words = head.split(' ');
+            let (Some(mode), Some("blob"), Some(object)) =
+                (words.next(), words.next(), words.next())
+            else {
+                continue;
+            };
+            let mode = match mode {
+                "100644" => Mode::File,
+                "100755" => Mode::Executable,
+                _ => continue,
+            };
+            blobs.insert(record[tab + 1..].to_vec(), (mode, object.to_owned()));
+        }
+        Ok(blobs)
+    }
+
     /// The parents of a commit, in the order git states them.
     pub fn parents_of(&self, oid: &str) -> Result<Vec<String>, Error> {
         let out = self.ask(&["rev-list", "--parents", "-n", "1", oid], &[])?;

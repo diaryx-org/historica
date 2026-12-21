@@ -21,8 +21,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command as Process, Stdio};
+use std::rc::Rc;
 
-use historica::core::{ChangeState, RevisionId};
+use historica::core::{ChangeState, FileId, RevisionId};
 use historica::store::{Content, STORE_DIR, Store};
 use historica::tree::{Kind, Tree, TreeContest};
 use historica::working::{Rule, Scope};
@@ -164,6 +165,7 @@ pub fn to_repository(folder: &Path, repository: &Path) -> Result<Report, Error> 
         refs: Refs::read(&git_dir)?,
         current: repository.refs()?,
         null: repository.null_oid()?,
+        repository: Some(&repository),
     };
     // Asked now, against the HEAD the person last checked out. Once the refs
     // have moved, an untouched index reads as a working tree full of changes
@@ -457,7 +459,7 @@ pub fn to_stream<W: Write>(folder: &Path, out: W) -> Result<Report, Error> {
 }
 
 /// What the repository already holds, and where it stands.
-struct Known {
+struct Known<'a> {
     /// The commits this tool wrote before, that git still holds.
     commits: Commits,
     /// Where the last write left each ref it moved.
@@ -467,15 +469,20 @@ struct Known {
     /// The object ID that names nothing, at this repository's width — what a
     /// ref is reset to when it is being deleted.
     null: String,
+    /// The repository itself, to be asked which blob a commit it already
+    /// holds has at each path. `None` for a stream nobody's git will answer
+    /// questions about.
+    repository: Option<&'a Repository>,
 }
 
-impl Known {
+impl Known<'_> {
     fn nothing() -> Self {
         Known {
             commits: Commits::default(),
             refs: Refs::none(),
             current: BTreeMap::new(),
             null: "0".repeat(40),
+            repository: None,
         }
     }
 }
@@ -494,13 +501,15 @@ struct Written {
     deleted: BTreeSet<String>,
 }
 
-fn convert<W: Write>(folder: &Path, out: W, known: &Known) -> Result<Written, Error> {
+fn convert<W: Write>(folder: &Path, out: W, known: &Known<'_>) -> Result<Written, Error> {
     let store = Store::open(folder.join(STORE_DIR))?;
     let mut conversion = Conversion {
         writer: Writer::new(out),
         placed: BTreeMap::new(),
         sent: BTreeMap::new(),
         blobs: BTreeMap::new(),
+        held: BTreeMap::new(),
+        recent: std::collections::VecDeque::new(),
         next: 0,
         report: Report::default(),
         rewritten: 0,
@@ -529,6 +538,15 @@ fn convert<W: Write>(folder: &Path, out: W, known: &Known) -> Result<Written, Er
     })
 }
 
+/// The blob git has for each file of one commit, and the payload a file of
+/// bytes held there. A link is not in it: what a link says is its path, and
+/// that is cheaper to say again than to compare.
+type HeldBlobs = BTreeMap<FileId, (DataRef, Option<RevisionId>)>;
+
+/// How many commits' blobs are remembered for the commits standing on them.
+/// A line of work needs one, and a merge needs its parents'.
+const HELD: usize = 16;
+
 /// One conversion in progress.
 struct Conversion<W> {
     writer: Writer<W>,
@@ -540,6 +558,11 @@ struct Conversion<W> {
     /// A blob per distinct content, so a file unchanged across a thousand
     /// revisions is written once.
     blobs: BTreeMap<RevisionId, Mark>,
+    /// The blob each file of a commit is, for the commits a later one may
+    /// stand on: [`Conversion::below`].
+    held: BTreeMap<RevisionId, Rc<HeldBlobs>>,
+    /// The revisions `held` is kept for, oldest first.
+    recent: std::collections::VecDeque<RevisionId>,
     next: u64,
     report: Report,
     rewritten: usize,
@@ -590,7 +613,9 @@ impl<W: Write> Conversion<W> {
             let document = store.get(&id)?.ok_or(Error::Missing { revision: id })?;
             let parents = self.parents(&history, &visible, &superseded, document);
             let tree = self.tree(store, &id)?;
-            let changes = self.files(store, &id, &tree)?;
+            let below = self.below(store, document, known);
+            let (changes, blobs) = self.files(store, &id, &tree, below.as_ref())?;
+            self.hold(id, blobs);
             let author = person(&document.author, &document.when, &id)?;
             let committer = self.committer(document, &author);
             let signature = self.signature(document);
@@ -638,12 +663,22 @@ impl<W: Write> Conversion<W> {
     /// function of what the tree *is*, not of how the stream got there — and
     /// stating it whole is the version with no way to be subtly wrong across a
     /// merge, which is the case a difference would have to get right.
+    ///
+    /// What is not stated again is content. A file the revision below
+    /// states exactly as this one does ([`Store::stated_alike`]) is the blob
+    /// that commit already has, and it is named by that blob. Replaying
+    /// every file of the folder to send one commit that changed one of them
+    /// was nearly all of what keeping a repository current cost. The tree
+    /// is still stated whole, and the blob named is the one the same bytes
+    /// would hash to, so the commit is the same commit.
     fn files(
         &mut self,
         store: &Store,
         revision: &RevisionId,
         tree: &Tree,
-    ) -> Result<Vec<Change>, Error> {
+        below: Option<&(RevisionId, Rc<HeldBlobs>)>,
+    ) -> Result<(Vec<Change>, HeldBlobs), Error> {
+        let mut held = HeldBlobs::new();
         let mut changes = vec![Change::DeleteAll];
         // By path rather than by identifier, so the stream reads in the order a
         // person would list the folder.
@@ -651,6 +686,22 @@ impl<W: Write> Conversion<W> {
         files.sort_by(|(_, a), (_, b)| a.path.cmp(&b.path));
 
         for (file, entry) in files {
+            if entry.kind != Kind::Link
+                && let Some((under, blobs)) = below
+                && let Some((blob, payload)) = blobs.get(file)
+                && match entry.kind {
+                    Kind::Whole => entry.payload.is_some() && entry.payload == *payload,
+                    _ => payload.is_none() && store.stated_alike(under, revision, file),
+                }
+            {
+                held.insert(*file, (blob.clone(), *payload));
+                changes.push(Change::Modify {
+                    mode: self.mode(entry),
+                    content: Carried::Named(blob.clone()),
+                    path: entry.path.clone().into_bytes(),
+                });
+                continue;
+            }
             let (mode, bytes) = match entry.kind {
                 // Decision 0040: a link's content is where it points, which is
                 // also exactly what git puts in a `120000` blob.
@@ -712,13 +763,69 @@ impl<W: Write> Conversion<W> {
                     mark
                 }
             };
+            if entry.kind != Kind::Link {
+                held.insert(*file, (DataRef::Mark(mark), entry.payload));
+            }
             changes.push(Change::Modify {
                 mode,
                 content: Carried::Named(DataRef::Mark(mark)),
                 path: entry.path.clone().into_bytes(),
             });
         }
-        Ok(changes)
+        Ok((changes, held))
+    }
+
+    /// A commit this revision's stands on, with the blob each of its files
+    /// is: one sent earlier in this stream, or one the repository already
+    /// holds and can be asked about.
+    ///
+    /// Any revision below would do, since the question asked of it is only
+    /// whether a file there is the file here. A parent is where most files
+    /// are. `None` costs nothing but the replay this saves.
+    fn below(
+        &mut self,
+        store: &Store,
+        document: &historica::format::RevisionDocument,
+        known: &Known<'_>,
+    ) -> Option<(RevisionId, Rc<HeldBlobs>)> {
+        for parent in document.parents.iter().copied() {
+            if let Some(held) = self.held.get(&parent) {
+                return Some((parent, Rc::clone(held)));
+            }
+            let (Some(DataRef::Oid(oid)), Some(repository)) =
+                (self.placed.get(&parent), known.repository)
+            else {
+                continue;
+            };
+            let (Ok(blobs), Ok(merged)) = (repository.blobs_of(oid), store.merged_tree(&parent))
+            else {
+                continue;
+            };
+            let mut held = HeldBlobs::new();
+            for (file, entry) in merged.tree.entries() {
+                if entry.kind != Kind::Link
+                    && let Some((mode, blob)) = blobs.get(entry.path.as_bytes())
+                    && matches!(mode, Mode::File | Mode::Executable)
+                {
+                    held.insert(*file, (DataRef::Oid(blob.clone()), entry.payload));
+                }
+            }
+            self.hold(parent, held);
+            return self.held.get(&parent).map(|held| (parent, Rc::clone(held)));
+        }
+        None
+    }
+
+    /// Remember the blobs of one commit, and let the oldest go.
+    fn hold(&mut self, revision: RevisionId, blobs: HeldBlobs) {
+        if self.held.insert(revision, Rc::new(blobs)).is_none() {
+            self.recent.push_back(revision);
+        }
+        while self.recent.len() > HELD {
+            if let Some(gone) = self.recent.pop_front() {
+                self.held.remove(&gone);
+            }
+        }
     }
 
     /// Who committed it.

@@ -1187,3 +1187,62 @@ fn a_file_moved_and_written_anew_comes_back() {
         "another file\n"
     );
 }
+
+/// A commit written onto a repository names the blobs its parent's commit
+/// already has for the files it left alone, and sends the rest. Whichever way
+/// a commit is sent it is the same commit: a write onto what was written
+/// before and a whole write somewhere new agree on every object ID, over a
+/// text file edited, one left alone, one moved, one that can be run, a file
+/// of bytes and a link.
+#[test]
+fn a_commit_naming_its_parents_blobs_is_the_commit_sent_whole() {
+    let Some(_) = git() else { return };
+    let origin = folder("again-blobs-origin");
+    build(&origin);
+    fs::write(origin.join("bytes.bin"), [0u8, 159, 146, 150, 0, 7]).expect("bytes");
+    fs::write(origin.join("run.sh"), "#!/bin/sh\necho run\n").expect("a script");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(origin.join("run.sh"), fs::Permissions::from_mode(0o755))
+            .expect("a mode");
+        std::os::unix::fs::symlink("a.txt", origin.join("link")).expect("a link");
+    }
+    commit_all(&origin, "Every kind of file");
+
+    let store = folder("again-blobs-store");
+    import::from_repository(&origin, &store).expect("the import");
+    let repo = folder("again-blobs-repo");
+    export::to_repository(&store, &repo).expect("the first write");
+    assert_eq!(commits(&repo), commits(&origin));
+
+    // One file edited, and everything else as it was.
+    fs::write(store.join("a.txt"), "one\nand more\n").expect("an edit");
+    record(&store, "e.txt", "Edit one, add one");
+    let again = export::to_repository(&store, &repo).expect("the second write");
+    assert_eq!((again.commits, again.reused), (1, 3), "{again:?}");
+    // And then two at once, the second standing on a commit of this stream.
+    record(&store, "f.txt", "Add another");
+    fs::write(store.join("b.txt"), "two\nedited\n").expect("an edit");
+    record(&store, "g.txt", "Edit the other");
+    let twice = export::to_repository(&store, &repo).expect("the third write");
+    assert_eq!((twice.commits, twice.reused), (2, 4), "{twice:?}");
+
+    let whole = folder("again-blobs-whole");
+    export::to_repository(&store, &whole).expect("a whole write");
+    assert_eq!(
+        commits(&repo),
+        commits(&whole),
+        "a commit depended on how it was sent"
+    );
+    assert_eq!(run(&repo, &["status", "--porcelain"]), "");
+    assert_eq!(run(&repo, &["fsck", "--no-dangling", "--strict"]), "");
+    assert_eq!(
+        fs::read_to_string(repo.join("a.txt")).expect("the file"),
+        "one\nand more\n"
+    );
+    assert_eq!(
+        fs::read(repo.join("bytes.bin")).expect("the bytes"),
+        [0u8, 159, 146, 150, 0, 7]
+    );
+}
