@@ -1354,7 +1354,207 @@ fn across(
             at.insert(file, nowhere);
         }
     }
+    carried_in(store, parents, &merged, merged_into, &mut at)?;
     Ok((Vec::new(), at.into_iter().collect()))
+}
+
+/// Place the files a merge moved without git saying so: the ones a parent
+/// other than the first brought, which the merge commit holds at another
+/// path.
+///
+/// Git states a merge as its difference from the first parent, so a file
+/// that came in from another parent and was put somewhere else on the way is
+/// stated as a file added. A history merged in under a directory of its own
+/// is all of that: every file of it is at `dir/path` in the merge and at
+/// `path` in the parent it came from. Recorded as git states it, each of
+/// those files ends at the merge and a new one begins, and `log --path` and
+/// `blame` stop there.
+///
+/// So a file the parents hold that the merge commit has no place for (its
+/// path is gone, or it lost the path to another file) is looked for among
+/// the paths of the merge commit that no file of the parents is at. It is
+/// placed where the bytes it had at its parent are, at the path that ends
+/// most like its own, which is the path under the directory for a history
+/// brought in under one. A file that kept its name is taken on its bytes;
+/// one that did not, only where nothing else has those bytes. And where
+/// every file placed that way went under one directory, a file of the same
+/// parent whose path under that directory is still free is placed there
+/// too: the merge changed it as it moved it.
+///
+/// Whatever is not found stays as [`across`] left it, dropped, with the path
+/// arriving as a file git's tree has and historica's does not.
+fn carried_in(
+    store: &Store,
+    parents: &[RevisionId],
+    merged: &historica::tree::Tree,
+    merged_into: &Tree,
+    at: &mut BTreeMap<FileId, String>,
+) -> Result<(), Error> {
+    let materialise = |error| Error::Record(Box::new(record::RecordError::from(error)));
+    // Where everything stands once `across` has had its say.
+    let standing = |file: &FileId, path: &str, at: &BTreeMap<FileId, String>| {
+        at.get(file).cloned().unwrap_or_else(|| path.to_owned())
+    };
+    let occupied: BTreeSet<String> = merged
+        .files()
+        .map(|(file, path)| standing(file, path, at))
+        .collect();
+    let mut vacant: BTreeMap<String, &[u8]> = BTreeMap::new();
+    for (path, entry) in merged_into.iter() {
+        let crate::tree::Held::Bytes(bytes) = &entry.content else {
+            continue;
+        };
+        let Ok(path) = folder::path_of(path) else {
+            continue;
+        };
+        if entry.mode != crate::stream::Mode::Symlink && !occupied.contains(&path) {
+            vacant.insert(path, bytes);
+        }
+    }
+    let homeless: Vec<(FileId, String)> = merged
+        .files()
+        .filter(|(file, path)| {
+            merged_into
+                .get(standing(file, path, at).as_bytes())
+                .is_none()
+        })
+        .filter(|(file, _)| merged.kind(file) != Some(historica::tree::Kind::Link))
+        .map(|(file, path)| (*file, path.to_owned()))
+        .collect();
+    if vacant.is_empty() || homeless.is_empty() {
+        return Ok(());
+    }
+
+    // What each of those files held at the parent that brought it, the
+    // first parent asked last: what it holds, git already compared.
+    let mut trees = Vec::new();
+    for parent in parents.iter().skip(1).chain(parents.first()) {
+        trees.push((
+            *parent,
+            store.merged_tree(parent).map_err(materialise)?.tree,
+        ));
+    }
+    let mut held: BTreeMap<FileId, (usize, Vec<u8>)> = BTreeMap::new();
+    for (file, _) in &homeless {
+        for (index, (parent, tree)) in trees.iter().enumerate() {
+            let Some(entry) = tree.entry(file) else {
+                continue;
+            };
+            let bytes = match entry.kind {
+                historica::tree::Kind::Whole => match entry.payload {
+                    Some(payload) => store.payload(&payload).ok().flatten(),
+                    None => None,
+                },
+                _ => match store.content_at(parent, file) {
+                    Ok(historica::store::Content::Lines(state)) => Some(state.text().into_bytes()),
+                    _ => None,
+                },
+            };
+            if let Some(bytes) = bytes {
+                held.insert(*file, (index, bytes));
+            }
+            break;
+        }
+    }
+
+    // How alike two paths end, in whole names.
+    let alike = |one: &str, other: &str| {
+        one.rsplit('/')
+            .zip(other.rsplit('/'))
+            .take_while(|(a, b)| a == b)
+            .count()
+    };
+    let mut pairs: Vec<(usize, FileId, &str, &str)> = Vec::new();
+    for (file, path) in &homeless {
+        let Some((_, bytes)) = held.get(file) else {
+            continue;
+        };
+        if bytes.is_empty() {
+            continue;
+        }
+        for (to, there) in &vacant {
+            if *there == bytes.as_slice() {
+                pairs.push((alike(path, to), *file, path.as_str(), to.as_str()));
+            }
+        }
+    }
+    // The likeliest first, and after that by identifier and path, so that
+    // converting twice places everything the same way (0003).
+    pairs.sort_by(|one, other| {
+        other
+            .0
+            .cmp(&one.0)
+            .then(one.1.cmp(&other.1))
+            .then(one.3.cmp(other.3))
+    });
+    let mut placed: BTreeMap<FileId, (String, String)> = BTreeMap::new();
+    let mut taken: BTreeSet<&str> = BTreeSet::new();
+    for (score, file, from, to) in &pairs {
+        if placed.contains_key(file) || taken.contains(to) {
+            continue;
+        }
+        // A file under another name is taken only where the bytes leave no
+        // choice about which file and which path.
+        let only = || {
+            pairs.iter().filter(|pair| pair.1 == *file).count() == 1
+                && pairs.iter().filter(|pair| pair.3 == *to).count() == 1
+        };
+        if *score == 0 && !only() {
+            continue;
+        }
+        placed.insert(*file, ((*from).to_owned(), (*to).to_owned()));
+        taken.insert(to);
+    }
+
+    // One directory everything of a parent went under, and the files of
+    // that parent the merge changed on the way there.
+    let mut under: BTreeMap<usize, BTreeSet<Option<String>>> = BTreeMap::new();
+    for (file, (from, to)) in &placed {
+        let Some((index, _)) = held.get(file) else {
+            continue;
+        };
+        let prefix = to
+            .strip_suffix(from.as_str())
+            .and_then(|prefix| prefix.strip_suffix('/'))
+            .filter(|prefix| !prefix.is_empty())
+            .map(str::to_owned);
+        under.entry(*index).or_default().insert(prefix);
+    }
+    let mut more: Vec<(FileId, String)> = Vec::new();
+    for (file, path) in &homeless {
+        if placed.contains_key(file) {
+            continue;
+        }
+        // Asked of the tree and not of `held`: a file this could not read
+        // still came from somewhere.
+        let Some(index) = trees
+            .iter()
+            .position(|(_, tree)| tree.entry(file).is_some())
+        else {
+            continue;
+        };
+        let Some(prefixes) = under.get(&index) else {
+            continue;
+        };
+        let (Some(Some(prefix)), 1) = (prefixes.iter().next(), prefixes.len()) else {
+            continue;
+        };
+        let to = format!("{prefix}/{path}");
+        if vacant.contains_key(&to)
+            && !taken.contains(to.as_str())
+            && !more.iter().any(|(_, held)| *held == to)
+        {
+            more.push((*file, to));
+        }
+    }
+
+    for (file, (_, to)) in placed {
+        at.insert(file, to);
+    }
+    for (file, to) in more {
+        at.insert(file, to);
+    }
+    Ok(())
 }
 
 /// Refs as a note names them.

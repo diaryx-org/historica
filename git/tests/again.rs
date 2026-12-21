@@ -1358,3 +1358,94 @@ fn the_run_signs_what_the_command_recorded_where_git_is_asked_to() {
     assert_ne!(commits(&without), commits(&at));
     assert!(!run(&without, &["cat-file", "commit", &commits(&without)[3]]).contains("gpgsig"));
 }
+
+/// A history merged in under a directory of its own keeps its files. Git
+/// states the merge as its difference from the first parent, where every
+/// file of the other history is a file added; the import finds each as the
+/// file its own parent brought, by its bytes, and moves it. That holds for a
+/// file whose path the first parent holds too, for one the merge changed on
+/// the way, and for one with the same bytes as a file of the first parent.
+#[test]
+fn a_history_merged_in_under_a_directory_keeps_its_files() {
+    let Some(_) = git() else { return };
+    let origin = folder("subtree-origin");
+    fs::create_dir_all(origin.join("src")).expect("a directory");
+    run(&origin, &["init", "--quiet", "--initial-branch=main", "."]);
+    run(&origin, &["config", "commit.gpgsign", "false"]);
+    fs::write(origin.join("src/lib.rs"), "// the main crate\n").expect("a file");
+    fs::write(origin.join("LICENSE"), "Permission is granted.\n").expect("a file");
+    fs::write(origin.join("Cargo.toml"), "[package]\nname = \"main\"\n").expect("a file");
+    commit_all(&origin, "The main crate");
+
+    run(&origin, &["checkout", "--quiet", "--orphan", "other"]);
+    run(&origin, &["rm", "-r", "--quiet", "--cached", "."]);
+    fs::write(origin.join("src/lib.rs"), "// the other crate\n").expect("a file");
+    fs::write(origin.join("src/tool.rs"), "fn tool() {}\n").expect("a file");
+    fs::write(origin.join("Cargo.toml"), "[package]\nname = \"other\"\n").expect("a file");
+    commit_all(&origin, "The other crate");
+    fs::write(origin.join("src/tool.rs"), "fn tool() {}\nfn more() {}\n").expect("a file");
+    commit_all(&origin, "More of it");
+
+    run(&origin, &["checkout", "--quiet", "main"]);
+    run(
+        &origin,
+        &[
+            "merge",
+            "--quiet",
+            "-s",
+            "ours",
+            "--no-commit",
+            "--allow-unrelated-histories",
+            "other",
+        ],
+    );
+    run(&origin, &["read-tree", "--prefix=other/", "-u", "other"]);
+    // Changed on the way in, as a manifest joining a workspace is.
+    fs::write(
+        origin.join("other/Cargo.toml"),
+        "[package]\nname = \"other\"\nedition.workspace = true\n",
+    )
+    .expect("a file");
+    commit_all(&origin, "Bring the other crate in, under other/");
+
+    let store_at = comes_back_the_same(&origin, "subtree");
+    let store = Store::open(store_at.join(STORE_DIR)).expect("the store opens");
+    let history = store.history();
+    let head = *history.childless().iter().next().expect("a head");
+    let merge = store.get(&head).expect("reads").expect("the merge");
+    assert_eq!(merge.parents.len(), 2);
+    assert!(
+        merge.added.is_empty(),
+        "a file of the other history was recorded as a new one: {:?}",
+        merge.added
+    );
+    let tree = store.merged_tree(&head).expect("a tree").tree;
+    assert_eq!(tree.len(), 7, "{:?}", tree.files().collect::<Vec<_>>());
+
+    // Each file under the directory is the file the other history had.
+    let other = merge
+        .parents
+        .iter()
+        .find(|parent| {
+            let tree = store.merged_tree(parent).expect("a tree").tree;
+            !tree.at("src/tool.rs").is_empty()
+        })
+        .expect("the parent the other history ended at");
+    let before = store.merged_tree(other).expect("a tree").tree;
+    for (was, now) in [
+        ("src/tool.rs", "other/src/tool.rs"),
+        ("src/lib.rs", "other/src/lib.rs"),
+        ("LICENSE", "other/LICENSE"),
+        ("Cargo.toml", "other/Cargo.toml"),
+    ] {
+        if before.at(was).is_empty() {
+            // The other history has no LICENSE; the main crate's stays its.
+            assert_eq!(was, "LICENSE");
+            continue;
+        }
+        assert_eq!(before.at(was), tree.at(now), "{was} is not {now}");
+    }
+    // And the main crate's are still the main crate's.
+    assert_ne!(tree.at("src/lib.rs"), tree.at("other/src/lib.rs"));
+    assert_eq!(tree.at("src/lib.rs").len(), 1);
+}
