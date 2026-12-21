@@ -42,9 +42,13 @@ fn run(arguments: &[&str]) -> Result<(), String> {
         ["import", ..] => Err(format!(
             "`import` takes a repository and a folder to make\n\n{USAGE}"
         )),
-        ["write", "--wrote", statement] => after(statement, None),
+        ["write", "--wrote", statement] => after(statement, None, Origin::Here),
         ["write", "--wrote", statement, folder, repository] => {
-            after(statement, Some((folder, repository)))
+            after(statement, Some((folder, repository)), Origin::Here)
+        }
+        ["write", "--received", statement] => after(statement, None, Origin::Elsewhere),
+        ["write", "--received", statement, folder, repository] => {
+            after(statement, Some((folder, repository)), Origin::Elsewhere)
         }
         ["write", folder, repository] => write(folder, repository),
         ["write", ..] => Err(format!(
@@ -176,7 +180,7 @@ fn write(folder: &str, repository: &str) -> Result<(), String> {
 /// and it costs reading standard input: nothing is opened and nothing is
 /// printed. So is no statement at all — a command that stopped before it
 /// printed one wrote nothing, and its own exit status says why.
-fn after(statement: &str, at: Option<(&str, &str)>) -> Result<(), String> {
+fn after(statement: &str, at: Option<(&str, &str)>, origin: Origin) -> Result<(), String> {
     let text = match statement {
         "-" => {
             let mut text = String::new();
@@ -187,7 +191,7 @@ fn after(statement: &str, at: Option<(&str, &str)>) -> Result<(), String> {
         }
         path => std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?,
     };
-    stated(&text, at, Path::new("."))
+    stated(&text, at, Path::new("."), origin)
 }
 
 /// The commands of `historica` that say what they wrote when asked with
@@ -196,6 +200,18 @@ fn after(statement: &str, at: Option<(&str, &str)>) -> Result<(), String> {
 const WRITING: [&str; 10] = [
     "record", "amend", "abandon", "squash", "carry", "prune", "forget", "name", "receive", "fetch",
 ];
+
+/// The ones of those that bring in what was recorded somewhere else.
+const RECEIVING: [&str; 2] = ["receive", "fetch"];
+
+/// Who recorded what a statement names, which the statement does not say.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// The command before this one, so the person at it may be asked to sign.
+    Here,
+    /// Another copy, so nobody here is.
+    Elsewhere,
+}
 
 /// `run <historica arguments>`: run `historica`, and keep the repository
 /// beside the store current when the command wrote.
@@ -264,7 +280,11 @@ fn historica(arguments: &[String]) -> Result<u8, String> {
     let text = String::from_utf8_lossy(&out.stdout);
     // A command that stopped part way still says what it wrote before it
     // did (0074), so the repository is brought to that either way.
-    let kept = stated(&text, None, &from);
+    let origin = match command.is_some_and(|command| RECEIVING.contains(&command)) {
+        true => Origin::Elsewhere,
+        false => Origin::Here,
+    };
+    let kept = stated(&text, None, &from, origin);
     if !out.status.success() {
         if let Err(message) = kept {
             eprintln!("historica-git: {message}");
@@ -284,7 +304,7 @@ fn code(status: std::process::ExitStatus) -> u8 {
 
 /// What `write --wrote` does once the statement is in hand. With no
 /// directories named, the store is found from `from`.
-fn stated(text: &str, at: Option<(&str, &str)>, from: &Path) -> Result<(), String> {
+fn stated(text: &str, at: Option<(&str, &str)>, from: &Path, origin: Origin) -> Result<(), String> {
     if text.is_empty() {
         return Ok(());
     }
@@ -310,9 +330,11 @@ fn stated(text: &str, at: Option<(&str, &str)>, from: &Path) -> Result<(), Strin
             (folder.clone(), folder)
         }
     };
-    let Some(report) =
-        export::after(&wrote, &folder, &repository).map_err(|error| error.to_string())?
-    else {
+    let kept = match origin {
+        Origin::Here => export::after(&wrote, &folder, &repository),
+        Origin::Elsewhere => export::received(&wrote, &folder, &repository),
+    };
+    let Some(report) = kept.map_err(|error| error.to_string())? else {
         return Ok(());
     };
 
@@ -425,6 +447,9 @@ commands:
                                  (`-` is standard input). with no directories,
                                  the store is found from here and the
                                  repository is the one beside it
+  write  --received <statement> [<folder> <repository>]
+                                 the same after a `receive` or a `fetch`:
+                                 nothing it names is signed here
   colocate <directory>           keep a store and its git projection together
   run <historica arguments>      run `historica` with those arguments, and
                                  keep the repository beside the store current

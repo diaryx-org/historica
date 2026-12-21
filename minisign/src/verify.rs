@@ -101,8 +101,8 @@ use minisign_verify::Signature;
 use crate::claim::{Claim, ClaimError, ContentDigest, Key, Scope};
 use crate::heads::{Statement, StatementError};
 use crate::layout::{
-    CLAIM_SUFFIX, claims as claims_dir, digest_of_name, is_claim_name, is_statement_name,
-    signed_name,
+    CLAIM_SUFFIX, claims as claims_dir, digest_of_name, is_claim_name, is_our_directory,
+    is_statement_name, signed_name,
 };
 use crate::naming;
 use crate::seen::Seen;
@@ -222,7 +222,8 @@ pub enum Finding {
         /// The head.
         revision: RevisionId,
     },
-    /// A file in `claims/` that is neither a claim nor a signature.
+    /// A file where this tool files things under `claims/` that is neither a
+    /// claim nor a signature.
     Foreign {
         /// The file.
         path: PathBuf,
@@ -1090,7 +1091,7 @@ pub(crate) type Looked = (
 
 pub(crate) fn look<F: Filesystem + ?Sized>(files: &F, directory: &Path) -> io::Result<Looked> {
     let mut looked: Looked = Default::default();
-    walk(files, directory, "", &mut looked)?;
+    walk(files, directory, "", true, &mut looked)?;
     looked.0.sort();
     looked.3.sort();
     Ok(looked)
@@ -1101,10 +1102,15 @@ pub(crate) fn look<F: Filesystem + ?Sized>(files: &F, directory: &Path) -> io::R
 /// Recursive because decision 0041's month directory arrives inside the stem,
 /// and a reader that stopped at the top level would find nothing at all in a
 /// store written under decision 0003.
+///
+/// `ours` is whether this tool files anything in this directory. Decision
+/// 0008: a claim is read wherever it is, and what is neither a claim nor a
+/// signature is worth a note only where nobody else's files belong.
 fn walk<F: Filesystem + ?Sized>(
     files: &F,
     directory: &Path,
     prefix: &str,
+    ours: bool,
     looked: &mut Looked,
 ) -> io::Result<()> {
     let entries = match files.entries(directory) {
@@ -1117,7 +1123,9 @@ fn walk<F: Filesystem + ?Sized>(
 
     for entry in entries {
         let Some(name) = entry.path.file_name().and_then(|name| name.to_str()) else {
-            looked.2.push(entry.path);
+            if ours {
+                looked.2.push(entry.path);
+            }
             continue;
         };
         // Historica's own list of names a store cannot own — the ones a file
@@ -1134,7 +1142,10 @@ fn walk<F: Filesystem + ?Sized>(
         };
 
         match files.look(&entry.path)? {
-            Some(Kind::Directory) => walk(files, &entry.path, &relative, looked)?,
+            Some(Kind::Directory) => {
+                let ours = ours && (!prefix.is_empty() || is_our_directory(name));
+                walk(files, &entry.path, &relative, ours, looked)?;
+            }
             Some(Kind::File) => {
                 if let Some(signed) = signed_name(&relative) {
                     looked.1.insert(signed.to_owned(), entry.path);
@@ -1142,7 +1153,7 @@ fn walk<F: Filesystem + ?Sized>(
                     looked.0.push((relative, entry.path));
                 } else if is_statement_name(&relative) {
                     looked.3.push((relative, entry.path));
-                } else {
+                } else if ours {
                     looked.2.push(entry.path);
                 }
             }

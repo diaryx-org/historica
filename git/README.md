@@ -147,9 +147,11 @@ and refuses a statement about a store other than the one it finds.
 Where the repository asks for signed commits (`commit.gpgsign`), the run has
 git sign the commit each recorded revision became, with whatever key git is
 configured to sign with, and files the signature in the store under
-`history/git-signatures/` —
-[decision 0015](docs/decisions/0015-a-signature-made-here-is-filed-beside-the-revision.md).
-Any copy of the store then writes the same signed commit, with no key. The
+`history/claims/git/`, which `export`, `receive` and `fetch` carry —
+[decisions 0015](docs/decisions/0015-a-signature-made-here-is-filed-beside-the-revision.md)
+[and 0017](docs/decisions/0017-a-signature-says-what-it-is-over.md).
+Any copy of the store then writes the same signed commit, with no key. What
+`receive` or `fetch` brought in is not signed here: its recorder does that. The
 run says `signed 1 commit`, or says which commit was left unsigned and why.
 
 Nothing can make `historica` run this by itself, and nothing stops this tool

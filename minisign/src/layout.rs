@@ -100,6 +100,21 @@ pub fn seen(root: &Path) -> PathBuf {
     trust(root).join(SEEN_DIR)
 }
 
+/// Whether a directory directly under `claims/` is one this tool files in: a
+/// month, or [`HEADS_DIR`].
+///
+/// Historica's decision 0104 gives every other name there to another tool.
+pub fn is_our_directory(name: &str) -> bool {
+    let month = |name: &str| {
+        name.len() == 7
+            && name.bytes().enumerate().all(|(at, byte)| match at {
+                4 => byte == b'-',
+                _ => byte.is_ascii_digit(),
+            })
+    };
+    name == HEADS_DIR || month(name)
+}
+
 /// Whether this filename is a head statement's, whatever the rest of it says.
 pub fn is_statement_name(name: &str) -> bool {
     name.ends_with(STATEMENT_SUFFIX)

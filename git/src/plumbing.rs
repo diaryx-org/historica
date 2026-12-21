@@ -397,6 +397,34 @@ impl Repository {
         self.ask(&["cat-file", "commit", oid], &[])
     }
 
+    /// The bytes of each of these commits, in the order they were asked for,
+    /// from one process however many there are.
+    pub fn commits_bytes(&self, oids: &[&str]) -> Result<Vec<Vec<u8>>, Error> {
+        if oids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let asked: String = oids.iter().map(|oid| format!("{oid}\n")).collect();
+        let out = self.ask(&["cat-file", "--batch"], asked.as_bytes())?;
+        let mut rest = out.as_slice();
+        let mut found = Vec::with_capacity(oids.len());
+        for _ in oids {
+            let commit = (|| {
+                let line = rest.iter().position(|byte| *byte == b'\n')?;
+                let head = std::str::from_utf8(&rest[..line]).ok()?;
+                let mut words = head.split(' ');
+                let (_, kind, size) = (words.next()?, words.next()?, words.next()?);
+                let size: usize = (kind == "commit").then(|| size.parse().ok())??;
+                let body = rest.get(line + 1..line + 1 + size)?;
+                rest = rest.get(line + size + 2..)?;
+                Some(body.to_vec())
+            })();
+            found.push(
+                commit.ok_or_else(|| self.unreadable("cat-file", "an answer was not a commit"))?,
+            );
+        }
+        Ok(found)
+    }
+
     /// Have git make the commit `commit` is again, signed, and say which
     /// object that is.
     ///

@@ -340,12 +340,15 @@ worked out per tool:
             happens: an export bringing a copy up to date carries what the
             copy lacks and takes nothing away, however much else that run
             withdraws, because a name missing at one end means "not yet
-            arrived" and never "deleted".
+            arrived" and never "deleted". A directory in it belongs to the
+            tool of that name, as `claims/git/` does to historica-git; the
+            files directly in it, the months and `heads/` are
+            historica-minisign's.
   trust/    local only. It never crosses a store boundary, in either
             direction, by any operation. Copy it yourself if you mean to.
 
 Both are decided by `docs/decisions/0046-who-vouches-for-a-revision.md`, which
-gives them to a signing tool outside Historica. A directory nobody reserved
+gave them to a signing tool outside Historica. A directory nobody reserved
 travels nowhere: leaving a file behind can be undone by copying it again, and
 carrying one that should have stayed cannot.
 

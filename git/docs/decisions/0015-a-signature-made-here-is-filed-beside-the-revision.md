@@ -1,5 +1,11 @@
 # 0015 — A signature made here is filed beside the revision
 
+> **Amended 2026-12-21.** The file is at `history/claims/git/`, named for the
+> revision and its own bytes, and says which commit it was made over; one in
+> the revision's document is stated before it; and `run receive` and
+> `run fetch` sign nothing.
+> [0017](0017-a-signature-says-what-it-is-over.md) has the argument.
+
 0005 moved a signature and deferred making one:
 
 > **Signing on the way out.** Nothing here makes a signature; it moves one.
@@ -98,8 +104,8 @@ the commit it was put into, and a file cut at any byte is no signature.
 
 ## Deferred
 
-- **Reserving the directory in historica**, so that `export` carries it as
-  it carries `claims/`.
+- ~~**Reserving the directory in historica**, so that `export` carries it as
+  it carries `claims/`.~~ 0017 files it in `claims/`.
 - **One write and not two.** The first write only has to make the commit,
   and it also moves the refs and brings the index up.
 - **Signing a revision somebody else recorded**, or one recorded before the

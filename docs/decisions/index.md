@@ -1124,6 +1124,13 @@ depend on each other in.
   it, and says how many. It looks for digests this store knows and parses
   nothing. Overturns 0053's "carries a travelling directory whole".
 
+- [0104 — A directory of `claims/` is a tool's](0104-a-directory-of-claims-is-a-tools.md)
+  0053's table of what travels is compiled in, so a tool newer than a release
+  could not have a directory that release carries. `claims/<tool>/` is that
+  tool's, under the promise `claims/` already makes, and the table grows only
+  for a new travel class. Nothing is declared in a store, so 0053's argument
+  against a manifest stands. The first is `claims/git/`.
+
 Not a decision, but the evaluation one of them rests on:
 [`docs/loro.md`](../loro.md) — the initial Loro evaluation, and the conditions
 that would reverse it.

@@ -1185,3 +1185,46 @@ fn a_claim_over_one_document_vouches_for_that_document_alone() {
             .any(|finding| matches!(finding, Finding::Absent { .. }))
     );
 }
+
+/// Historica's decision 0104: a directory of `claims/` this tool does not file
+/// in is another tool's, and what is there is no concern of this one. A stray
+/// file where this tool does file is still said, and a claim is read wherever
+/// it is.
+#[test]
+fn another_tools_directory_in_claims_is_not_foreign() {
+    let directory = scratch("another-tool");
+    let store = store_of(&directory, 1);
+    let (secret, _) = keys(&directory);
+    vouch(&store, head(&store), "author", &secret);
+    let claims = layout::claims(store.root());
+    for path in [
+        "git/abc.sig.txt",
+        "git/2026-08/abc.txt",
+        "stray.txt",
+        "2026-08/stray.txt",
+        "heads/stray.txt",
+        "git/broken.claim.txt",
+    ] {
+        let file = claims.join(path);
+        fs::create_dir_all(file.parent().expect("a directory")).expect("a directory");
+        fs::write(file, "opaque\n").expect("a file");
+    }
+
+    let report = verify::verify(&store).expect("a report");
+    let mut foreign: Vec<&Path> = report
+        .findings()
+        .filter_map(|finding| match finding {
+            Finding::Foreign { path } => Some(path.strip_prefix(&claims).expect("under claims/")),
+            _ => None,
+        })
+        .collect();
+    foreign.sort();
+    assert_eq!(
+        foreign,
+        ["2026-08/stray.txt", "heads/stray.txt", "stray.txt"].map(Path::new)
+    );
+    assert!(report.findings().any(|finding| matches!(
+        finding,
+        Finding::Malformed { path, .. } if path.ends_with("git/broken.claim.txt")
+    )));
+}

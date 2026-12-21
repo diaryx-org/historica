@@ -1259,6 +1259,53 @@ fn ssh_keygen() -> Option<()> {
         .map(|_| ())
 }
 
+/// Give the repository at `at` a key of its own to sign with, and have it
+/// believe every key made under `keys`. It is not yet asked to sign.
+fn signs_with(at: &Path, keys: &str) {
+    let keys = Path::new(env!("CARGO_TARGET_TMPDIR")).join(keys);
+    let name = at.file_name().expect("a name").to_string_lossy();
+    fs::create_dir_all(&keys).expect("somewhere for a key");
+    let key = keys.join(&*name);
+    for old in [key.clone(), key.with_extension("pub")] {
+        let _ = fs::remove_file(old);
+    }
+    let made = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(&key)
+        .status()
+        .expect("ssh-keygen runs");
+    assert!(made.success());
+    let public = fs::read_to_string(key.with_extension("pub")).expect("the public key");
+    let allowed = keys.join("allowed");
+    let believed = fs::read_to_string(&allowed).unwrap_or_default();
+    fs::write(&allowed, format!("{believed}ada@example.com {public}")).expect("who may sign");
+    run(at, &["config", "gpg.format", "ssh"]);
+    let public = format!("{}.pub", key.display());
+    run(at, &["config", "user.signingkey", &public]);
+    let allowed = allowed.display().to_string();
+    run(at, &["config", "gpg.ssh.allowedSignersFile", &allowed]);
+}
+
+/// The signature files a store has for a revision.
+fn filed(at: &Path, revision: RevisionId) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(at.join("history/claims/git")) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| {
+            let name = path.file_name().expect("a name").to_string_lossy();
+            name.starts_with(&revision.to_string())
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+fn is_signed(at: &Path, commit: &str) -> bool {
+    run(at, &["cat-file", "commit", commit]).contains("\ngpgsig ")
+}
+
 /// Decision 0015: where the repository asks for its commits signed, the run
 /// after a command has git sign the commit that command's revision became,
 /// files the signature in the store, and leaves the ref on the signed
@@ -1274,35 +1321,7 @@ fn the_run_signs_what_the_command_recorded_where_git_is_asked_to() {
     build(&at);
     import::from_repository(&at, &at).expect("the colocated import");
 
-    let keys = folder("run-signed-keys");
-    fs::create_dir_all(&keys).expect("somewhere for a key");
-    let key = keys.join("key");
-    let made = std::process::Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
-        .arg(&key)
-        .status()
-        .expect("ssh-keygen runs");
-    assert!(made.success());
-    let public = fs::read_to_string(key.with_extension("pub")).expect("the public key");
-    let allowed = keys.join("allowed");
-    fs::write(&allowed, format!("ada@example.com {public}")).expect("who may sign");
-    run(&at, &["config", "gpg.format", "ssh"]);
-    run(
-        &at,
-        &[
-            "config",
-            "user.signingkey",
-            &format!("{}.pub", key.display()),
-        ],
-    );
-    run(
-        &at,
-        &[
-            "config",
-            "gpg.ssh.allowedSignersFile",
-            &allowed.display().to_string(),
-        ],
-    );
+    signs_with(&at, "run-signed-keys");
 
     // Not asked: written, and not signed.
     let plain = record(&at, "c.txt", "Third");
@@ -1310,7 +1329,7 @@ fn the_run_signs_what_the_command_recorded_where_git_is_asked_to() {
         .expect("the run")
         .expect("something was written");
     assert_eq!((report.signed, report.unsigned.len()), (0, 0), "{report:?}");
-    assert!(!at.join("history/git-signatures").exists());
+    assert_eq!(filed(&at, plain), Vec::<PathBuf>::new());
 
     // Asked.
     run(&at, &["config", "commit.gpgsign", "true"]);
@@ -1330,10 +1349,9 @@ fn the_run_signs_what_the_command_recorded_where_git_is_asked_to() {
     let (commits_file, _) = record_files(&at);
     assert!(commits_file.contains(&format!("{recorded} {head}")));
     assert_eq!(run(&at, &["status", "--porcelain"]), "");
-    let filed = at
-        .join("history/git-signatures")
-        .join(format!("{recorded}.sig.txt"));
-    assert!(filed.exists(), "no signature was filed in the store");
+    let [file] = &filed(&at, recorded)[..] else {
+        panic!("no signature was filed in the store");
+    };
 
     // A commit standing on the signed one, signed too.
     let next = record(&at, "e.txt", "Fifth");
@@ -1350,13 +1368,161 @@ fn the_run_signs_what_the_command_recorded_where_git_is_asked_to() {
     export::to_repository(&at, &whole).expect("a whole write");
     assert_eq!(commits(&whole), commits(&at));
 
-    // A signature filed for one revision is not another's: the file gone,
-    // the commit is written honestly unsigned.
-    fs::remove_file(&filed).expect("removing the signature");
+    // The file gone, the commit is written honestly unsigned. So is the one
+    // on top of it: its signature names a parent that is not there.
+    fs::remove_file(file).expect("removing the signature");
     let without = folder("run-signed-without");
-    export::to_repository(&at, &without).expect("a whole write");
-    assert_ne!(commits(&without), commits(&at));
-    assert!(!run(&without, &["cat-file", "commit", &commits(&without)[3]]).contains("gpgsig"));
+    let report = export::to_repository(&at, &without).expect("a whole write");
+    let made = commits(&without);
+    assert_eq!(made[..3], commits(&at)[..3]);
+    assert!(!is_signed(&without, &made[3]) && !is_signed(&without, &made[4]));
+    assert!(
+        report
+            .uncarried
+            .iter()
+            .any(|line| line.contains("one commit was left unsigned")),
+        "{report:?}"
+    );
+    assert_eq!(report.commits, 5, "each commit is counted once: {report:?}");
+    assert_eq!(run(&without, &["status", "--porcelain"]), "");
+}
+
+/// Decision 0017: two copies that each sign one revision hold two files once
+/// they have met, and write the same commits from them. No commit says it is
+/// signed by a signature that was made over another.
+#[test]
+fn two_signatures_over_one_revision_make_one_commit() {
+    let (Some(_), Some(_)) = (git(), ssh_keygen()) else {
+        return;
+    };
+    let _ = fs::remove_dir_all(Path::new(env!("CARGO_TARGET_TMPDIR")).join("two-signed-keys"));
+    let here = folder("two-signed-here");
+    build(&here);
+    import::from_repository(&here, &here).expect("the colocated import");
+    let both = record(&here, "c.txt", "Third");
+    export::received(&wrote(both), &here, &here).expect("the run");
+    let there = folder("two-signed-there");
+    fs::remove_dir_all(&there).ok();
+    let copied = std::process::Command::new("cp")
+        .arg("-R")
+        .args([&here, &there])
+        .status()
+        .expect("cp runs");
+    assert!(copied.success());
+
+    for at in [&here, &there] {
+        signs_with(at, "two-signed-keys");
+        run(at, &["config", "commit.gpgsign", "true"]);
+        let report = export::after(&wrote(both), at, at)
+            .expect("the run")
+            .expect("something was written");
+        assert_eq!(report.signed, 1, "{report:?}");
+    }
+    assert_ne!(commits(&here), commits(&there), "two keys, two commits");
+    // Only one of them has work on top, signed over its own commit.
+    let next = record(&here, "d.txt", "Fourth");
+    let last = record(&here, "e.txt", "Fifth");
+    let mut statement = wrote(next);
+    statement.revision(last);
+    let report = export::after(&statement, &here, &here)
+        .expect("the run")
+        .expect("something was written");
+    assert_eq!(report.signed, 2, "{report:?}");
+
+    // `main` moved here only, and a bookmark two copies disagree about is a
+    // person's to settle before a receive.
+    fs::copy(
+        here.join("history/names/main.txt"),
+        there.join("history/names/main.txt"),
+    )
+    .expect("the bookmark");
+    let mut store = Store::open(there.join(STORE_DIR)).expect("the store opens");
+    let source = Store::open(here.join(STORE_DIR)).expect("the store opens");
+    let received = store.receive(&source, false).expect("a receive");
+    assert_eq!(received.reserved, 3, "signatures did not travel");
+    let mut back = Store::open(here.join(STORE_DIR)).expect("the store opens");
+    back.receive(&store, false).expect("a receive");
+    assert_eq!(filed(&here, both).len(), 2);
+    assert_eq!(filed(&there, both).len(), 2);
+
+    let from_here = folder("two-signed-from-here");
+    let from_there = folder("two-signed-from-there");
+    export::to_repository(&here, &from_here).expect("a whole write");
+    export::to_repository(&there, &from_there).expect("a whole write");
+    let made = commits(&from_here);
+    assert_eq!(made, commits(&from_there));
+    let allowed = run(&here, &["config", "gpg.ssh.allowedSignersFile"]);
+    run(
+        &from_here,
+        &["config", "gpg.ssh.allowedSignersFile", &allowed],
+    );
+    assert!(is_signed(&from_here, &made[2]));
+    for commit in made.iter().filter(|commit| is_signed(&from_here, commit)) {
+        run(&from_here, &["verify-commit", commit]);
+    }
+    // The work on top is signed exactly where the commit under it is the one
+    // it was signed over.
+    let same = made[2] == commits(&here)[2];
+    assert_eq!(is_signed(&from_here, &made[3]), same);
+    assert_eq!(is_signed(&from_here, &made[4]), same);
+}
+
+/// Decision 0017: what `receive` and `fetch` bring in was recorded somewhere
+/// else, and nobody here is asked to put a key to it.
+#[cfg(unix)]
+#[test]
+fn the_run_signs_nothing_it_received() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (Some(_), Some(_)) = (git(), ssh_keygen()) else {
+        return;
+    };
+    let at = folder("run-received");
+    build(&at);
+    import::from_repository(&at, &at).expect("the colocated import");
+    signs_with(&at, "run-received-keys");
+    run(&at, &["config", "commit.gpgsign", "true"]);
+    let arrived = record(&at, "c.txt", "Third");
+
+    // Standing in for `historica`: it says a revision was written, whatever
+    // it is asked. Copied by another process, as `tests/run.rs` says why.
+    let scripts = folder("run-received-scripts");
+    fs::create_dir_all(&scripts).expect("a directory");
+    let script = scripts.join("written");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\nprintf 'historica-wrote-1\\nrevision {arrived}\\n'\n"),
+    )
+    .expect("a script");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("a mode");
+    let stand_in = scripts.join("stand-in");
+    let copied = std::process::Command::new("cp")
+        .arg("-p")
+        .args([&script, &stand_in])
+        .status()
+        .expect("cp runs");
+    assert!(copied.success());
+    let through = |command: &str| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_historica-git"))
+            .args(["run", command, "elsewhere"])
+            .env("HISTORICA", &stand_in)
+            .current_dir(&at)
+            .output()
+            .expect("the binary runs");
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    for command in ["receive", "fetch"] {
+        let said = through(command);
+        assert!(!said.contains("signed"), "{said}");
+        assert!(filed(&at, arrived).is_empty(), "`{command}` signed it");
+        assert!(!is_signed(&at, "HEAD"));
+    }
+    let said = through("record");
+    assert!(said.contains("signed 1 commit"), "{said}");
+    assert_eq!(filed(&at, arrived).len(), 1);
+    assert!(is_signed(&at, "HEAD"));
 }
 
 /// A history merged in under a directory of its own keeps its files. Git

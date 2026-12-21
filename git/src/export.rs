@@ -152,7 +152,65 @@ pub fn to_repository(folder: &Path, repository: &Path) -> Result<Report, Error> 
     }
 
     let git_dir = repository.git_dir()?;
-    let mut commits = Commits::read(&git_dir)?;
+    std::fs::create_dir_all(git_dir.join(DIRECTORY))
+        .map_err(|error| Error::io(&git_dir.join(DIRECTORY), error))?;
+    // Asked now, against the HEAD the person last checked out. Once the refs
+    // have moved, an untouched index reads as a working tree full of changes
+    // against the new one, which is the opposite of what the question means.
+    let clean = onto && repository.is_clean()?;
+    let current = repository.refs()?;
+
+    // Which filed signature is over a commit is known once git has made it
+    // (decision 0017), so each is stated on the chance and then checked. Where
+    // one was made over another commit, that commit and what stands on it are
+    // sent again. The first send is the one that says what this write did: a
+    // later one moves refs the first already moved.
+    let mut settled = Settled::new();
+    let mut written = send(folder, &repository, &git_dir, &settled)?;
+    let mut stated = written.stated.clone();
+    while misstated(folder, &git_dir, &repository, &stated, &mut settled)? {
+        stated = send(folder, &repository, &git_dir, &settled)?.stated;
+    }
+    match settled.values().filter(|choice| choice.is_none()).count() {
+        0 => {}
+        1 => written.report.note(
+            "one commit was left unsigned, because the signature filed for it was \
+             made over a commit with other parents or other contents"
+                .to_owned(),
+        ),
+        many => written.report.note(format!(
+            "{many} commits were left unsigned, because the signatures filed for \
+             them were made over commits with other parents or other contents"
+        )),
+    }
+
+    let mut report = std::mem::take(&mut written.report);
+    report.onto = onto;
+    if colocated {
+        colocated_index(&repository, &written, onto, &current, &mut report)?;
+    } else if onto {
+        // An existing repository has a HEAD of its own; `branch` is only what
+        // the working tree was actually brought up to.
+        report.branch = None;
+        catch_up(&repository, &written, clean, &mut report)?;
+    } else {
+        check_out(&repository, &mut report)?;
+    }
+    Ok(report)
+}
+
+/// Which filed signature each commit is known to state, by the file's digest,
+/// or `None` where nothing filed for it was made over it.
+type Settled = BTreeMap<RevisionId, Option<RevisionId>>;
+
+/// Send git what it lacks, move the refs, and remember both.
+fn send(
+    folder: &Path,
+    repository: &Repository,
+    git_dir: &Path,
+    settled: &Settled,
+) -> Result<Written, Error> {
+    let mut commits = Commits::read(git_dir)?;
     // A remembered commit the repository no longer holds — somebody ran `gc`
     // with nothing pointing at it — is forgotten, and the revision is sent
     // again, which decision 0004 makes the same commit.
@@ -167,19 +225,14 @@ pub fn to_repository(folder: &Path, repository: &Path) -> Result<Report, Error> 
     }
     let known = Known {
         commits,
-        refs: Refs::read(&git_dir)?,
+        refs: Refs::read(git_dir)?,
         current: repository.refs()?,
         null: repository.null_oid()?,
-        repository: Some(&repository),
+        repository: Some(repository),
+        settled: settled.clone(),
     };
-    // Asked now, against the HEAD the person last checked out. Once the refs
-    // have moved, an untouched index reads as a working tree full of changes
-    // against the new one, which is the opposite of what the question means.
-    let clean = onto && repository.is_clean()?;
 
     let marks_file = git_dir.join(DIRECTORY).join("marks.tmp");
-    std::fs::create_dir_all(git_dir.join(DIRECTORY))
-        .map_err(|error| Error::io(&git_dir.join(DIRECTORY), error))?;
     let mut child = Process::new("git")
         .arg("-C")
         .arg(repository.path())
@@ -206,7 +259,7 @@ pub fn to_repository(folder: &Path, repository: &Path) -> Result<Report, Error> 
 
     let said = listening.join().unwrap_or_default();
     let status = child.wait().map_err(Error::Spawn)?;
-    let mut written = match outcome {
+    let written = match outcome {
         Ok(written) => written,
         Err(error) => {
             let _ = std::fs::remove_file(&marks_file);
@@ -232,7 +285,7 @@ pub fn to_repository(folder: &Path, repository: &Path) -> Result<Report, Error> 
             commits.insert(*revision, oid.clone());
         }
     }
-    commits.write(&git_dir)?;
+    commits.write(git_dir)?;
 
     // The record carried forward, not rewritten: a ref held back keeps the
     // line that held it back, or the next write would forget why and undo a
@@ -252,21 +305,87 @@ pub fn to_repository(folder: &Path, repository: &Path) -> Result<Report, Error> 
     for reference in &written.deleted {
         left.remove(reference);
     }
-    Refs::write(&git_dir, &left)?;
+    Refs::write(git_dir, &left)?;
+    Ok(written)
+}
 
-    let mut report = std::mem::take(&mut written.report);
-    report.onto = onto;
-    if colocated {
-        colocated_index(&repository, &written, onto, &known.current, &mut report)?;
-    } else if onto {
-        // An existing repository has a HEAD of its own; `branch` is only what
-        // the working tree was actually brought up to.
-        report.branch = None;
-        catch_up(&repository, &written, clean, &mut report)?;
-    } else {
-        check_out(&repository, &mut report)?;
+/// Whether any commit just sent states a filed signature that was not made
+/// over it, or states none where one was — decision 0017.
+///
+/// The commits that do are forgotten with everything standing on them, and
+/// `settled` says what each should state, so that the next send is right about
+/// them. A commit's parents are settled before it is, so what is wrong after
+/// each send is higher up than what was wrong before it, and this ends.
+fn misstated(
+    folder: &Path,
+    git_dir: &Path,
+    repository: &Repository,
+    stated: &Settled,
+    settled: &mut Settled,
+) -> Result<bool, Error> {
+    if stated.is_empty() {
+        return Ok(false);
     }
-    Ok(report)
+    let root = folder.join(STORE_DIR);
+    let shelf = shelf(&root)?;
+    let mut commits = Commits::read(git_dir)?;
+    let made: Vec<(RevisionId, &str)> = stated
+        .keys()
+        .filter_map(|revision| Some((*revision, commits.oid_of(revision)?)))
+        .collect();
+    let oids: Vec<&str> = made.iter().map(|(_, oid)| *oid).collect();
+    let mut wrong = BTreeSet::new();
+    for ((revision, _), bytes) in made.iter().zip(repository.commits_bytes(&oids)?) {
+        let over = match signed::taken(&bytes) {
+            Some((unsigned, _)) => signed::over(&unsigned),
+            None => signed::over(&bytes),
+        };
+        let right = shelf
+            .of(revision)
+            .into_iter()
+            .find(|filed| filed.over == over)
+            .map(|filed| filed.id);
+        if stated[revision] != right {
+            wrong.insert(*revision);
+        }
+        settled.insert(*revision, right);
+    }
+    if wrong.is_empty() {
+        return Ok(false);
+    }
+    forget(&mut commits, &Store::open(&root)?.history(), wrong);
+    commits.write(git_dir)?;
+    Ok(true)
+}
+
+/// Forget the commits of these revisions and of everything standing on them,
+/// since a commit names its parents.
+fn forget(
+    commits: &mut Commits,
+    history: &historica::core::History,
+    mut above: BTreeSet<RevisionId>,
+) {
+    loop {
+        let more: Vec<RevisionId> = history
+            .iter()
+            .filter(|held| !above.contains(&held.id))
+            .filter(|held| held.parents.iter().any(|parent| above.contains(parent)))
+            .map(|held| held.id)
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        above.extend(more);
+    }
+    for id in &above {
+        if let Some(oid) = commits.oid_of(id).map(str::to_owned) {
+            commits.remove_oid(&oid);
+        }
+    }
+}
+
+fn shelf(root: &Path) -> Result<signed::Shelf, Error> {
+    signed::Shelf::read(root).map_err(|error| Error::io(&root.join(signed::DIRECTORY), error))
 }
 
 /// Keep a repository current after a historica command — decision 0009.
@@ -282,7 +401,28 @@ pub fn to_repository(folder: &Path, repository: &Path) -> Result<Report, Error> 
 /// does not hold means the statement is about another store. And a
 /// repository that is not there is not made: this keeps a projection current,
 /// and making one is `colocate`'s, or a `write` somebody typed.
+///
+/// What the statement names is taken to have been recorded here, and is signed
+/// where the repository asks for that (decision 0015). [`received`] is this for
+/// a command that brought revisions in from somewhere else.
 pub fn after(wrote: &Statement, folder: &Path, repository: &Path) -> Result<Option<Report>, Error> {
+    let Some(mut report) = received(wrote, folder, repository)? else {
+        return Ok(None);
+    };
+    sign(wrote, folder, repository, &mut report)?;
+    Ok(Some(report))
+}
+
+/// [`after`], for a `receive` or a `fetch`, and it signs nothing.
+///
+/// A statement says what a store now holds and not who recorded it, so the
+/// caller has to say. A revision somebody else recorded is written with the
+/// signature they filed or with none.
+pub fn received(
+    wrote: &Statement,
+    folder: &Path,
+    repository: &Path,
+) -> Result<Option<Report>, Error> {
     if wrote.is_empty() {
         return Ok(None);
     }
@@ -302,18 +442,14 @@ pub fn after(wrote: &Statement, folder: &Path, repository: &Path) -> Result<Opti
             at: repository.to_path_buf(),
         });
     }
-    let mut report = to_repository(folder, repository)?;
-    sign(wrote, folder, repository, &mut report)?;
-    Ok(Some(report))
+    to_repository(folder, repository).map(Some)
 }
 
 /// Sign the commits the revisions `wrote` names became, where the
 /// repository asks for its commits signed — decision 0015.
 ///
 /// Only those: what the command before this one recorded, on this machine,
-/// is what the person at it can be asked to put their key to. A revision
-/// that arrived from somewhere else is written as it arrived, with the
-/// signature its own recorder filed or with none.
+/// is what the person at it can be asked to put their key to.
 ///
 /// A commit is signed after it is written, since a signature is over its
 /// bytes and git makes those. So the commit is written, git signs it again
@@ -344,9 +480,6 @@ fn sign(
         .collect();
     let git_dir = git.git_dir()?;
     for revision in order(&history, &named) {
-        if signed::read(&root, &revision).is_some() {
-            continue;
-        }
         let mut commits = Commits::read(&git_dir)?;
         // A revision with no commit is one git does not show: superseded
         // already, or under no ref that crossed.
@@ -354,7 +487,7 @@ fn sign(
             continue;
         };
         let short = &oid[..oid.len().min(12)];
-        let (signature, made) = match signed::sign(&git, &oid) {
+        let made = match signed::sign(&git, &oid) {
             Ok(Some(made)) => made,
             Ok(None) => {
                 // Signed where it came from, or a commit git cannot be
@@ -373,29 +506,12 @@ fn sign(
                 continue;
             }
         };
-        signed::write(&root, &revision, &signature)
+        signed::write(&root, &revision, &made.over, &made.signature)
             .map_err(|error| Error::io(&root.join(signed::DIRECTORY), error))?;
 
         // Everything standing on the unsigned commit names it as a parent,
         // so all of it is sent again.
-        let mut above = BTreeSet::from([revision]);
-        loop {
-            let more: Vec<RevisionId> = history
-                .iter()
-                .filter(|held| !above.contains(&held.id))
-                .filter(|held| held.parents.iter().any(|parent| above.contains(parent)))
-                .map(|held| held.id)
-                .collect();
-            if more.is_empty() {
-                break;
-            }
-            above.extend(more);
-        }
-        for id in &above {
-            if let Some(oid) = commits.oid_of(id).map(str::to_owned) {
-                commits.remove_oid(&oid);
-            }
-        }
+        forget(&mut commits, &history, BTreeSet::from([revision]));
         commits.write(&git_dir)?;
         let again = to_repository(folder, repository)?;
         report.held_back = again.held_back;
@@ -405,7 +521,7 @@ fn sign(
             }
         }
         match Commits::read(&git_dir)?.oid_of(&revision) {
-            Some(now) if now == made => report.signed += 1,
+            Some(now) if now == made.oid => report.signed += 1,
             _ => report.unsigned.push(format!(
                 "{short} was signed, and the write after it did not make the commit                  git signed"
             )),
@@ -587,6 +703,9 @@ struct Known<'a> {
     /// holds has at each path. `None` for a stream nobody's git will answer
     /// questions about.
     repository: Option<&'a Repository>,
+    /// Which filed signature a commit is known to state, from an earlier send
+    /// of the same write.
+    settled: Settled,
 }
 
 impl Known<'_> {
@@ -597,6 +716,7 @@ impl Known<'_> {
             current: BTreeMap::new(),
             null: "0".repeat(40),
             repository: None,
+            settled: Settled::new(),
         }
     }
 }
@@ -613,13 +733,17 @@ struct Written {
     moved: BTreeSet<String>,
     /// Refs deleted this time.
     deleted: BTreeSet<String>,
+    /// Each revision sent that has a signature filed for it, and the one its
+    /// commit states.
+    stated: Settled,
 }
 
 fn convert<W: Write>(folder: &Path, out: W, known: &Known<'_>) -> Result<Written, Error> {
     let store = Store::open(folder.join(STORE_DIR))?;
     let mut conversion = Conversion {
         writer: Writer::new(out),
-        root: folder.join(STORE_DIR),
+        shelf: shelf(&folder.join(STORE_DIR))?,
+        stated: Settled::new(),
         placed: BTreeMap::new(),
         sent: BTreeMap::new(),
         blobs: BTreeMap::new(),
@@ -650,6 +774,7 @@ fn convert<W: Write>(folder: &Path, out: W, known: &Known<'_>) -> Result<Written
         ours: conversion.ours,
         moved: conversion.moved,
         deleted: conversion.deleted,
+        stated: conversion.stated,
     })
 }
 
@@ -665,8 +790,10 @@ const HELD: usize = 16;
 /// One conversion in progress.
 struct Conversion<W> {
     writer: Writer<W>,
-    /// The store, for what is filed in it beside what historica reads.
-    root: std::path::PathBuf,
+    /// The signatures filed in the store, beside what historica reads.
+    shelf: signed::Shelf,
+    /// Which of them each commit sent states.
+    stated: Settled,
     /// Where each visible revision is in git: the mark it was sent under, or
     /// the object ID the repository already has it as.
     placed: BTreeMap<RevisionId, DataRef>,
@@ -735,7 +862,7 @@ impl<W: Write> Conversion<W> {
             self.hold(id, blobs);
             let author = person(&document.author, &document.when, &id)?;
             let committer = self.committer(document, &author);
-            let signature = self.signature(&id, document);
+            let signature = self.signature(&id, document, known);
 
             // Every commit is parked on one staging ref, and fast-import
             // continues a ref's tip when a commit names no parent. A second
@@ -978,32 +1105,46 @@ impl<W: Write> Conversion<W> {
     /// commit's signature is not stale but wrong. Writing it would produce a
     /// commit that says it was signed and was not.
     ///
-    /// One filed for this revision (decision 0015) is this revision's by
-    /// its name, whatever the revision supersedes, and is stated first.
+    /// The one in the document is stated first, and one filed beside it is not
+    /// looked for: the document cannot change, so nothing that arrives later
+    /// changes the commit. Where there is none, it is the lowest file of those
+    /// made over this commit (decision 0017), taken to be the lowest of all
+    /// until git has made the commit and [`misstated`] can say.
     fn signature(
         &mut self,
         revision: &RevisionId,
         document: &historica::format::RevisionDocument,
+        known: &Known,
     ) -> Option<Signature> {
-        if let Some(filed) = signed::read(&self.root, revision) {
-            return Some(filed);
-        }
-        let value = document.extensions.get(carried::SIGNATURE)?;
-        if !document.supersedes.is_empty() {
-            self.invalidated += 1;
-            return None;
-        }
-        let (Some(data), Some(kind)) = (
-            carried::read(value),
-            document
-                .extensions
-                .get(carried::SIGNATURE_KIND)
-                .and_then(|kind| carried::read(kind)),
-        ) else {
+        let carried = document.extensions.get(carried::SIGNATURE);
+        if document.supersedes.is_empty()
+            && let Some(value) = carried
+        {
+            let kind = document.extensions.get(carried::SIGNATURE_KIND);
+            if let (Some(data), Some(kind)) = (
+                carried::read(value),
+                kind.and_then(|kind| carried::read(kind)),
+            ) {
+                return Some(Signature { kind, data });
+            }
             self.unreadable.insert(carried::SIGNATURE.to_owned());
-            return None;
-        };
-        Some(Signature { kind, data })
+        }
+        let filed = self.shelf.of(revision);
+        if !filed.is_empty() {
+            let choice = match known.settled.get(revision) {
+                Some(choice) => *choice,
+                None => filed.first().map(|filed| filed.id),
+            };
+            self.stated.insert(*revision, choice);
+            return filed
+                .into_iter()
+                .find(|filed| Some(filed.id) == choice)
+                .map(|filed| filed.signature);
+        }
+        if carried.is_some() && !document.supersedes.is_empty() {
+            self.invalidated += 1;
+        }
+        None
     }
 
     fn mode(&self, entry: &historica::tree::Entry) -> Mode {
