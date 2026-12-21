@@ -10,6 +10,15 @@ use historica_git::{export, import};
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.first().map(String::as_str) == Some("run") {
+        return match historica(&arguments[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(message) => {
+                eprintln!("historica-git: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match run(&arguments.iter().map(String::as_str).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
@@ -178,6 +187,104 @@ fn after(statement: &str, at: Option<(&str, &str)>) -> Result<(), String> {
         }
         path => std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?,
     };
+    stated(&text, at, Path::new("."))
+}
+
+/// The commands of `historica` that say what they wrote when asked with
+/// `--fields` (its decision 0074), which are the ones a repository can fall
+/// behind after.
+const WRITING: [&str; 10] = [
+    "record", "amend", "abandon", "squash", "carry", "prune", "forget", "name", "receive", "fetch",
+];
+
+/// `run <historica arguments>`: run `historica`, and keep the repository
+/// beside the store current when the command wrote.
+///
+/// Decision 0009's wrapper, as a command and not a shell function to be
+/// written again for each shell. Historica's 0053 and 0072 keep `historica`
+/// from running this tool; nothing keeps this tool from running `historica`.
+/// A command that writes is asked for `--fields`, what it states is read
+/// here, and the rest is `write --wrote`. Any other command, a `--dry-run`,
+/// and one already asked for `--fields` are run as they were typed, with
+/// nothing of theirs read. The exit status is historica's where it failed.
+///
+/// `historica` is `$HISTORICA` where that is set, the program of that name
+/// beside this one where there is one, and otherwise whatever `PATH` finds.
+fn historica(arguments: &[String]) -> Result<u8, String> {
+    let program = std::env::var_os("HISTORICA")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let beside = std::env::current_exe().ok()?.with_file_name("historica");
+            beside.is_file().then_some(beside)
+        })
+        .unwrap_or_else(|| PathBuf::from("historica"));
+    let failed = |error: std::io::Error| format!("{}: {error}", program.display());
+
+    // The command is the first word that is not one of historica's own
+    // options, and `-C` says where it runs.
+    let mut from = PathBuf::from(".");
+    let mut command = None;
+    let mut words = arguments.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "-C" => {
+                if let Some(directory) = words.next() {
+                    from = PathBuf::from(directory);
+                }
+            }
+            "--cache-dir" => {
+                words.next();
+            }
+            option if option.starts_with('-') => {}
+            other => {
+                command = Some(other);
+                break;
+            }
+        }
+    }
+    let plain = |word: &str| arguments.iter().any(|argument| argument == word);
+    let writes = command.is_some_and(|command| WRITING.contains(&command))
+        && !plain("--dry-run")
+        && !plain("--fields");
+    if !writes {
+        let status = std::process::Command::new(&program)
+            .args(arguments)
+            .status()
+            .map_err(failed)?;
+        return Ok(code(status));
+    }
+
+    let out = std::process::Command::new(&program)
+        .args(arguments)
+        .arg("--fields")
+        .stdin(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(failed)?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    // A command that stopped part way still says what it wrote before it
+    // did (0074), so the repository is brought to that either way.
+    let kept = stated(&text, None, &from);
+    if !out.status.success() {
+        if let Err(message) = kept {
+            eprintln!("historica-git: {message}");
+        }
+        return Ok(code(out.status));
+    }
+    kept.map(|()| 0)
+}
+
+/// A process's exit status as one of this one's.
+fn code(status: std::process::ExitStatus) -> u8 {
+    match status.code() {
+        Some(code) => u8::try_from(code).unwrap_or(1),
+        None => 1,
+    }
+}
+
+/// What `write --wrote` does once the statement is in hand. With no
+/// directories named, the store is found from `from`.
+fn stated(text: &str, at: Option<(&str, &str)>, from: &Path) -> Result<(), String> {
     if text.is_empty() {
         return Ok(());
     }
@@ -194,7 +301,7 @@ fn after(statement: &str, at: Option<(&str, &str)>) -> Result<(), String> {
     let (folder, repository) = match at {
         Some((folder, repository)) => (PathBuf::from(folder), PathBuf::from(repository)),
         None => {
-            let store = Store::discover(".").map_err(|error| error.to_string())?;
+            let store = Store::discover(from).map_err(|error| error.to_string())?;
             let folder = store
                 .root()
                 .parent()
@@ -319,6 +426,10 @@ commands:
                                  the store is found from here and the
                                  repository is the one beside it
   colocate <directory>           keep a store and its git projection together
+  run <historica arguments>      run `historica` with those arguments, and
+                                 keep the repository beside the store current
+                                 when the command wrote: the two lines below,
+                                 as one. `alias h='historica-git run'`
 
 A target that is empty or absent gets a whole conversion. A folder already
 holding a store, or a directory already holding a repository, gets what the

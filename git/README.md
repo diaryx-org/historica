@@ -152,37 +152,25 @@ configured to sign with, and files the signature in the store under
 Any copy of the store then writes the same signed commit, with no key. The
 run says `signed 1 commit`, or says which commit was left unsigned and why.
 
-Nothing can make `historica` run this by itself, so the wrapper is a shell
-function. Only the writing commands take `--fields`, `--dry-run` refuses it,
-and the pipeline has to fail when `historica` does:
+Nothing can make `historica` run this by itself, and nothing stops this tool
+running `historica`, so the wrapper is a command:
+
+```console
+$ historica-git run record -m 'Say why'
+historica wrote revision 711f1bfb960e; name main
+git: wrote 1 commit; moved refs/heads/main
+```
+
+`run` passes its arguments to `historica`. A command that writes is asked for
+`--fields` and the repository is brought up to what it states; any other
+command, and a `--dry-run`, is run exactly as typed. The exit status is
+historica's where it failed. `historica` is `$HISTORICA`, or the program of
+that name beside `historica-git`, or the one on `PATH`. One alias makes it the
+only thing to type, in any shell:
 
 ```sh
-# sh, bash, zsh
-h() {
-  case "$1" in
-    record|amend|abandon|squash|carry|prune|forget|name|receive|fetch) ;;
-    *) historica "$@"; return ;;
-  esac
-  case " $* " in *" --dry-run "*) historica "$@"; return ;; esac
-  (set -o pipefail; historica "$@" --fields | historica-git write --wrote -)
-}
+alias h='historica-git run'
 ```
-
-```nu
-# nushell
-def --wrapped h [...args] {
-  let writing = [record amend abandon squash carry prune forget name receive fetch]
-  if ($args | is-empty) or ($args.0 not-in $writing) or ("--dry-run" in $args) {
-    ^historica ...$args
-  } else {
-    ^historica ...$args --fields | ^historica-git write --wrote -
-    null
-  }
-}
-```
-
-The `null` is there because a pipeline that ends a nushell function loses its
-exit status, so a failed `record` would otherwise exit zero.
 
 Three decisions everything is written under.
 

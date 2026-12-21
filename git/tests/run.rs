@@ -50,3 +50,80 @@ fn a_statement_this_build_does_not_read_is_refused_whole() {
         assert!(said.contains("nothing was written to git"), "{said}");
     }
 }
+
+/// `run` with a program standing in for `historica`: one that writes down
+/// the arguments it was given, prints a statement that says nothing was
+/// written, and exits as it is told.
+#[cfg(unix)]
+fn run_through(name: &str, exit: u8, arguments: &[&str]) -> (Output, String) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let at = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("run-{name}"));
+    let _ = std::fs::remove_dir_all(&at);
+    std::fs::create_dir_all(&at).expect("a scratch directory");
+    let stand_in = at.join("stand-in");
+    let asked = at.join("asked");
+    std::fs::write(
+        &stand_in,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf 'historica-wrote-1\\n'\nexit {exit}\n",
+            asked.display()
+        ),
+    )
+    .expect("a script");
+    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).expect("a mode");
+    let out = Command::new(env!("CARGO_BIN_EXE_historica-git"))
+        .arg("run")
+        .args(arguments)
+        .env("HISTORICA", &stand_in)
+        .current_dir(&at)
+        .stdin(Stdio::null())
+        .output()
+        .expect("the binary runs");
+    let asked = std::fs::read_to_string(asked).expect("the stand-in was run");
+    (out, asked)
+}
+
+/// Decision 0009's wrapper as a command: a command that writes is asked for
+/// `--fields` and what it states is read here, so nothing of it reaches the
+/// terminal; anything else is run as it was typed and its output is its own.
+#[cfg(unix)]
+#[test]
+fn run_asks_a_writing_command_what_it_wrote_and_no_other() {
+    let (out, asked) = run_through("writes", 0, &["record", "-m", "a note"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(asked, "record\n-m\na note\n--fields\n");
+    assert!(
+        out.stdout.is_empty(),
+        "wrote nothing, says nothing: {out:?}"
+    );
+
+    // The command is found past historica's own options.
+    let (_, asked) = run_through(
+        "options",
+        0,
+        &["-C", ".", "--no-cache", "name", "x", "head"],
+    );
+    assert!(asked.ends_with("head\n--fields\n"), "{asked}");
+
+    for plain in [
+        &["status"][..],
+        &["record", "--dry-run"],
+        &["record", "--fields"],
+        &["log", "record"],
+    ] {
+        let (out, asked) = run_through("reads", 0, plain);
+        assert_eq!(asked, format!("{}\n", plain.join("\n")), "{plain:?}");
+        assert_eq!(out.stdout, b"historica-wrote-1\n", "its output is its own");
+    }
+}
+
+/// A command that failed exits as it did, whichever kind it was.
+#[cfg(unix)]
+#[test]
+fn run_exits_as_historica_did() {
+    for arguments in [&["record"][..], &["status"]] {
+        let (out, _) = run_through("fails", 3, arguments);
+        assert_eq!(out.status.code(), Some(3), "{arguments:?}: {out:?}");
+    }
+}

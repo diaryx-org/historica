@@ -190,3 +190,15 @@ would record again.
   is the old one: git falls behind until the next run. Historica could say
   which commands take the flag, and the wrapper could ask, if this becomes a
   nuisance.
+
+## Later: the wrapper is a command
+
+The wrapper this decision left to each person's shell was four lines in sh
+and six in nushell, written out in the README for each, and each had to list
+the commands that take `--fields` and get a failing pipeline's exit status
+right. `historica-git run <arguments>` is that wrapper: it runs `historica`
+with the arguments, asks a writing command for `--fields`, and does what
+`write --wrote` does with the statement. Historica's 0053 and 0072 are
+untouched, since they keep `historica` from dispatching into this tool and
+say nothing of this tool running `historica`. The list of writing commands
+is now in one place a release can keep in step.
