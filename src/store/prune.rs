@@ -74,7 +74,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             }
             // What a revision named is a tree fact, so this is one of the
             // callers decision 0061 leaves paying for the whole document.
-            let document = held.whole()?;
+            let document = self.whole_of(held)?;
             referenced.extend(document.edited.values().copied());
             referenced.extend(document.text.values().copied());
             referenced.extend(document.bytes.values().copied());

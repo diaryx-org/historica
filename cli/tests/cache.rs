@@ -940,3 +940,51 @@ fn no_cache_skips_reads_and_writes_even_with_a_configured_directory() {
         .success()
     );
 }
+
+#[test]
+fn a_record_leaves_the_host_what_the_next_command_wants() {
+    // Decisions 0100 and 0101. A revision landing leaves the kept graph one
+    // document short and the new head with no file set kept, and whichever
+    // command came next used to find both out and write both. `record` has
+    // just flushed a revision to disk and is the one with time for it, so
+    // the `status` after it writes nothing.
+    let directory = recorded("settled");
+    let cache = cache_of(&directory);
+    let graph = cache.join("graph.txt");
+    assert!(graph.exists(), "no graph was kept by a `record`");
+    let trees = || {
+        let mut found: Vec<_> = fs::read_dir(cache.join("trees"))
+            .expect("the file sets a `record` kept")
+            .filter_map(Result::ok)
+            .map(|entry| {
+                let modified = entry.metadata().and_then(|data| data.modified());
+                (entry.path(), modified.expect("a time"))
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let before = (
+        fs::metadata(&graph)
+            .and_then(|data| data.modified())
+            .unwrap(),
+        trees(),
+    );
+    assert!(!before.1.is_empty());
+
+    let said = stdout(&directory, &["status"]);
+    assert_eq!(
+        (
+            fs::metadata(&graph)
+                .and_then(|data| data.modified())
+                .unwrap(),
+            trees(),
+        ),
+        before,
+        "the command after a `record` wrote what the `record` should have: {said}"
+    );
+
+    // And none of it is an answer: with every cache gone the same is said.
+    fs::remove_dir_all(&cache).expect("removing the caches");
+    assert_eq!(stdout(&directory, &["status"]), said);
+}

@@ -521,7 +521,7 @@ pub fn spelled(store: &Store, id: &RevisionId) -> String {
 
 /// Every bookmark resolving to this revision.
 pub fn bookmarks(store: &Store, id: &RevisionId) -> Vec<String> {
-    let history = store.history();
+    let history = store.graph();
     store
         .names()
         .iter()
@@ -571,7 +571,7 @@ fn held(store: &Store, id: RevisionId, named_by: &str) -> Result<RevisionId, Fai
 /// decision 0001 is explicit — so both are reported as situations a person
 /// resolves, not as a broken store.
 fn current(store: &Store, change: ChangeId, named_by: &str) -> Result<RevisionId, Failure> {
-    match store.history().change_state(&change) {
+    match store.graph().change_state(&change) {
         ChangeState::Resolved(revision) => Ok(revision.id),
         ChangeState::Unknown => Err(Failure::error(format!(
             "{named_by} names the change {change}, which no revision here claims"

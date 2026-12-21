@@ -100,6 +100,31 @@ impl Catalogue {
         self.at.contains_key(id)
     }
 
+    /// A number that differs wherever the digests catalogued do, as nearly
+    /// as sixty-four bits can say: what each comes to ([`Catalogue::folded`]),
+    /// added together.
+    ///
+    /// What a kept file set states its `placed` against (decision 0100). It
+    /// is cheap because it is asked on every command that compares a folder,
+    /// and it need not be more than this because a digest's bytes are
+    /// already evenly spread. A sum, so that a catalogue which gained some
+    /// digests comes to what it came to before and those: the file set at a
+    /// new revision carries its parent's answer forward on that, without
+    /// asking every revision again.
+    pub(super) fn fold(&self) -> u64 {
+        self.at
+            .keys()
+            .fold(0, |folded, id| folded.wrapping_add(Self::folded(id)))
+    }
+
+    /// What one digest adds to [`Catalogue::fold`]: its first eight bytes,
+    /// and a constant so that how many digests there are is counted too.
+    pub(super) fn folded(id: &RevisionId) -> u64 {
+        let mut word = [0u8; 8];
+        word.copy_from_slice(&id.as_bytes()[..8]);
+        u64::from_le_bytes(word).wrapping_add(0x9e37_79b9_7f4a_7c15)
+    }
+
     /// Every digest catalogued, with where it is.
     ///
     /// Only ever asked of a catalogue a pass built. What the whole of a

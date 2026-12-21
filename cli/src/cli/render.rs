@@ -141,7 +141,7 @@ pub fn log(
     chosen: &[RevisionId],
     filter: &Filter,
 ) -> io::Result<()> {
-    let history = store.history();
+    let history = store.graph();
     let tips = copy_heads(store);
     let superseded = history.superseded();
     let divergent: BTreeSet<ChangeId> = history.divergent_changes().into_keys().collect();
@@ -250,7 +250,7 @@ pub fn wrote(out: &mut impl Write, statement: &Statement) -> io::Result<()> {
 /// <digest> <change> <when> <marks|-> <parent>...
 /// ```
 pub fn fields(out: &mut impl Write, store: &Store, chosen: &[RevisionId]) -> io::Result<()> {
-    let history = store.history();
+    let history = store.graph();
     let heads = history.childless();
     let superseded = history.superseded();
     let divergent: BTreeSet<ChangeId> = history.divergent_changes().into_keys().collect();
@@ -528,26 +528,43 @@ fn position(out: &mut impl Write, store: &Store, parents: &[RevisionId]) -> io::
         return writeln!(out, "no revisions here yet");
     }
 
-    let history = store.history();
     let tips = copy_heads(store);
-    let superseded = history.superseded();
-    let divergent: BTreeSet<ChangeId> = history.divergent_changes().into_keys().collect();
-    // Abbreviated against every revision the store holds, as `log` does, so
-    // that the prefix printed here is one `show` and `--onto` will resolve.
-    let digests = abbreviations(store.revisions().map(|(id, _)| *id), DIGEST_FLOOR);
-    let changes = abbreviations(history.changes(), CHANGE_FLOOR);
+    // What `log` works out for every revision, worked out here for the one
+    // or two being printed: a pass over the graph for each, and no table of
+    // six hundred answers to look two of them up in.
+    let superseded: BTreeSet<RevisionId> = store
+        .revisions()
+        .flat_map(|(_, revision)| revision.supersedes.iter().copied())
+        .collect();
 
     for id in parents {
         let Some(document) = store.get(id).ok().flatten() else {
             continue;
         };
+        let current = store
+            .revisions()
+            .filter(|(other, revision)| {
+                revision.change == document.change && !superseded.contains(other)
+            })
+            .count();
+        let divergent: BTreeSet<ChangeId> = (current > 1)
+            .then_some(document.change)
+            .into_iter()
+            .collect();
         let mut marks = marks(document, id, &tips, &superseded, &divergent);
         marks.extend(target::bookmarks(store, id));
+        // Abbreviated against every revision the store holds, as `log` does,
+        // so that the prefix printed here is one `show` and `--onto` will
+        // resolve.
         writeln!(
             out,
             "{}  {}{}",
-            changes[&document.change],
-            digests[id],
+            abbreviation(
+                document.change,
+                store.revisions().map(|(_, revision)| revision.change),
+                CHANGE_FLOOR
+            ),
+            abbreviation(*id, store.revisions().map(|(id, _)| *id), DIGEST_FLOOR),
             parenthesised(&marks)
         )?;
     }
@@ -655,7 +672,7 @@ pub fn names(out: &mut impl Write, store: &Store) -> io::Result<()> {
         return writeln!(out, "no bookmarks here yet");
     }
 
-    let history = store.history();
+    let history = store.graph();
     let digests = abbreviations(store.revisions().map(|(id, _)| *id), DIGEST_FLOOR);
     let width = bookmarks.keys().map(String::len).max().unwrap_or(0);
     // Decision 0024: a file bookmark deliberately records no revision, so what
@@ -684,7 +701,7 @@ pub fn names(out: &mut impl Write, store: &Store) -> io::Result<()> {
                 Some(digest) => digest.clone(),
                 None => "(not here yet)".to_owned(),
             },
-            Name::Change(change) => resolution(&history, change, &digests),
+            Name::Change(change) => resolution(history, change, &digests),
             Name::File(file) => here
                 .as_ref()
                 .and_then(|merged| merged.tree.path(&file))
@@ -926,6 +943,33 @@ pub(super) fn abbreviations<T: Copy + Ord + Display>(
     out
 }
 
+/// [`abbreviations`], for one of them: the shortest prefix of `id`'s spelling
+/// that none of `among` shares, and no shorter than `floor`.
+///
+/// The same answer, since the longest prefix a spelling shares with any
+/// other is the one it shares with a neighbour in order; this asks every
+/// other and keeps no table.
+pub(super) fn abbreviation<T: Copy + Eq + Display>(
+    id: T,
+    among: impl IntoIterator<Item = T>,
+    floor: usize,
+) -> String {
+    use std::fmt::Write as _;
+    let spelling = id.to_string();
+    let mut other = String::with_capacity(spelling.len());
+    let mut needed = 1;
+    for candidate in among {
+        if candidate == id {
+            continue;
+        }
+        other.clear();
+        let _ = write!(other, "{candidate}");
+        needed = needed.max(shared(&spelling, &other) + 1);
+    }
+    let width = needed.max(floor).min(spelling.chars().count());
+    spelling.chars().take(width).collect()
+}
+
 /// How many leading characters two spellings share.
 fn shared(left: &str, right: &str) -> usize {
     left.chars()
@@ -961,6 +1005,27 @@ mod tests {
         left[0] = 0;
         assert_eq!(close[&RevisionId::from_bytes(left)].len(), 9);
         assert_eq!(close[&RevisionId::from_bytes(right)].len(), 9);
+    }
+
+    /// One at a time is the table, one row at a time.
+    #[test]
+    fn one_abbreviation_is_the_one_the_table_holds() {
+        let mut ids = Vec::new();
+        for first in [0x00u8, 0x01, 0x10, 0xab, 0xff] {
+            for fifth in [0x00u8, 0x10, 0x11] {
+                let mut bytes = [0u8; 32];
+                bytes[0] = first;
+                bytes[4] = fifth;
+                ids.push(RevisionId::from_bytes(bytes));
+            }
+        }
+        for floor in [1, 4, 12] {
+            let table = abbreviations(ids.iter().copied(), floor);
+            for id in &ids {
+                assert_eq!(abbreviation(*id, ids.iter().copied(), floor), table[id]);
+            }
+        }
+        assert_eq!(abbreviation(id(0x0a), [id(0x0a)], 6), "0a0000");
     }
 
     #[test]

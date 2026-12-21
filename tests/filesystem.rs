@@ -701,6 +701,22 @@ impl Stamped {
         );
     }
 
+    /// Stamp `path` and every directory under it, as a filesystem does a
+    /// directory something was added to or removed from. A write here does
+    /// not, so that the tests written before a directory's stamp meant
+    /// anything still see none; the tests it means something to say when.
+    fn touch_directories(&self, path: &str) {
+        let mut pending = vec![Path::new(ROOT).join(path)];
+        while let Some(next) = pending.pop() {
+            for entry in self.held.entries(&next).expect("a directory") {
+                if entry.kind == Kind::Directory {
+                    pending.push(entry.path);
+                }
+            }
+            self.touch(&next);
+        }
+    }
+
     /// How many times a directory at or under `path` has been listed.
     fn listings_under(&self, path: &str) -> usize {
         let path = Path::new(ROOT).join(path);
@@ -778,7 +794,13 @@ impl Filesystem for Stamped {
         let Some(modified) = self.times.lock().expect("the lock").get(path).copied() else {
             return Ok(None);
         };
-        let size = self.held.read(path).map(|bytes| bytes.len() as u64)?;
+        // A directory has a time here only where a test gave it one
+        // ([`Stamped::touch_directories`]), and no bytes to count.
+        let size = match self.held.read(path) {
+            Ok(bytes) => bytes.len() as u64,
+            Err(_) if self.held.look(path)? == Some(Kind::Directory) => 0,
+            Err(error) => return Err(error),
+        };
         Ok(Some(historica::fs::Stamp { size, modified }))
     }
 }
@@ -1698,14 +1720,26 @@ fn the_file_set_a_host_kept_is_the_one_the_store_derives() {
         .iter()
         .map(|file| (file.path.as_str(), file.stated))
         .collect();
+    let (KeptStatement::One(plan), KeptStatement::One(notes)) =
+        (stated["docs/plan.md"], stated["notes.md"])
+    else {
+        panic!("each file has one revision stating it: {stated:?}");
+    };
     assert_eq!(
-        stated,
-        BTreeMap::from([
-            ("docs/plan.md", KeptStatement::One(first)),
-            ("notes.md", KeptStatement::One(second)),
-        ]),
-        "each file, and the revision that last stated it"
+        (plan.at, notes.at),
+        (first, second),
+        "the revision that last stated each"
     );
+    // The line each of those revisions states it with, and for an edit the
+    // result its document states, which is the digest of the file.
+    assert!(!notes.text, "the second revision edited the notes");
+    assert_eq!(
+        notes.result,
+        Some(historica::format::digest(
+            b"First thought.\nA second one.\n"
+        ))
+    );
+    assert_eq!(plan.result.is_some(), !plan.text);
     assert!(cache.tree(&first).is_none(), "one revision was asked about");
 
     let again = caching(&memory);
@@ -1782,12 +1816,16 @@ fn a_kept_file_set_that_could_not_be_one_is_derived_again() {
 
     let twice = KeptTree {
         files: vec![good.files[0].clone(), good.files[0].clone()],
+        placed: None,
     };
     let mut climbing = good.clone();
     climbing.files[0].path = "../outside.md".to_owned();
     let mut unheld = good.clone();
-    unheld.files[0].stated =
-        KeptStatement::One(historica::format::digest(b"no revision of this store"));
+    let KeptStatement::One(mut stater) = unheld.files[0].stated else {
+        panic!("a file one revision states");
+    };
+    stater.at = historica::format::digest(b"no revision of this store");
+    unheld.files[0].stated = KeptStatement::One(stater);
     let mut shapeless = good.clone();
     shapeless.files[0].payload = Some(first);
 
@@ -1890,4 +1928,522 @@ fn a_kept_file_set_does_not_answer_for_a_store_missing_a_revision() {
         error.to_string().contains("does not hold"),
         "refused, but not for the missing parent: {error}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The graph a host keeps (decision 0101)
+// ---------------------------------------------------------------------------
+
+fn stamped_caching(files: &Arc<Stamped>) -> Store<Arc<Stamped>, Directory<Arc<Stamped>>> {
+    Store::open_caching_on(
+        files.clone(),
+        Path::new(ROOT).join("history"),
+        Some(Directory::on(files.clone(), CACHE)),
+    )
+    .expect("a store that caches")
+}
+
+/// One revision in a store on [`Stamped`], its directories stamped, and the
+/// file its document is in.
+fn stamped_history() -> (Arc<Stamped>, RevisionId, PathBuf) {
+    let files = Stamped::new();
+    files
+        .create_directory(Path::new(ROOT))
+        .expect("the working copy");
+    let mut store =
+        Store::init_on(files.clone(), Path::new(ROOT).join("history")).expect("a new store");
+    files
+        .write(&Path::new(ROOT).join("notes.md"), b"First thought.\n")
+        .expect("a file");
+    let first = record_at(&files, &mut store, Vec::new(), "a first thought");
+    files.touch_directories("history/revisions");
+    let document = revision_file(&files, &first);
+    (files, first, document)
+}
+
+/// The file under `revisions/` holding `revision`.
+fn revision_file(files: &Stamped, revision: &RevisionId) -> PathBuf {
+    let held = files.held.held.lock().expect("the lock");
+    held.files
+        .iter()
+        .find(|(path, bytes)| {
+            path.starts_with(Path::new(ROOT).join("history/revisions"))
+                && historica::format::digest(bytes) == *revision
+        })
+        .map(|(path, _)| path.clone())
+        .expect("the revision's document")
+}
+
+/// Decision 0101: a store whose host kept the graph opens from it. No
+/// directory under `revisions/` is listed and no document is read, until
+/// something asks what a document says, and then that one is.
+#[test]
+fn a_store_opens_from_the_graph_its_host_kept() {
+    let (files, first, document) = stamped_history();
+    let relative = document.strip_prefix(ROOT).unwrap().to_str().unwrap();
+
+    // The first opening reads the directory, and hands the host the graph.
+    let read = stamped_caching(&files);
+    assert_eq!(read.len(), 1);
+    drop(read);
+    assert!(files.held.read(&Path::new(CACHE).join("graph.txt")).is_ok());
+    let (listings, reads) = (
+        files.listings_under("history/revisions"),
+        files.reads_of(relative),
+    );
+
+    let store = stamped_caching(&files);
+    assert_eq!(store.len(), 1);
+    assert!(store.holds(&first));
+    assert_eq!(store.history().childless(), BTreeSet::from([first]));
+    assert_eq!(
+        (
+            files.listings_under("history/revisions"),
+            files.reads_of(relative)
+        ),
+        (listings, reads),
+        "the graph was there, and the directory was read anyway"
+    );
+
+    // What the document says beyond the graph is in the document.
+    let whole = store.get(&first).expect("the document").expect("held");
+    assert_eq!(whole.message, "a first thought");
+    assert_eq!(files.reads_of(relative), reads + 1, "read once, when asked");
+    let _ = store.get(&first).expect("the document");
+    assert_eq!(files.reads_of(relative), reads + 1, "and held after");
+}
+
+/// A revision arriving, by this store's hand or anybody's, moves the stamp
+/// of the directory it lands in, and the graph kept before it is not
+/// believed: the directory is read, and the graph kept again.
+#[test]
+fn a_kept_graph_is_not_believed_past_a_revision_arriving() {
+    let (files, first, _) = stamped_history();
+    drop(stamped_caching(&files));
+
+    let mut store = stamped_caching(&files);
+    files
+        .write(
+            &Path::new(ROOT).join("notes.md"),
+            b"First thought.\nSecond.\n",
+        )
+        .expect("an edit");
+    let second = record_at(&files, &mut store, vec![first], "a second thought");
+    drop(store);
+    files.touch_directories("history/revisions");
+
+    let listings = files.listings_under("history/revisions");
+    let store = stamped_caching(&files);
+    assert!(store.holds(&second), "the new revision is in the graph");
+    assert_eq!(store.history().childless(), BTreeSet::from([second]));
+    assert!(
+        files.listings_under("history/revisions") > listings,
+        "a directory that changed was not read"
+    );
+    drop(store);
+
+    // And the next opening is from the graph that one kept.
+    let listings = files.listings_under("history/revisions");
+    let store = stamped_caching(&files);
+    assert_eq!(store.len(), 2);
+    assert_eq!(files.listings_under("history/revisions"), listings);
+    // Both documents read, from the host's copies, by a reader that wants
+    // more than the graph.
+    let tree = store.tree(&second).expect("a tree");
+    assert_eq!(tree.len(), 1);
+
+    // A revision gone moves the stamp too.
+    let gone = revision_file(&files, &second);
+    drop(store);
+    files.remove_file(&gone).expect("removing it");
+    files.touch_directories("history/revisions");
+    let store = stamped_caching(&files);
+    assert!(!store.holds(&second));
+    assert_eq!(store.history().childless(), BTreeSet::from([first]));
+}
+
+/// 0058's condition, unchanged by 0101: a document somebody edited where it
+/// lies reports another stamp, and is read. A kept graph does not go on
+/// saying what the document used to.
+#[test]
+fn a_kept_graph_is_not_believed_past_a_document_edited_by_hand() {
+    let (files, first, document) = stamped_history();
+    drop(stamped_caching(&files));
+    assert!(stamped_caching(&files).holds(&first));
+
+    let text = String::from_utf8(files.held.read(&document).expect("the document")).unwrap();
+    assert!(text.contains("a first thought"));
+    files
+        .write(
+            &document,
+            text.replace("a first thought", "typed in by hand")
+                .as_bytes(),
+        )
+        .expect("editing it");
+
+    let store = stamped_caching(&files);
+    assert!(!store.holds(&first), "the graph was believed over the file");
+    let (edited, _) = store.revisions().next().expect("the edited revision");
+    let whole = store.get(edited).expect("a document").expect("held");
+    assert_eq!(whole.message, "typed in by hand");
+}
+
+/// 0043's racy rule, for the stamps a graph is held to: one no older than
+/// the graph could belong to something written after the graph was.
+#[test]
+fn a_kept_graph_no_older_than_what_it_names_is_not_believed() {
+    let (files, first, _) = stamped_history();
+    // The directory, stamped far ahead of anything written after it.
+    let revisions = Path::new(ROOT).join("history/revisions");
+    files.times.lock().expect("the lock").insert(
+        revisions,
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1),
+    );
+    drop(stamped_caching(&files));
+    assert!(files.held.read(&Path::new(CACHE).join("graph.txt")).is_ok());
+
+    let listings = files.listings_under("history/revisions");
+    let store = stamped_caching(&files);
+    assert!(store.holds(&first));
+    assert!(
+        files.listings_under("history/revisions") > listings,
+        "a graph older than the directory it names was believed"
+    );
+}
+
+/// What decision 0101 gives up, and where it is caught. A graph is not
+/// hashed against anything, so one that says something false of a revision
+/// is what a command asking only about the graph is told. A command that
+/// reads the document finds the two disagree, stops, and lets the graph go;
+/// the next reads the store.
+#[test]
+fn a_kept_graph_that_is_wrong_is_let_go_when_a_document_says_otherwise() {
+    let (files, first, _) = stamped_history();
+    drop(stamped_caching(&files));
+    let mut store = stamped_caching(&files);
+    files
+        .write(
+            &Path::new(ROOT).join("notes.md"),
+            b"First thought.\nSecond.\n",
+        )
+        .expect("an edit");
+    let second = record_at(&files, &mut store, vec![first], "a second thought");
+    drop(store);
+    files.touch_directories("history/revisions");
+    drop(stamped_caching(&files));
+
+    // The graph, rewritten to say the second revision stands on nothing.
+    let graph = Path::new(CACHE).join("graph.txt");
+    let text = String::from_utf8(files.held.read(&graph).expect("the graph")).unwrap();
+    let parent = format!("parent {first}\n");
+    assert!(text.contains(&parent), "{text}");
+    let lied = text.replace(&parent, "").replace(
+        &format!("revision {second} "),
+        &format!("revision {second} X"),
+    );
+    let lied = {
+        // The count of parents is the third field of that revision's line.
+        let at = lied.find(&format!("revision {second} X")).unwrap();
+        let line_end = at + lied[at..].find('\n').unwrap();
+        let line = lied[at..line_end].replace(" X", " ");
+        let mut fields: Vec<&str> = line.splitn(8, ' ').collect();
+        assert_eq!(fields[3], "1");
+        fields[3] = "0";
+        format!("{}{}{}", &lied[..at], fields.join(" "), &lied[line_end..])
+    };
+    files.write(&graph, lied.as_bytes()).expect("the lie");
+
+    let store = stamped_caching(&files);
+    assert_eq!(
+        store.history().childless(),
+        BTreeSet::from([first, second]),
+        "believed: two tips, since nothing stands on the first"
+    );
+    let error = store.get(&second).expect_err("the document says otherwise");
+    assert!(error.to_string().contains("cache"), "{error}");
+    assert!(
+        files.held.read(&graph).is_err(),
+        "the graph was kept after it was caught"
+    );
+    drop(store);
+
+    let store = stamped_caching(&files);
+    assert_eq!(store.history().childless(), BTreeSet::from([second]));
+    assert!(store.get(&second).is_ok());
+}
+
+/// Decision 0100's result, and what holds it to this copy. A file one
+/// revision edited is compared by the digest its document states, which the
+/// kept file set carries; and where that document is no longer in the file
+/// the catalogue has it in, as after another device forgot it and a sync
+/// removed it, the file set is not what answers.
+#[test]
+fn a_kept_result_answers_only_while_its_document_stands() {
+    use historica::cache::{Cache as _, KeptStatement};
+
+    let (memory, plain, _, second) = history();
+    let cache = Directory::on(memory.clone(), CACHE);
+    caching(&memory)
+        .resolved_tree(&[second])
+        .expect("a file set");
+    let kept = cache.tree(&second).expect("a kept file set");
+    let notes = kept
+        .files
+        .iter()
+        .find(|file| file.path == "notes.md")
+        .expect("the notes");
+    let KeptStatement::One(stater) = notes.stated else {
+        panic!("one revision states the notes");
+    };
+    let result = stater.result.expect("the edit's result");
+
+    assert_eq!(
+        plain.stated_digest(&second, &notes.file).expect("a digest"),
+        Some(result)
+    );
+    assert_eq!(
+        caching(&memory)
+            .stated_digest(&second, &notes.file)
+            .expect("a digest"),
+        Some(result)
+    );
+
+    // The document the edit names, gone from where it was filed.
+    let document = memory
+        .held
+        .lock()
+        .expect("the lock")
+        .files
+        .iter()
+        .find(|(_, bytes)| historica::format::digest(bytes) == stater.names)
+        .map(|(path, _)| path.clone())
+        .expect("the operation document");
+    drop(plain);
+    memory.remove_file(&document).expect("removing it");
+
+    let derived = Store::open_on(memory.clone(), Path::new(ROOT).join("history"))
+        .expect("the store")
+        .stated_digest(&second, &notes.file)
+        .map_err(|error| error.to_string());
+    let told = caching(&memory)
+        .stated_digest(&second, &notes.file)
+        .map_err(|error| error.to_string());
+    assert_ne!(told, Ok(Some(result)), "the file set answered for it");
+    assert_eq!(told, derived, "a store with a file set, and one without");
+}
+
+/// Decision 0089's question, whether any text is held elsewhere, is answered
+/// once for a catalogue and kept with the file set: the next command is
+/// given the answer while the catalogue comes to what it came to.
+#[test]
+fn that_nothing_is_held_elsewhere_is_kept_with_the_file_set() {
+    use historica::cache::Cache as _;
+
+    let (memory, plain, _, second) = history();
+    let cache = Directory::on(memory.clone(), CACHE);
+    let store = caching(&memory);
+    let asked = store.text_elsewhere(&[second], None).expect("an answer");
+    assert!(asked.is_empty());
+    assert_eq!(
+        plain.text_elsewhere(&[second], None).expect("an answer"),
+        asked
+    );
+    let placed = cache.tree(&second).expect("a kept file set").placed;
+    assert!(placed.is_some(), "the answer was not kept");
+
+    let again = caching(&memory);
+    assert!(again.text_elsewhere(&[second], None).unwrap().is_empty());
+    assert_eq!(cache.tree(&second).expect("still kept").placed, placed);
+}
+
+/// Where a path under [`ROOT`] is, as [`Stamped::reads_of`] is asked.
+fn below_root(path: &Path) -> String {
+    path.strip_prefix(ROOT)
+        .expect("a path under the root")
+        .to_str()
+        .expect("a path in UTF-8")
+        .to_owned()
+}
+
+/// A second revision on [`stamped_history`]'s first, recorded by a store
+/// whose host was already keeping the file set there: it edits the one file
+/// and adds another.
+fn stamped_second(files: &Arc<Stamped>, first: RevisionId) -> RevisionId {
+    let mut store = stamped_caching(files);
+    assert!(
+        store
+            .text_elsewhere(&[first], None)
+            .expect("an answer")
+            .is_empty()
+    );
+    files
+        .write(
+            &Path::new(ROOT).join("notes.md"),
+            b"First thought.\nSecond.\n",
+        )
+        .expect("an edit");
+    files
+        .write(&Path::new(ROOT).join("added.md"), b"Another file.\n")
+        .expect("a file");
+    let second = record_at(files, &mut store, vec![first], "a second thought");
+    drop(store);
+    files.touch_directories("history/revisions");
+    second
+}
+
+/// A store on the same files whose host keeps its records somewhere else,
+/// and so starts with none.
+fn stamped_afresh(files: &Arc<Stamped>) -> Store<Arc<Stamped>, Directory<Arc<Stamped>>> {
+    Store::open_caching_on(
+        files.clone(),
+        Path::new(ROOT).join("history"),
+        Some(Directory::on(files.clone(), "/caches/elsewhere")),
+    )
+    .expect("a store that caches")
+}
+
+/// Decision 0100, for the command after a `record`: the file set at a
+/// revision with one parent, where the host kept the parent's, is the
+/// parent's and what the one new document adds. It is the set a store with
+/// nothing kept derives, statement for statement, and the parent's document
+/// is not read to make it.
+#[test]
+fn the_file_set_at_a_new_revision_is_stepped_from_its_parents() {
+    use historica::cache::{Cache as _, KeptStatement};
+
+    let (files, first, document) = stamped_history();
+    let second = stamped_second(&files, first);
+    let cache = Directory::on(files.clone(), CACHE);
+    assert!(cache.tree(&first).is_some(), "the parent's set is kept");
+    assert!(cache.tree(&second).is_none(), "nothing asked, nothing kept");
+
+    let parent = below_root(&document);
+    let copies = format!("{CACHE}/revisions.txt");
+    let read = (files.reads_of(&parent), files.reads_of(&copies));
+    let store = stamped_caching(&files);
+    let stepped = store.resolved_tree(&[second]).expect("a file set");
+    assert_eq!(
+        (files.reads_of(&parent), files.reads_of(&copies)),
+        read,
+        "the parent's document was read for a set its own was kept for"
+    );
+
+    let plain =
+        Store::open_on(files.clone(), Path::new(ROOT).join("history")).expect("a plain store");
+    let derived = plain.merged_tree(&second).expect("the file set, derived");
+    assert_eq!(*stepped, derived);
+    for (file, _) in derived.tree.entries() {
+        assert_eq!(
+            store.content(&second, file).expect("content"),
+            plain.content(&second, file).expect("content"),
+        );
+    }
+
+    let kept = cache.tree(&second).expect("the host was handed the set");
+    assert!(
+        kept.placed.is_some(),
+        "the parent's answer was not carried past the documents this one names"
+    );
+    let stated: BTreeMap<&str, KeptStatement> = kept
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file.stated))
+        .collect();
+    let (KeptStatement::One(notes), KeptStatement::One(added)) =
+        (stated["notes.md"], stated["added.md"])
+    else {
+        panic!("the new revision states both: {stated:?}");
+    };
+    assert_eq!((notes.at, added.at), (second, second));
+    assert_eq!(
+        notes.result,
+        Some(historica::format::digest(b"First thought.\nSecond.\n"))
+    );
+
+    // And it is what a host that kept nothing is handed for the same
+    // revision, by a store that derived it and asked every document.
+    let afresh = stamped_afresh(&files);
+    assert_eq!(
+        *afresh.resolved_tree(&[second]).expect("a file set"),
+        derived
+    );
+    assert!(afresh.text_elsewhere(&[second], None).unwrap().is_empty());
+    let elsewhere = Directory::on(files.clone(), "/caches/elsewhere");
+    assert_eq!(elsewhere.tree(&second), Some(kept));
+}
+
+/// What [`the_file_set_at_a_new_revision_is_stepped_from_its_parents`] does
+/// not cover is left to the rules that decide it: a revision that removes a
+/// file is derived from every document, and is the same set either way.
+#[test]
+fn a_revision_that_removes_a_file_is_derived_and_not_stepped() {
+    use historica::cache::Cache as _;
+
+    let (files, first, _) = stamped_history();
+    let second = stamped_second(&files, first);
+    let mut store = stamped_caching(&files);
+    assert!(store.text_elsewhere(&[second], None).unwrap().is_empty());
+    files
+        .remove_file(&Path::new(ROOT).join("added.md"))
+        .expect("removing it");
+    let third = record_at(&files, &mut store, vec![second], "without it");
+    drop(store);
+    files.touch_directories("history/revisions");
+
+    let store = stamped_caching(&files);
+    let plain =
+        Store::open_on(files.clone(), Path::new(ROOT).join("history")).expect("a plain store");
+    let derived = plain.merged_tree(&third).expect("the file set, derived");
+    assert_eq!(derived.tree.len(), 1);
+    assert_eq!(*store.resolved_tree(&[third]).expect("a file set"), derived);
+    assert!(store.text_elsewhere(&[third], None).unwrap().is_empty());
+
+    let afresh = stamped_afresh(&files);
+    assert_eq!(
+        *afresh.resolved_tree(&[third]).expect("a file set"),
+        derived
+    );
+    assert!(afresh.text_elsewhere(&[third], None).unwrap().is_empty());
+    assert_eq!(
+        Directory::on(files.clone(), CACHE).tree(&third),
+        Directory::on(files.clone(), "/caches/elsewhere").tree(&third)
+    );
+}
+
+/// Decision 0101, for the command after a `record`: a kept graph a revision
+/// arrived past is mended. The directory is listed, the document that
+/// arrived is read, and the documents already in the graph are not.
+#[test]
+fn a_kept_graph_is_mended_by_reading_what_arrived() {
+    let (files, first, document) = stamped_history();
+    drop(stamped_caching(&files));
+    let second = stamped_second(&files, first);
+
+    let was = below_root(&document);
+    let arrived = below_root(&revision_file(&files, &second));
+    let copies = format!("{CACHE}/revisions.txt");
+    let read = (
+        files.reads_of(&was),
+        files.reads_of(&arrived),
+        files.reads_of(&copies),
+    );
+    let store = stamped_caching(&files);
+    assert_eq!(store.history().childless(), BTreeSet::from([second]));
+    assert_eq!(
+        (
+            files.reads_of(&was),
+            files.reads_of(&arrived),
+            files.reads_of(&copies),
+        ),
+        (read.0, read.1 + 1, read.2),
+        "the one document that arrived is the one read"
+    );
+    drop(store);
+
+    // What that opening handed the host stands for the next.
+    let listings = files.listings_under("history/revisions");
+    let store = stamped_caching(&files);
+    assert_eq!(store.len(), 2);
+    assert_eq!(files.listings_under("history/revisions"), listings);
+    assert_eq!(files.reads_of(&arrived), read.1 + 1);
 }

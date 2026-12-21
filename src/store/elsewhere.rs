@@ -85,11 +85,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
                 && tree
                     .entries()
                     .any(|(_, e)| e.kind == Kind::Lines && covers(&e.path))
-                && let Ok(catalogue) = self.catalogue()
-                && self
-                    .documents
-                    .values()
-                    .all(|held| held.content_placed(catalogue))
+                && self.everything_placed(revision)
             {
                 return Ok(TextElsewhere::default());
             }

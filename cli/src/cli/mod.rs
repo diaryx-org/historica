@@ -443,11 +443,21 @@ pub fn run(arguments: impl IntoIterator<Item = String>) -> Result<u8, Failure> {
         "names" => names(&base, rest),
         "name" => name(&base, rest),
         "skip" => skip(&base, rest),
-        "record" => record::record(&base, locate(&base)?, rest),
-        "amend" => record::amend(locate(&base)?, rest),
-        "abandon" => record::abandon(&base, locate(&base)?, rest),
-        "squash" => record::squash(locate(&base)?, rest),
-        "carry" => record::carry(locate(&base)?, rest),
+        "record" | "amend" | "abandon" | "squash" | "carry" => {
+            let dry = rest.iter().any(|word| word == "--dry-run");
+            let root = locate(&base)?;
+            let done = match command.as_str() {
+                "record" => record::record(&base, root, rest),
+                "amend" => record::amend(root, rest),
+                "abandon" => record::abandon(&base, root, rest),
+                "squash" => record::squash(root, rest),
+                _ => record::carry(root, rest),
+            };
+            if !dry && matches!(done, Ok(0)) {
+                settle(&base);
+            }
+            done
+        }
         "prune" => prune(&base, rest),
         "receive" => receive(&base, rest),
         "export" => export::export(&base, locate(&base)?, rest),
@@ -1066,7 +1076,11 @@ fn status(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
     )
     .map_err(Failure::error)?;
 
-    printing(|out| render::status(out, &store, &parents, &surveyed))
+    let printed = printing(|out| render::status(out, &store, &parents, &surveyed));
+    // The process ends here, and what these hold is returned with it:
+    // handing each allocation back first was a twentieth of the command.
+    std::mem::forget((store, working, surveyed));
+    printed
 }
 
 /// `log [<target>|<from>..<to>]` — the graph, newest first, and what to leave
@@ -1787,7 +1801,7 @@ fn skip(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
     // this cannot cover — and refusing here means never asking for `--onto`
     // to answer a question that has the same answer at both heads anyway.
     let mut covered: Vec<String> = Vec::new();
-    for head in store.history().childless() {
+    for head in store.graph().childless() {
         let tree = store
             .merged_tree_of(&[head])
             .map_err(|error| Failure::error(error.to_string()))?;
@@ -1970,6 +1984,30 @@ pub(crate) fn locate(base: &Path) -> Result<PathBuf, Failure> {
         "no `{STORE_DIR}/{HEADER_FILE}` here or above {}; `historica init` makes one",
         start.display()
     )))
+}
+
+/// Leave the host's records as the command after this one will want them.
+///
+/// A revision just landed, so the graph the host kept names one document
+/// too few (decision 0101) and no file set is kept for the new head (0100).
+/// Whichever command came next found both out and wrote both, which made the
+/// first `status` after a `record` cost twice what the second did. A command
+/// that has just flushed a revision and its documents to disk is the one
+/// with time for two more small files, so it opens the store as that next
+/// command would and asks what `status` asks first. Nothing here can fail
+/// the command: what was recorded is recorded, and a host that keeps nothing
+/// more only leaves the work where it was.
+fn settle(base: &Path) {
+    let Ok(root) = locate(base) else {
+        return;
+    };
+    let Ok(store) = cache::open(&root) else {
+        return;
+    };
+    let Ok(parents) = target::parents(&store, None, &[]) else {
+        return;
+    };
+    let _ = store.text_elsewhere(&parents, None);
 }
 
 /// The store `check` describes when it is not pointed at one.

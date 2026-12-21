@@ -11,7 +11,7 @@
 //! The decisions behind each kind of record are 0035 (states), 0036, 0049,
 //! 0077 and 0079 (the catalogue of `operations/`), 0043 (the folder), 0058
 //! (revision documents), 0078 (where a cache is kept), 0080 (what a fetch
-//! remembers) and 0100 (the file set at a revision).
+//! remembers), 0100 (the file set at a revision) and 0101 (the graph).
 //!
 //! # What the library still decides
 //!
@@ -34,22 +34,32 @@
 //!   when: a state only where a walk paid for it, a catalogue only where it
 //!   changed.
 //!
-//! # The one record that is believed
+//! # The two records that are believed
 //!
-//! A [`KeptTree`] is the exception to all of the above, and decision 0100 is
-//! the argument for making one. It says which files a revision leaves and
-//! which revision states each one's content, and no document states a digest
-//! for that, so there is nothing to hash it against: checking it is deriving
-//! it, which is every revision document read whole. The library believes it.
+//! A [`KeptTree`] and a [`KeptGraph`] are the exceptions to all of the
+//! above, and decisions 0100 and 0101 are the arguments for making them.
 //!
-//! What it may believe is narrow. A tree is asked for by a revision's digest,
-//! and that digest covers the revision's whole ancestry, so a tree kept for
-//! it describes one history for ever: it can be garbled, and it cannot go
-//! stale. It holds no content, only identifiers, paths and the digests the
-//! revision documents already state, so every file read through it is still
-//! hashed against the result its own document states (0031). And `check`
-//! takes none of it. A host that would rather have every answer derived
-//! keeps no trees, and loses a few milliseconds a command.
+//! A tree says which files a revision leaves and which revision states each
+//! one's content, and no document states a digest for that, so there is
+//! nothing to hash it against: checking it is deriving it, which is every
+//! revision document read whole. What may be believed of it is narrow. A
+//! tree is asked for by a revision's digest, and that digest covers the
+//! revision's whole ancestry, so a tree kept for it describes one history
+//! for ever: it can be garbled, and it cannot go stale. It holds no content,
+//! only identifiers, paths and digests the store's documents state, so every
+//! file read through it is still hashed against the result its own document
+//! states (0031). One of those digests is that result, which is why a host
+//! lets its file sets go when it lets its states go
+//! ([`Cache::forget_states`]).
+//!
+//! A graph says what each revision document says of the graph, so that a
+//! store can open without reading any of them. It is held to the
+//! filesystem: every directory under `revisions/` and every document must
+//! report the stamp it was kept with. A document read later is hashed, and
+//! held to what the graph said of it.
+//!
+//! `check` takes neither. A host that would rather have every answer
+//! derived keeps neither, and loses a few milliseconds a command.
 //!
 //! # What a host owes
 //!
@@ -75,12 +85,12 @@
 //! could not be written is a slower next command, never a wrong one, so no
 //! method returns an error.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use crate::core::{FileId, RevisionId};
+use crate::core::{FileId, Revision, RevisionId};
 use crate::format::{LinkTarget, Mode};
 use crate::fs::Stamp;
 use crate::store::Offered;
@@ -144,11 +154,13 @@ pub trait Cache {
         let _ = (digest, bytes);
     }
 
-    /// Let go of every kept state.
+    /// Let go of every kept state, and of every kept file set.
     ///
     /// Decision 0014. Called wherever the store destroys content, and the
-    /// one call a host may not ignore if it keeps states at all: see the
-    /// [module documentation](self).
+    /// one call a host may not ignore if it keeps either: see the
+    /// [module documentation](self). A state is a file's content. A file set
+    /// names the digest of each file's content ([`KeptStater`]), and the
+    /// digest of what was destroyed is something to test a guess against.
     fn forget_states(&self) {}
 
     /// The catalogue of the folder kept by
@@ -179,6 +191,25 @@ pub trait Cache {
     /// `fetched` is `None`.
     fn keep_fetched(&self, base: &RevisionId, fetched: Option<&FetchMemory>) {
         let _ = (base, fetched);
+    }
+
+    /// The graph, kept by [`keep_graph`](Cache::keep_graph).
+    ///
+    /// Decision 0101, and the second record the library believes: see the
+    /// [module documentation](self).
+    fn graph(&self) -> Option<KeptGraph> {
+        None
+    }
+
+    /// Keep the graph: every revision the store holds with the file it was
+    /// read from, and every directory those files were found by walking.
+    ///
+    /// Handed over by an opening that read `revisions/` and found the graph
+    /// the host kept, if it kept one, no longer standing. An empty
+    /// `directories` is the store letting the kept graph go, and a host
+    /// keeps nothing for it.
+    fn keep_graph(&self, directories: &[KeptDirectory], revisions: &[KeptRevision<'_>]) {
+        let _ = (directories, revisions);
     }
 
     /// The file set at `head`, kept by [`keep_tree`](Cache::keep_tree).
@@ -261,11 +292,63 @@ pub struct FetchMemory {
     pub left: Vec<Offered>,
 }
 
+/// One directory at or under `revisions/`, as an opening found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptDirectory {
+    /// Where it is, relative to the store's root.
+    pub path: PathBuf,
+    /// What the filesystem reported about it before it was listed.
+    pub stamp: Stamp,
+}
+
+/// One revision of a graph being handed to a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptRevision<'a> {
+    /// The file its document was read from, relative to the store's root.
+    pub path: &'a Path,
+    /// What the filesystem reported about that file before it was read.
+    pub stamp: Stamp,
+    /// What the document says of the graph, and its message.
+    pub revision: &'a Revision,
+}
+
+/// One revision of a graph a host kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptEntry {
+    /// The file its document is in, relative to the store's root.
+    pub path: PathBuf,
+    /// What the filesystem reported about that file when this was kept.
+    pub stamp: Stamp,
+    /// What the document says of the graph, and its message.
+    pub revision: Revision,
+}
+
+/// The graph a host kept (decision 0101).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptGraph {
+    /// Every directory at or under `revisions/`.
+    pub directories: Vec<KeptDirectory>,
+    /// Every revision, with the file its document is in.
+    pub revisions: Vec<KeptEntry>,
+    /// When the host wrote this, by the clock of the store's filesystem.
+    /// `None` where it cannot say, and then none of it is believed.
+    pub written: Option<SystemTime>,
+}
+
 /// The file set at one revision, as a host keeps it (decision 0100).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct KeptTree {
     /// Every file the revision leaves, in the order of their identifiers.
     pub files: Vec<KeptFile>,
+    /// What the store's catalogue of `operations/` came to when it last
+    /// placed everything every revision names, where it has.
+    ///
+    /// Decision 0089 asks, before a folder is compared, whether any text is
+    /// held elsewhere, and the answer that nothing is costs a reading of
+    /// every revision. This is that answer, good for as long as the
+    /// catalogue comes to the same number: opaque to a host, which keeps it
+    /// and hands it back.
+    pub placed: Option<u64>,
 }
 
 /// One file of a [`KeptTree`].
@@ -296,9 +379,25 @@ pub enum KeptStatement {
     /// None at or before it.
     Nothing,
     /// This one, and every other that does is in its past.
-    One(RevisionId),
+    One(KeptStater),
     /// Concurrent revisions, which the walk joins.
     Several,
+}
+
+/// The one statement of a file's content a revision sees, as that revision's
+/// document makes it (decision 0100).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptStater {
+    /// The revision making it.
+    pub at: RevisionId,
+    /// The digest its line names for the file: a payload for a `text` line,
+    /// a content document for an `edit`.
+    pub names: RevisionId,
+    /// Whether the line is a `text` line.
+    pub text: bool,
+    /// The digest the content document an `edit` names states as its result
+    /// (decision 0031), where the store read one when it kept this.
+    pub result: Option<RevisionId>,
 }
 
 /// A host that keeps nothing.
@@ -348,6 +447,12 @@ macro_rules! forwarding {
             }
             fn keep_fetched(&self, base: &RevisionId, fetched: Option<&FetchMemory>) {
                 (**self).keep_fetched(base, fetched)
+            }
+            fn graph(&self) -> Option<KeptGraph> {
+                (**self).graph()
+            }
+            fn keep_graph(&self, directories: &[KeptDirectory], revisions: &[KeptRevision<'_>]) {
+                (**self).keep_graph(directories, revisions)
             }
             fn tree(&self, head: &RevisionId) -> Option<KeptTree> {
                 (**self).tree(head)

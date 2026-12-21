@@ -10,6 +10,7 @@
 //! ```text
 //! <directory>/
 //! ├── revisions.txt   # every revision document, verbatim (decision 0058)
+//! ├── graph.txt       # what each revision says of the graph (0101)
 //! ├── operations.txt  # where each digest in operations/ is (0036)
 //! ├── working.txt     # what each tracked path hashed to (0043)
 //! ├── fetched/        # what a fetch from each base applied (0080)
@@ -32,9 +33,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use historica::cache::{
-    Cache, FetchMemory, Filing, FolderEntry, Kept, KeptFile, KeptStatement, KeptTree, RevisionCopy,
+    Cache, FetchMemory, Filing, FolderEntry, Kept, KeptDirectory, KeptEntry, KeptFile, KeptGraph,
+    KeptRevision, KeptStatement, KeptStater, KeptTree, RevisionCopy,
 };
-use historica::core::{FileId, RevisionId};
+use historica::core::{ChangeId, FileId, Revision, RevisionId};
 use historica::format::{LinkTarget, Mode};
 use historica::fs::{Disk, Filesystem, Stamp};
 use historica::store::{OfferKind, Offered};
@@ -86,19 +88,46 @@ const FETCHED_DIR: &str = "fetched";
 const FETCHED_HEADER: &str = "historica-fetched-2";
 const FETCHED_HEADER_1: &str = "historica-fetched-1";
 
+/// The graph: every directory at or under `revisions/` as the filesystem
+/// stamped it, and what each revision document says of the graph.
+///
+/// ```text
+/// historica-graph-1
+/// directory <size> <modified> <path>
+/// revision <digest> <change> <parents> <superseded> <message bytes> <size> <modified> <path>
+/// parent <digest>
+/// supersedes <digest>
+/// <the message, that many bytes, and a newline>
+/// end <how many revisions>
+/// ```
+///
+/// A revision's line counts the `parent` and `supersedes` lines under it and
+/// the bytes of the message after those, so a message is never read for
+/// where it ends, and then stamps the file the document is in. Believed while the directories stand (decision 0101), so
+/// it is written whole, counted, and refused for anything that is not what
+/// was written.
+const GRAPH_FILE: &str = "graph.txt";
+const GRAPH_HEADER: &str = "historica-graph-1";
+
 /// The file set at one revision, and which revision states each file there.
 ///
 /// ```text
 /// historica-tree-1
 /// <the revision>
+/// placed <what the catalogue came to>
 /// file <file> <lines|bytes|link> <plain|executable> <stated> <path>
+/// <edit|text> <digest> [<result>]
 /// payload <digest> [<size>]
 /// target <where a link points>
 /// end <how many files>
 /// ```
 ///
 /// `<stated>` is the revision stating the file's content, or `several`, or
-/// `nothing`. A `payload` or `target` line belongs to the file above it. The
+/// `nothing`. Under a file a revision states is the line of that revision
+/// doing so, and after an `edit` the result the document it names states,
+/// where it states one. A `payload` or `target` line belongs to the file
+/// above it too. `placed` is there where the store said everything every
+/// revision names was held here ([`KeptTree::placed`]). The
 /// path is last on its line because it is the field that may hold a space,
 /// and the last line counts the files so that a file cut short is not read
 /// as a smaller folder: this is the one record here nothing can be hashed
@@ -217,6 +246,15 @@ impl<F: Filesystem> Cache for Directory<F> {
                 let _ = self.files.remove_file(&entry.path);
             }
         }
+        // A file set states the digest of each file's content, which for
+        // content just destroyed is the one thing left to guess it against.
+        if let Ok(entries) = self.files.entries(&self.path.join(TREES_DIR)) {
+            for entry in entries {
+                if entry.kind.is_file() {
+                    let _ = self.files.remove_file(&entry.path);
+                }
+            }
+        }
     }
 
     fn folder(&self) -> Option<Kept<FolderEntry>> {
@@ -245,6 +283,27 @@ impl<F: Filesystem> Cache for Directory<F> {
             }
             None => {
                 let _ = self.files.remove_file(&self.path.join(name));
+            }
+        }
+    }
+
+    fn graph(&self) -> Option<KeptGraph> {
+        let (bytes, written) = self.read(GRAPH_FILE)?;
+        let (directories, revisions) = parse_graph(&bytes)?;
+        Some(KeptGraph {
+            directories,
+            revisions,
+            written,
+        })
+    }
+
+    fn keep_graph(&self, directories: &[KeptDirectory], revisions: &[KeptRevision<'_>]) {
+        match render_graph(directories, revisions) {
+            Some(bytes) if !directories.is_empty() => self.keep(GRAPH_FILE, &bytes),
+            // Let go, or holding a path that cannot be written on a line:
+            // no graph is better than one that is not all of it.
+            _ => {
+                let _ = self.files.remove_file(&self.path.join(GRAPH_FILE));
             }
         }
     }
@@ -320,7 +379,12 @@ fn spellable(path: &Path) -> Option<&str> {
 
 /// One line, and everything after it.
 fn split_line(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
-    let end = bytes.iter().position(|byte| *byte == b'\n')?;
+    // Not `position`: every kept file is read a line at a time through
+    // here, and the standard search for one byte is the fast one.
+    let end = bytes.split(|byte| *byte == b'\n').next()?.len();
+    if end == bytes.len() {
+        return None;
+    }
     Some((&bytes[..end], &bytes[end + 1..]))
 }
 
@@ -524,10 +588,128 @@ fn parse_folder(text: &str) -> Vec<FolderEntry> {
     entries
 }
 
+/// The graph, as [`GRAPH_FILE`] holds it, or `None` where a path in it
+/// cannot go on one line.
+fn render_graph(directories: &[KeptDirectory], revisions: &[KeptRevision<'_>]) -> Option<Vec<u8>> {
+    let mut out = format!("{GRAPH_HEADER}\n").into_bytes();
+    for directory in directories {
+        let line = format!(
+            "directory {} {} {}\n",
+            directory.stamp.size,
+            nanoseconds(directory.stamp.modified)?,
+            spellable(&directory.path)?
+        );
+        out.extend_from_slice(line.as_bytes());
+    }
+    for kept in revisions {
+        let revision = kept.revision;
+        let line = format!(
+            "revision {} {} {} {} {} {} {} {}\n",
+            revision.id,
+            revision.change,
+            revision.parents.len(),
+            revision.supersedes.len(),
+            revision.message.len(),
+            kept.stamp.size,
+            nanoseconds(kept.stamp.modified)?,
+            spellable(kept.path)?
+        );
+        out.extend_from_slice(line.as_bytes());
+        for parent in &revision.parents {
+            out.extend_from_slice(format!("parent {parent}\n").as_bytes());
+        }
+        for superseded in &revision.supersedes {
+            out.extend_from_slice(format!("supersedes {superseded}\n").as_bytes());
+        }
+        out.extend_from_slice(revision.message.as_bytes());
+        out.push(b'\n');
+    }
+    out.extend_from_slice(format!("end {}\n", revisions.len()).as_bytes());
+    Some(out)
+}
+
+/// [`render_graph`], read back, or `None` for anything that is not exactly
+/// what it writes.
+fn parse_graph(bytes: &[u8]) -> Option<(Vec<KeptDirectory>, Vec<KeptEntry>)> {
+    let (header, mut rest) = split_line(bytes)?;
+    if header != GRAPH_HEADER.as_bytes() {
+        return None;
+    }
+    let mut directories = Vec::new();
+    let mut revisions: Vec<KeptEntry> = Vec::new();
+    loop {
+        let (line, after) = split_line(rest)?;
+        rest = after;
+        let (key, value) = std::str::from_utf8(line).ok()?.split_once(' ')?;
+        match key {
+            "directory" if revisions.is_empty() => {
+                let mut fields = value.splitn(3, ' ');
+                let size = fields.next()?.parse().ok()?;
+                let modified = instant(fields.next()?.parse().ok()?)?;
+                let path = fields.next().filter(|path| !path.is_empty())?;
+                directories.push(KeptDirectory {
+                    path: PathBuf::from(path),
+                    stamp: Stamp { size, modified },
+                });
+            }
+            "revision" => {
+                let mut fields = value.splitn(8, ' ');
+                let id = fields.next()?.parse::<RevisionId>().ok()?;
+                let change = fields.next()?.parse::<ChangeId>().ok()?;
+                let parents = fields.next()?.parse::<usize>().ok()?;
+                let superseded = fields.next()?.parse::<usize>().ok()?;
+                let length = fields.next()?.parse::<usize>().ok()?;
+                let size = fields.next()?.parse().ok()?;
+                let modified = instant(fields.next()?.parse().ok()?)?;
+                let path = fields.next().filter(|path| !path.is_empty())?;
+                let mut revision = Revision::new(id, change, String::new());
+                let mut edge = |key: &str| -> Option<RevisionId> {
+                    let (line, after) = split_line(rest)?;
+                    rest = after;
+                    std::str::from_utf8(line)
+                        .ok()?
+                        .strip_prefix(key)?
+                        .parse()
+                        .ok()
+                };
+                for _ in 0..parents {
+                    if !revision.parents.insert(edge("parent ")?) {
+                        return None;
+                    }
+                }
+                for _ in 0..superseded {
+                    if !revision.supersedes.insert(edge("supersedes ")?) {
+                        return None;
+                    }
+                }
+                let message = rest.get(..length)?;
+                if rest.get(length) != Some(&b'\n') {
+                    return None;
+                }
+                rest = &rest[length + 1..];
+                revision.message = String::from_utf8(message.to_vec()).ok()?;
+                revisions.push(KeptEntry {
+                    path: PathBuf::from(path),
+                    stamp: Stamp { size, modified },
+                    revision,
+                });
+            }
+            "end" => {
+                let counted = value.parse::<usize>().ok()? == revisions.len();
+                return (counted && rest.is_empty()).then_some((directories, revisions));
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// A file set, as a file under [`TREES_DIR`] holds it, or `None` where a path
 /// or a target in it cannot go on one line.
 fn render_tree(head: &RevisionId, tree: &KeptTree) -> Option<String> {
     let mut out = format!("{TREE_HEADER}\n{head}\n");
+    if let Some(placed) = tree.placed {
+        out.push_str(&format!("placed {placed:016x}\n"));
+    }
     for file in &tree.files {
         if file.path.contains('\n') {
             return None;
@@ -540,7 +722,7 @@ fn render_tree(head: &RevisionId, tree: &KeptTree) -> Option<String> {
         let stated = match file.stated {
             KeptStatement::Nothing => "nothing".to_owned(),
             KeptStatement::Several => "several".to_owned(),
-            KeptStatement::One(at) => at.to_string(),
+            KeptStatement::One(stater) => stater.at.to_string(),
         };
         out.push_str(&format!(
             "file {} {kind} {} {stated} {}\n",
@@ -548,6 +730,16 @@ fn render_tree(head: &RevisionId, tree: &KeptTree) -> Option<String> {
             file.mode.spelling(),
             file.path
         ));
+        if let KeptStatement::One(stater) = file.stated {
+            match (stater.text, stater.result) {
+                (true, None) => out.push_str(&format!("text {}\n", stater.names)),
+                (true, Some(_)) => return None,
+                (false, None) => out.push_str(&format!("edit {}\n", stater.names)),
+                (false, Some(result)) => {
+                    out.push_str(&format!("edit {} {result}\n", stater.names));
+                }
+            }
+        }
         match (file.payload, file.size) {
             (Some(payload), Some(size)) => out.push_str(&format!("payload {payload} {size}\n")),
             (Some(payload), None) => out.push_str(&format!("payload {payload}\n")),
@@ -575,9 +767,16 @@ fn parse_tree(text: &str, head: &RevisionId) -> Option<KeptTree> {
         return None;
     }
     let mut files: Vec<KeptFile> = Vec::new();
+    let mut placed = None;
     loop {
         let (key, rest) = line()?.split_once(' ')?;
         match key {
+            "placed" => {
+                if placed.is_some() || !files.is_empty() || rest.len() != 16 {
+                    return None;
+                }
+                placed = Some(u64::from_str_radix(rest, 16).ok()?);
+            }
             "file" => {
                 let mut fields = rest.splitn(5, ' ');
                 let file = fields.next()?.parse::<FileId>().ok()?;
@@ -595,7 +794,38 @@ fn parse_tree(text: &str, head: &RevisionId) -> Option<KeptTree> {
                 let stated = match fields.next()? {
                     "nothing" => KeptStatement::Nothing,
                     "several" => KeptStatement::Several,
-                    at => KeptStatement::One(at.parse().ok()?),
+                    at => {
+                        // The line under this one is the statement, and a
+                        // file set without it is not one.
+                        let at = at.parse().ok()?;
+                        let path = fields.next()?.to_owned();
+                        let (key, rest) = line()?.split_once(' ')?;
+                        let (names, result) = match rest.split_once(' ') {
+                            Some((names, result)) => (names, Some(result.parse().ok()?)),
+                            None => (rest, None),
+                        };
+                        let text = match key {
+                            "text" if result.is_none() => true,
+                            "edit" => false,
+                            _ => return None,
+                        };
+                        files.push(KeptFile {
+                            file,
+                            path,
+                            kind,
+                            mode,
+                            payload: None,
+                            size: None,
+                            target: None,
+                            stated: KeptStatement::One(KeptStater {
+                                at,
+                                names: names.parse().ok()?,
+                                text,
+                                result,
+                            }),
+                        });
+                        continue;
+                    }
                 };
                 files.push(KeptFile {
                     file,
@@ -626,7 +856,7 @@ fn parse_tree(text: &str, head: &RevisionId) -> Option<KeptTree> {
             }
             "end" => {
                 let counted = rest.parse::<usize>().ok()? == files.len();
-                return (counted && lines.next().is_none()).then_some(KeptTree { files });
+                return (counted && lines.next().is_none()).then_some(KeptTree { files, placed });
             }
             _ => return None,
         }
@@ -874,7 +1104,42 @@ mod tests {
                 payload: None,
                 size: None,
                 target: None,
-                stated: KeptStatement::One(digest(b"a revision")),
+                stated: KeptStatement::One(KeptStater {
+                    at: digest(b"a revision"),
+                    names: digest(b"a document"),
+                    text: false,
+                    result: Some(digest(b"a result")),
+                }),
+            },
+            KeptFile {
+                file: file(b"six"),
+                path: "unedited.md".to_owned(),
+                kind: Kind::Lines,
+                mode: Mode::Plain,
+                payload: None,
+                size: None,
+                target: None,
+                stated: KeptStatement::One(KeptStater {
+                    at: digest(b"a revision"),
+                    names: digest(b"a payload"),
+                    text: true,
+                    result: None,
+                }),
+            },
+            KeptFile {
+                file: file(b"seven"),
+                path: "by hand.md".to_owned(),
+                kind: Kind::Lines,
+                mode: Mode::Plain,
+                payload: None,
+                size: None,
+                target: None,
+                stated: KeptStatement::One(KeptStater {
+                    at: digest(b"another revision"),
+                    names: digest(b"a document stating no result"),
+                    text: false,
+                    result: None,
+                }),
             },
             KeptFile {
                 file: file(b"two"),
@@ -917,7 +1182,121 @@ mod tests {
             target: Some(LinkTarget::Reference(files[0].file)),
             stated: KeptStatement::Nothing,
         });
-        KeptTree { files }
+        KeptTree {
+            files,
+            placed: Some(0x00c0_ffee_0000_0001),
+        }
+    }
+
+    fn graph() -> (Vec<KeptDirectory>, Vec<KeptEntry>) {
+        let directories = vec![
+            KeptDirectory {
+                path: PathBuf::from("revisions"),
+                stamp: stamp(4096, 1_000),
+            },
+            KeptDirectory {
+                path: PathBuf::from("revisions/2026 12"),
+                stamp: stamp(0, -5),
+            },
+        ];
+        let change = |name: &[u8]| -> ChangeId {
+            let letters: String = digest(name)
+                .to_string()
+                .bytes()
+                .take(24)
+                .map(|b| char::from(b'z' - (b % 16)))
+                .collect();
+            letters.parse().expect("a change identifier")
+        };
+        let root = Revision::new(digest(b"root"), change(b"one"), "A root.\n");
+        let mut merge = Revision::new(
+            digest(b"merge"),
+            change(b"two"),
+            // A message that looks like the lines around it is still the
+            // message: it is counted, not read for where it ends.
+            format!("parent {}\nend 2\nrevision\n\n", digest(b"root")),
+        );
+        merge.parents.insert(digest(b"root"));
+        merge.parents.insert(digest(b"other"));
+        merge.supersedes.insert(digest(b"before"));
+        let silent = Revision::new(digest(b"silent"), change(b"two"), "");
+        let entries = [root, merge, silent]
+            .into_iter()
+            .enumerate()
+            .map(|(index, revision)| KeptEntry {
+                path: PathBuf::from(format!("revisions/2026 12/{index} a name.rev.txt")),
+                stamp: stamp(100 + index as u64, 2_000 + index as i128),
+                revision,
+            })
+            .collect();
+        (directories, entries)
+    }
+
+    fn rendered(directories: &[KeptDirectory], entries: &[KeptEntry]) -> Vec<u8> {
+        let revisions: Vec<KeptRevision<'_>> = entries
+            .iter()
+            .map(|entry| KeptRevision {
+                path: &entry.path,
+                stamp: entry.stamp,
+                revision: &entry.revision,
+            })
+            .collect();
+        render_graph(directories, &revisions).expect("a graph that renders")
+    }
+
+    /// Decision 0101's record: every directory and every revision comes back
+    /// as it was kept, whatever a message holds.
+    #[test]
+    fn a_graph_comes_back_as_itself() {
+        let (directories, entries) = graph();
+        let bytes = rendered(&directories, &entries);
+        assert_eq!(parse_graph(&bytes), Some((directories.clone(), entries)));
+
+        let bytes = rendered(&directories, &[]);
+        assert_eq!(parse_graph(&bytes), Some((directories, Vec::new())));
+    }
+
+    /// A graph is believed, so a file that is not all of one is none of one.
+    #[test]
+    fn a_graph_cut_short_is_no_graph() {
+        let (directories, entries) = graph();
+        let bytes = rendered(&directories, &entries);
+        for cut in 0..bytes.len() {
+            assert_eq!(parse_graph(&bytes[..cut]), None, "cut at {cut}");
+        }
+        let mut longer = bytes.clone();
+        longer.extend_from_slice(b"end 3\n");
+        assert_eq!(parse_graph(&longer), None);
+    }
+
+    /// The directory keeps a graph, and lets it go when the store says to.
+    #[test]
+    fn the_directory_keeps_a_graph_until_it_is_let_go() {
+        let path = std::env::temp_dir().join(format!(
+            "historica-cli-directory-graph-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        let directory = Directory::new(&path);
+        assert!(directory.graph().is_none());
+
+        let (directories, entries) = graph();
+        let revisions: Vec<KeptRevision<'_>> = entries
+            .iter()
+            .map(|entry| KeptRevision {
+                path: &entry.path,
+                stamp: entry.stamp,
+                revision: &entry.revision,
+            })
+            .collect();
+        directory.keep_graph(&directories, &revisions);
+        let kept = directory.graph().expect("the graph");
+        assert_eq!((kept.directories, kept.revisions), (directories, entries));
+        assert!(kept.written.is_some());
+
+        directory.keep_graph(&[], &[]);
+        assert!(directory.graph().is_none());
+        let _ = std::fs::remove_dir_all(&path);
     }
 
     /// Decision 0100's record: every field of every file comes back, for the
@@ -956,11 +1335,13 @@ mod tests {
             let mut without = lines.clone();
             without.remove(gone);
             let without = without.concat();
-            // The one line a file set can lose and still be one is a file's
-            // own `payload` size or `target`: the store, which knows what a
-            // file of each kind must have, refuses those.
-            let optional =
-                lines[gone].starts_with("payload ") || lines[gone].starts_with("target ");
+            // The lines a file set can lose and still be one are a file's
+            // own `payload` or `target`, which the store, knowing what a
+            // file of each kind must have, refuses; and `placed`, without
+            // which the store asks again.
+            let optional = ["payload ", "target ", "placed "]
+                .iter()
+                .any(|key| lines[gone].starts_with(key));
             if !optional {
                 assert_eq!(parse_tree(&without, &head), None, "without line {gone}");
             }
@@ -1000,9 +1381,9 @@ mod tests {
         let held = std::fs::read_dir(path.join(TREES_DIR)).unwrap().count();
         assert_eq!(held, TREES_KEPT);
 
-        // And they are not states: letting go of those leaves them.
+        // They go when the states go: each names what its files hash to.
         directory.forget_states();
-        assert!(directory.tree(heads.last().unwrap()).is_some());
+        assert!(heads.iter().all(|head| directory.tree(head).is_none()));
         let _ = std::fs::remove_dir_all(&path);
     }
 

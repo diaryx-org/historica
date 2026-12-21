@@ -30,13 +30,12 @@ instructions executed:
 
 | command              | before | file set kept |
 |----------------------|--------|---------------|
-| `status`             | 127.5M | 102.1M        |
+| `status`             | 127.5M | 65.4M         |
 | `log`                | 71.2M  | 69.3M         |
-| `diff`               | 109.7M | 88.3M         |
-| `cat head README.md` | 82.0M  | 63.8M         |
+| `diff`               | 109.7M | 58.2M         |
+| `cat head README.md` | 82.0M  | 56.8M         |
 
-In time, the median of 41 runs: `status` 45 ms to 36, `diff` 39 to 33, `cat`
-31 to 25, `log` unchanged.
+A clean `status` made 516 opens before and makes 167 after.
 
 **The heads were not the cost.** The record 0058 deferred was a heads file.
 Deriving the heads was 1.5 ms of a command, and nearly all of that was
@@ -53,6 +52,14 @@ and nothing here is believed about them.
   it has one, and which revision states its content there (one, several, or
   none). `Cache::tree` gives it back. Both default to keeping nothing.
 
+- **With the one revision stating a file goes the line it states it with.**
+  The digest its `text` or `edit` line names, and for an `edit` the result
+  the document it names states
+  ([0031](0031-a-document-states-its-result.md)). Both are facts about
+  documents their digests name, so neither can go out of date. They are what
+  `status` compares a folder against, file by file, and reading them from
+  the documents was one document parsed and one opened for every file.
+
 - **The library believes it.** Nothing states a digest for a file set, so
   there is nothing to hash one against, and checking it any other way is
   deriving it. A store that is given one uses it as the file set.
@@ -63,12 +70,58 @@ and nothing here is believed about them.
   anything. No record of it is ever updated or invalidated: recording makes a
   new head, which has no kept file set until somebody asks for one.
 
-- **It holds no content.** Only identifiers, paths and digests the revision
-  documents already state in the clear. Every byte of every file read through
-  it is still hashed against the result its own operation document states
-  ([0031](0031-a-document-states-its-result.md)). Believing a
-  wrong file set can name the wrong files; it cannot produce bytes no
-  revision recorded.
+- **A kept result answers only while its document stands.** What can change
+  under a kept result is this copy: the document forgotten on another device
+  and removed here by a sync. Reading the result from the document was what
+  noticed. So before a kept result is used, the catalogue is asked where the
+  document is and the filesystem whether a file is still there, one question
+  of a directory where there was an open, a hash and a parse. Anything else
+  is read as before. That the file there is still that document is what the
+  catalogue already believes of every path it names
+  ([0036](0036-where-a-digest-is.md)).
+
+- **It holds no content.** Identifiers, paths, and digests the store's
+  documents state. Every byte of every file read through it is still hashed
+  against the result its own operation document states. Believing a wrong
+  file set can name the wrong files or call a changed file unchanged; it
+  cannot produce bytes no revision recorded.
+
+- **It goes when the states go.** A result is the digest of a file's
+  content, and the digest of content that was destroyed is something to
+  test a guess against ([0014](0014-forgetting.md)). `Cache::forget_states`
+  lets go of every file set with every state, a store that forgets anything
+  is handed file sets with no results in them, and `stated_digest` still
+  answers nothing in such a store.
+
+- **That nothing is held elsewhere is kept with it.**
+  [0089](0089-history-held-elsewhere.md) asks, before a folder is compared,
+  whether the catalogue places everything every revision names. The answer
+  is kept beside the file set as what the catalogue came to when it was
+  yes: the first eight bytes of each digest it holds and a constant for
+  each, added together. While the catalogue comes to the same number the
+  answer is taken; when it does not, every document is asked again. A sum,
+  so that the answer steps with the file set, below.
+
+- **The set at a new revision is stepped from its parent's.** A revision
+  with one parent sees everything its parent sees and its own document. So
+  where the host kept the parent's set and the new document only adds text
+  files and states content, the set at the new revision is the parent's and
+  what that document adds, the revision stating a file is the new one where
+  it states it and the parent's answer where it does not, and one document
+  is read to say so. A move, a removal, a mode, bytes, a link, or a second
+  file at one path is left to the rules that decide those, from every
+  document, as before. That nothing is held elsewhere steps too: if the
+  catalogue now comes to what it came to for the parent and the digests the
+  new document names, it is that catalogue and those, and it places them.
+
+- **A `record` leaves the set for the command after it.** The command line
+  ends a `record`, `amend`, `abandon`, `squash` or `carry` by opening the
+  store as the next command would and asking what `status` asks first, so
+  the two files that command would have written
+  ([0101](0101-a-store-opens-from-the-graph-its-host-kept.md) is the other)
+  are written by the command that had just flushed a revision to disk.
+  Each write is a rename and a flush, three to five milliseconds here, and
+  on a `status` that is otherwise twelve they were most of it.
 
 - **`check` is handed none.** A store opened to read everything takes no
   kept file set and hands none over, as it takes no other cache.
@@ -149,6 +202,15 @@ In `tests/filesystem.rs`:
 - `a_kept_file_set_that_could_not_be_one_is_derived_again`.
 - `a_kept_file_set_does_not_answer_for_a_store_missing_a_revision`.
 - `a_new_revision_is_not_read_from_the_file_set_kept_for_its_parent`.
+- `a_kept_result_answers_only_while_its_document_stands`.
+- `that_nothing_is_held_elsewhere_is_kept_with_the_file_set`.
+- `the_file_set_at_a_new_revision_is_stepped_from_its_parents`: the parent's
+  document is not read, and the set handed over is the one a host that kept
+  nothing is handed, statement for statement.
+- `a_revision_that_removes_a_file_is_derived_and_not_stepped`.
+
+`a_record_leaves_the_host_what_the_next_command_wants`, in the command
+line's `tests/cache.rs`: the `status` after a `record` writes neither file.
 
 In the command line's `cache/directory.rs`, the file comes back as itself,
 is refused cut at any byte or missing any line that must be there, and four
@@ -171,23 +233,24 @@ not in the store. A wrong file set is not found by `check`; it is made
 irrelevant by it, since `check` derives. `--no-cache` runs any command
 without it, and deleting the file is always safe.
 
-**Forgetting is not affected.** A file set holds no content and no digest
-that the revision documents do not publish. What it does hold is paths, and
-forgetting leaves a revision's paths recorded
+**A cache now holds something forgetting has to reach.** The paths in a
+file set are not it: forgetting leaves a revision's paths recorded
 ([0066](0066-forgetting-a-payload.md); a filename that is itself sensitive is
-0014's deferred case, and is no more deferred for this). Content read through
-a kept set goes through the same forgetting checks as content read any other
-way.
+0014's deferred case, and is no more deferred for this). The results are,
+and they go with the states, as above. Between another device forgetting
+and this one noticing, a file set here still names the digest, exactly as a
+kept state here still holds the text; the document's absence is what ends
+both, and a kept result asks about that every time it is used.
 
 ## What this does not decide
 
-**Whether a store opens without reading every revision.** It still reads
-them, from the host's copy, after asking the filesystem for the stamp of
-each: 675 calls on this history, about 2 ms. Not asking is a second thing to
-believe, that a directory nobody was seen changing has not changed, and it
-is left for a decision of its own.
+**Whether a store opens without reading every revision.** That is
+[0101](0101-a-store-opens-from-the-graph-its-host-kept.md).
 
-**The catalogue's walk of `operations/`**, which is now a comparable share
-of a `status` and is 0079's subject.
+**The catalogue itself**, which a `status` still reads whole to ask where
+five hundred documents are, and which is now a seventh of one.
+
+**Stepping past a revision that moves or removes a file**, which is still
+derived from every revision by the command after it.
 
 **A kept file set for several heads at once**, or for a contested one.

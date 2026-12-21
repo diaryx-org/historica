@@ -1385,6 +1385,17 @@ pub struct Store<F = Disk, C = NoCache> {
     /// for a revision it was asked about and kept nothing for (decision
     /// 0100). Asked of the host once a revision a command.
     kept: RefCell<BTreeMap<RevisionId, Option<std::sync::Arc<KeptAt>>>>,
+    /// How many documents [`Store::bytes_of`] has read one at a time.
+    singly: Cell<usize>,
+    /// Whether this store opened from a kept graph and has not since read
+    /// every document ([`Store::read_every_document`]).
+    unread: Cell<bool>,
+    /// The graph, as [`Store::graph`] built it for this command.
+    graph: OnceCell<History>,
+    /// The heads each rule asked about gave ([`crate::following`]), for the
+    /// command that asks more than once: resolving `head`, then printing
+    /// where the folder stands.
+    pub(crate) heads: RefCell<Vec<(Option<BTreeSet<String>>, crate::following::Heads)>>,
     /// File states this command has already held, by the digest of their
     /// bytes: the cache's states, kept in memory rather than on disk, so that
     /// one command reading a file twice replays it once. Emptied with the
@@ -1429,7 +1440,10 @@ pub struct Store<F = Disk, C = NoCache> {
 #[derive(Debug, Clone)]
 pub(super) struct Document {
     revision: Revision,
-    bytes: Vec<u8>,
+    /// The document, or nothing yet where the store opened from a graph the
+    /// host kept (decision 0101) and nobody has asked what else this says.
+    /// [`Store::bytes_of`] is how they are reached.
+    bytes: OnceCell<Vec<u8>>,
     /// The file these bytes came out of, so that a parse deferred until now
     /// can still name it.
     file: PathBuf,
@@ -1447,33 +1461,97 @@ struct Resolved {
 #[derive(Debug)]
 struct KeptAt {
     merged: std::sync::Arc<MergedTree>,
-    stated: BTreeMap<FileId, Stater>,
+    stated: BTreeMap<FileId, crate::cache::KeptStatement>,
+    /// [`crate::cache::KeptTree::placed`], as kept or as this command found.
+    placed: std::sync::atomic::AtomicU64,
+}
+
+/// How many documents a store that opened without them reads one file at a
+/// time before it reads them all (decision 0101). One file is about ten
+/// microseconds and all of them, from the host's copies, about as much as
+/// three hundred: a command that wants the head's document and a file's last
+/// few statements stays under this, and a command that reads the history
+/// does not open six hundred files to do it.
+const READ_SINGLY: usize = 8;
+
+/// What a file set says where nothing placed everything: a catalogue that
+/// came to this would only be asked again each time.
+const NOT_PLACED: u64 = u64::MAX;
+
+impl KeptAt {
+    /// This, as a host keeps it.
+    fn kept(&self) -> crate::cache::KeptTree {
+        use std::sync::atomic::Ordering;
+        let placed = self.placed.load(Ordering::Relaxed);
+        crate::cache::KeptTree {
+            files: self
+                .merged
+                .tree
+                .entries()
+                .map(|(file, entry)| crate::cache::KeptFile {
+                    file: *file,
+                    path: entry.path.clone(),
+                    kind: entry.kind,
+                    mode: entry.mode,
+                    payload: entry.payload,
+                    size: entry.size,
+                    target: entry.target.clone(),
+                    stated: self
+                        .stated
+                        .get(file)
+                        .copied()
+                        .unwrap_or(crate::cache::KeptStatement::Nothing),
+                })
+                .collect(),
+            placed: (placed != NOT_PLACED).then_some(placed),
+        }
+    }
+
+    /// Which revision states `file` here, as the index over every revision
+    /// would answer, or `None` for a file this set does not hold.
+    fn stater(&self, file: &FileId) -> Option<Stater> {
+        use crate::cache::KeptStatement;
+        Some(match self.stated.get(file)? {
+            KeptStatement::Nothing => Stater::Nothing,
+            KeptStatement::One(stater) => Stater::One(stater.at),
+            KeptStatement::Several => Stater::Several,
+        })
+    }
 }
 
 impl Document {
     pub(super) fn new(revision: Revision, bytes: Vec<u8>, file: PathBuf) -> Self {
         Self {
             revision,
-            bytes,
+            bytes: OnceCell::from(bytes),
             file,
             whole: OnceCell::new(),
         }
     }
 
-    /// The whole of it, parsed the first time anything asks.
+    /// A document known by what a kept graph says of it, its bytes unread.
+    pub(super) fn unread(revision: Revision, file: PathBuf) -> Self {
+        Self {
+            revision,
+            bytes: OnceCell::new(),
+            file,
+            whole: OnceCell::new(),
+        }
+    }
+
+    /// The whole of it, parsed out of `bytes` the first time anything asks.
     ///
     /// The error a deferred parse raises is the one opening would have raised,
     /// naming the same file: 0002's strictness, arriving at the question
     /// rather than before it.
-    fn whole(&self) -> Result<&RevisionDocument, StoreError> {
+    fn parsed(&self, bytes: &[u8]) -> Result<&RevisionDocument, StoreError> {
         if let Some(document) = self.whole.get() {
             return Ok(document);
         }
-        let document =
-            RevisionDocument::parse(&self.bytes).map_err(|error| StoreError::Unparsable {
-                file: self.file.clone(),
-                error,
-            })?;
+        let document = RevisionDocument::parse(bytes).map_err(|error| StoreError::Unparsable {
+            file: self.file.clone(),
+            error,
+        })?;
         Ok(self.whole.get_or_init(|| document))
     }
 
@@ -1486,14 +1564,14 @@ impl Document {
     /// reading of every document for an answer that is nearly always yes.
     /// `false` where the lines cannot be read that way, which leaves it to
     /// whoever reads the document whole.
-    fn content_placed(&self, catalogue: &Catalogue) -> bool {
+    fn content_placed(&self, bytes: &[u8], catalogue: &Catalogue) -> bool {
         match self.whole.get() {
             Some(document) => document
                 .text
                 .values()
                 .chain(document.edited.values())
                 .all(|id| catalogue.contains(id)),
-            None => format::content_named(&self.bytes)
+            None => format::content_named(bytes)
                 .is_some_and(|named| named.iter().all(|(_, id)| catalogue.contains(id))),
         }
     }
@@ -1848,7 +1926,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     }
 
     fn opened(files: F, root: PathBuf, cache: Option<C>) -> Result<Self, StoreError> {
-        let documents = revisions::load(&files, &root, cache.as_ref())?;
+        let documents = revisions::open(&files, &root, cache.as_ref())?;
 
         let mut names = BTreeMap::new();
         for (name, path) in name_files(&files, &root)? {
@@ -1862,6 +1940,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         }
 
         let skipped = read_skipped(&files, &root)?;
+        let unread = documents.values().any(|held| held.bytes.get().is_none());
 
         Ok(Self {
             files,
@@ -1872,6 +1951,10 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             stating: OnceCell::new(),
             resolved: RefCell::new(None),
             kept: RefCell::new(BTreeMap::new()),
+            singly: Cell::new(0),
+            unread: Cell::new(unread),
+            graph: OnceCell::new(),
+            heads: RefCell::new(Vec::new()),
             read: RefCell::new(Read::default()),
             states: RefCell::new(States::default()),
             settled: RefCell::new(BTreeMap::new()),
@@ -1893,10 +1976,160 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// forgets what, and the command that holds a store to its own rules is
     /// the one that must not believe anything.
     pub fn reading_everything(mut self) -> Self {
+        // A store that opened from a kept graph has been told what its
+        // revisions are (decision 0101), and this one is to be told nothing.
+        if self.unread.get()
+            && let Ok(documents) = revisions::load(&self.files, &self.root, None::<&C>)
+        {
+            self.documents = documents;
+            self.unread.set(false);
+            self.stating = OnceCell::new();
+            self.graph = OnceCell::new();
+            self.heads.get_mut().clear();
+            self.resolved.get_mut().take();
+        }
+        self.kept.get_mut().clear();
         self.cache = None;
         self.everything = true;
         self.forget_catalogue();
         self
+    }
+
+    /// The bytes of a document this store holds, read where the store
+    /// opened without them.
+    ///
+    /// Decision 0101. A store that opened from the graph its host kept knows
+    /// each revision's place in the graph and has read no document. The
+    /// first few asked for are read one file each, and each is held to what
+    /// the graph said: the bytes hash to the digest it was listed under, and
+    /// say of the graph what the host said they did. A command that goes on
+    /// asking is reading the history, and is given all of it from the host's
+    /// copies ([`Store::read_every_document`]).
+    fn bytes_of<'a>(&'a self, held: &'a Document) -> Result<&'a [u8], StoreError> {
+        if let Some(bytes) = held.bytes.get() {
+            return Ok(bytes);
+        }
+        if self.singly.get() < READ_SINGLY {
+            self.singly.set(self.singly.get() + 1);
+            if let Ok(bytes) = self.files.read(&held.file)
+                && digest(&bytes) == held.revision.id
+                && format::revision_graph(&bytes, held.revision.id)
+                    .is_ok_and(|revision| revision == held.revision)
+            {
+                return Ok(held.bytes.get_or_init(|| bytes));
+            }
+            // Not what the graph said is there: read everything, which says
+            // what is, and refuses in its own words where the answer is
+            // that the graph was wrong.
+        }
+        self.read_every_document()?;
+        held.bytes.get().map(Vec::as_slice).ok_or_else(|| {
+            self.let_go_of_the_graph();
+            StoreError::Moved {
+                file: held.file.clone(),
+            }
+        })
+    }
+
+    /// Read every revision document this store opened without.
+    ///
+    /// Opening already held the kept graph to the stamp of every file it
+    /// names (decision 0101), which is the condition a host's copy of a
+    /// document is believed on (0058), so the copies are taken without
+    /// asking the filesystem again: each is hashed to the digest it is
+    /// listed under, and a document the host kept no copy of is read from
+    /// its file and hashed. Every one is then held to what the graph said of
+    /// it. A graph that said something else was wrong; it is let go, and the
+    /// command stops rather than go on from answers it has already built on
+    /// it.
+    pub(super) fn read_every_document(&self) -> Result<(), StoreError> {
+        if !self.unread.get() {
+            return Ok(());
+        }
+        let moved = |file: &Path| {
+            self.let_go_of_the_graph();
+            StoreError::Moved {
+                file: file.to_path_buf(),
+            }
+        };
+        let says = |held: &Document, bytes: &[u8]| {
+            format::revision_graph(bytes, held.revision.id)
+                .is_ok_and(|revision| revision == held.revision)
+        };
+        // What the host holds a copy of, and what this had to open, so that
+        // a host whose copies are gone or far behind is handed them again:
+        // 0058's upkeep, which the opening that reads `revisions/` does and
+        // this one would otherwise never get to.
+        let mut stamped: BTreeMap<RevisionId, (PathBuf, fs::Stamp)> = BTreeMap::new();
+        let mut copied = false;
+        if let Some(kept) = self.cache.as_ref().and_then(Cache::revisions) {
+            for copy in kept.entries {
+                if let Some(held) = self.documents.get(&copy.digest)
+                    && digest(&copy.bytes) == copy.digest
+                {
+                    copied = true;
+                    stamped.insert(copy.digest, (copy.path, copy.stamp));
+                    if held.bytes.get().is_some() {
+                        continue;
+                    }
+                    if !says(held, &copy.bytes) {
+                        return Err(moved(&held.file));
+                    }
+                    let _ = held.bytes.set(copy.bytes);
+                }
+            }
+        }
+        let mut opened = 0;
+        for (id, held) in &self.documents {
+            if held.bytes.get().is_some() {
+                continue;
+            }
+            // Stamped before it is read, as a copy's stamp always is.
+            let stamp = self.files.stamp(&held.file).ok().flatten();
+            let bytes = self.files.read(&held.file).map_err(|_| moved(&held.file))?;
+            if digest(&bytes) != *id || !says(held, &bytes) {
+                return Err(moved(&held.file));
+            }
+            let _ = held.bytes.set(bytes);
+            if let (Some(stamp), Ok(path)) = (stamp, held.file.strip_prefix(&self.root)) {
+                stamped.insert(*id, (path.to_path_buf(), stamp));
+                opened += 1;
+            }
+        }
+        if let Some(cache) = self.cache.as_ref()
+            && (opened >= revisions::KEPT_AFTER || (!copied && opened > 0))
+        {
+            let mut copies: Vec<crate::cache::RevisionCopy> = stamped
+                .into_iter()
+                .filter_map(|(id, (path, stamp))| {
+                    Some(crate::cache::RevisionCopy {
+                        path,
+                        stamp,
+                        digest: id,
+                        bytes: self.documents.get(&id)?.bytes.get()?.clone(),
+                    })
+                })
+                .collect();
+            copies.sort_by(|one, other| one.path.cmp(&other.path));
+            cache.keep_revisions(&copies.iter().collect::<Vec<_>>());
+        }
+        self.unread.set(false);
+        Ok(())
+    }
+
+    /// Tell the host the graph it kept is not this store's.
+    fn let_go_of_the_graph(&self) {
+        if let Some(cache) = self.cache.as_ref() {
+            cache.keep_graph(&[], &[]);
+        }
+    }
+
+    /// One held document, whole.
+    fn whole_of<'a>(&'a self, held: &'a Document) -> Result<&'a RevisionDocument, StoreError> {
+        if let Some(document) = held.whole.get() {
+            return Ok(document);
+        }
+        held.parsed(self.bytes_of(held)?)
     }
 
     /// Register an old cache for state deletion only. No cache reads
@@ -1951,7 +2184,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// error is the one opening would have raised about that file.
     pub fn get(&self, id: &RevisionId) -> Result<Option<&RevisionDocument>, StoreError> {
         match self.documents.get(id) {
-            Some(document) => document.whole().map(Some),
+            Some(document) => self.whole_of(document).map(Some),
             None => Ok(None),
         }
     }
@@ -1971,7 +2204,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     ) -> impl Iterator<Item = Result<(&RevisionId, &RevisionDocument), StoreError>> {
         self.documents
             .iter()
-            .map(|(id, document)| Ok((id, document.whole()?)))
+            .map(|(id, document)| Ok((id, self.whole_of(document)?)))
     }
 
     /// Whether this store holds a revision of this digest.
@@ -2005,12 +2238,24 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// it costs nothing beyond the copy — the revisions were read at open,
     /// and no document has to be parsed to build this.
     pub fn history(&self) -> History {
-        let mut history = History::new();
-        for document in self.documents.values() {
-            // Keyed by digest, so no two documents can collide here.
-            let _ = history.insert(document.revision.clone());
-        }
-        history
+        self.graph().clone()
+    }
+
+    /// [`Store::history`], built once for as long as this store holds the
+    /// revisions it holds, and lent.
+    ///
+    /// A command asks the graph several questions (which revisions are
+    /// heads, which are superseded, which changes diverge), and each used to
+    /// copy every revision out to ask.
+    pub fn graph(&self) -> &History {
+        self.graph.get_or_init(|| {
+            let mut history = History::new();
+            for document in self.documents.values() {
+                // Keyed by digest, so no two documents can collide here.
+                let _ = history.insert(document.revision.clone());
+            }
+            history
+        })
     }
 
     /// Where everything in `operations/` is, catalogued on first need.
@@ -2084,7 +2329,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         let revisions = self.root.join(REVISIONS_DIR);
         let mut hints = HashMap::new();
         for held in self.documents.values() {
-            let Ok(document) = held.whole() else {
+            let Ok(document) = self.whole_of(held) else {
                 continue;
             };
             if document.text.is_empty() && document.bytes.is_empty() {
@@ -3341,9 +3586,8 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             let document = self
                 .documents
                 .get(&id)
-                .ok_or(MaterialiseError::Unknown { revision: id })?
-                .whole()
-                .map_err(MaterialiseError::unreadable)?;
+                .ok_or(MaterialiseError::Unknown { revision: id })
+                .and_then(|held| self.whole_of(held).map_err(MaterialiseError::unreadable))?;
             seen.insert(id, document);
             for parent in &document.parents {
                 if !self.documents.contains_key(parent) {
@@ -3444,14 +3688,157 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         if let Some(asked) = self.kept.borrow().get(head) {
             return asked.clone();
         }
-        let kept = self
-            .holds_all_below(head)
-            .then(|| cache.tree(head))
-            .flatten()
-            .and_then(|kept| self.taken(kept))
-            .map(std::sync::Arc::new);
+        let kept = match self.holds_all_below(head) {
+            true => cache
+                .tree(head)
+                .and_then(|kept| self.taken(kept))
+                .or_else(|| self.stepped(head, cache))
+                .map(std::sync::Arc::new),
+            false => None,
+        };
         self.kept.borrow_mut().insert(*head, kept.clone());
         kept
+    }
+
+    /// The file set at `head` from the one the host kept for its parent,
+    /// where `head` has one parent and does nothing to the set but add text
+    /// files to it and state content.
+    ///
+    /// What the command after a record finds: a head no file set is kept
+    /// for, one revision past one that has. Everything below a revision
+    /// with one parent is below that parent, so the set is the parent's and
+    /// what this document adds, and the revision stating a file is this one
+    /// where it states it and the parent's answer where it does not. Only
+    /// the narrow case [`tree::text_tree`] also takes: a move, a removal, a
+    /// mode, bytes, a link or a second file at a path is the general rules'
+    /// to decide, and `None` here sends it to them. The set is handed to the
+    /// host, as one derived is.
+    fn stepped(&self, head: &RevisionId, cache: &C) -> Option<KeptAt> {
+        use crate::cache::{KeptStatement, KeptStater};
+        use std::sync::atomic::Ordering;
+        let held = self.documents.get(head)?;
+        let mut parents = held.revision.parents.iter();
+        let (Some(parent), None) = (parents.next(), parents.next()) else {
+            return None;
+        };
+        let below = match self.kept.borrow().get(parent) {
+            Some(asked) => asked.clone()?,
+            None => std::sync::Arc::new(self.taken(cache.tree(parent)?)?),
+        };
+        let document = self.whole_of(held).ok()?;
+        if !(document.moved.is_empty()
+            && document.dropped.is_empty()
+            && document.modes.is_empty()
+            && document.bytes.is_empty()
+            && document.links.is_empty())
+        {
+            return None;
+        }
+        let tree = &below.merged.tree;
+        if !document.added.is_empty() {
+            let mut paths: std::collections::HashSet<&str> = tree
+                .entries()
+                .map(|(_, entry)| entry.path.as_str())
+                .collect();
+            let fresh = document
+                .added
+                .iter()
+                .all(|(file, path)| tree.entry(file).is_none() && paths.insert(path.as_str()));
+            if !fresh {
+                return None;
+            }
+        }
+        let stands =
+            |file: &FileId| tree.entry(file).is_some() || document.added.contains_key(file);
+        if !document
+            .edited
+            .keys()
+            .chain(document.text.keys())
+            .all(stands)
+        {
+            return None;
+        }
+        let entries = tree
+            .entries()
+            .map(|(file, entry)| (*file, entry.clone()))
+            .chain(document.added.iter().map(|(file, path)| {
+                (
+                    *file,
+                    tree::Entry {
+                        path: path.clone(),
+                        kind: tree::Kind::Lines,
+                        payload: None,
+                        size: None,
+                        target: None,
+                        mode: crate::format::Mode::default(),
+                    },
+                )
+            }));
+        let merged = std::sync::Arc::new(MergedTree {
+            tree: Tree::kept(entries)?,
+            contested: Vec::new(),
+        });
+        let catalogue = self.catalogue().ok()?;
+        let results = !catalogue.forgets_anything();
+        let mut stated = below.stated.clone();
+        for file in document.added.keys() {
+            stated.insert(*file, KeptStatement::Nothing);
+        }
+        for (file, names) in &document.text {
+            stated.insert(
+                *file,
+                KeptStatement::One(KeptStater {
+                    at: *head,
+                    names: *names,
+                    text: true,
+                    result: None,
+                }),
+            );
+        }
+        for (file, names) in &document.edited {
+            stated.insert(
+                *file,
+                KeptStatement::One(KeptStater {
+                    at: *head,
+                    names: *names,
+                    text: false,
+                    result: match results {
+                        true => self.stated_result(names).ok().flatten(),
+                        false => None,
+                    },
+                }),
+            );
+        }
+        // Everything below the parent was placed by a catalogue that came
+        // to what the parent's set says. If this one comes to that and the
+        // digests this document names, it is that catalogue and those, and
+        // places everything below here.
+        let named: BTreeSet<RevisionId> = document
+            .text
+            .values()
+            .chain(document.edited.values())
+            .copied()
+            .collect();
+        let before = below.placed.load(Ordering::Relaxed);
+        let after = named.iter().fold(before, |folded, id| {
+            folded.wrapping_add(Catalogue::folded(id))
+        });
+        let fold = catalogue.fold();
+        let placed = match before != NOT_PLACED
+            && after == fold
+            && fold != NOT_PLACED
+            && named.iter().all(|id| catalogue.contains(id))
+        {
+            true => fold,
+            false => NOT_PLACED,
+        };
+        let kept = KeptAt {
+            merged,
+            stated,
+            placed: placed.into(),
+        };
+        cache.keep_tree(head, &kept.kept());
+        Some(kept)
     }
 
     /// Whether this store holds `head` and every revision below it.
@@ -3481,18 +3868,15 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         use crate::cache::KeptStatement;
         let mut stated = BTreeMap::new();
         let mut entries = Vec::with_capacity(kept.files.len());
+        let placed = kept.placed.unwrap_or(NOT_PLACED);
         for file in kept.files {
-            let statement = match file.stated {
-                KeptStatement::Nothing => Stater::Nothing,
-                KeptStatement::Several => Stater::Several,
-                KeptStatement::One(at) => {
-                    if !self.documents.contains_key(&at) {
-                        return None;
-                    }
-                    Stater::One(at)
-                }
-            };
-            stated.insert(file.file, statement);
+            if let KeptStatement::One(stater) = file.stated
+                && (!self.documents.contains_key(&stater.at)
+                    || (stater.text && stater.result.is_some()))
+            {
+                return None;
+            }
+            stated.insert(file.file, file.stated);
             entries.push((
                 file.file,
                 tree::Entry {
@@ -3511,6 +3895,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
                 contested: Vec::new(),
             }),
             stated,
+            placed: placed.into(),
         })
     }
 
@@ -3521,7 +3906,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// a host is asked to carry. And only where the store can say which
     /// revision states each file, since a reader takes both together.
     fn keep_tree_at(&self, head: &RevisionId, merged: &std::sync::Arc<MergedTree>) {
-        use crate::cache::{KeptFile, KeptStatement, KeptTree};
+        use crate::cache::{KeptStatement, KeptStater};
         if self.everything || !merged.contested.is_empty() {
             return;
         }
@@ -3534,37 +3919,96 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         let Some(stating) = self.stating() else {
             return;
         };
+        // A result is the digest of a file's content, and a store that
+        // forgets anything keeps none of those anywhere it need not.
+        let results = self
+            .catalogue()
+            .is_ok_and(|catalogue| !catalogue.forgets_anything());
         let mut stated = BTreeMap::new();
-        let files = merged
-            .tree
-            .entries()
-            .map(|(file, entry)| {
-                let stater = stating.stater(file, head);
-                stated.insert(*file, stater);
-                KeptFile {
-                    file: *file,
-                    path: entry.path.clone(),
-                    kind: entry.kind,
-                    mode: entry.mode,
-                    payload: entry.payload,
-                    size: entry.size,
-                    target: entry.target.clone(),
-                    stated: match stater {
-                        Stater::Nothing => KeptStatement::Nothing,
-                        Stater::One(at) => KeptStatement::One(at),
-                        Stater::Several => KeptStatement::Several,
-                    },
+        for (file, _) in merged.tree.entries() {
+            let statement = match stating.stater(file, head) {
+                Stater::Nothing => KeptStatement::Nothing,
+                Stater::Several => KeptStatement::Several,
+                Stater::One(at) => {
+                    // The line doing the stating, which is in a document
+                    // this just read whole to derive the set. One that will
+                    // not read leaves nothing to keep.
+                    let Some(Ok(document)) =
+                        self.documents.get(&at).map(|held| self.whole_of(held))
+                    else {
+                        return;
+                    };
+                    let stater = match (document.edited.get(file), document.text.get(file)) {
+                        (Some(names), _) => KeptStater {
+                            at,
+                            names: *names,
+                            text: false,
+                            result: match results {
+                                true => self.stated_result(names).ok().flatten(),
+                                false => None,
+                            },
+                        },
+                        (None, Some(names)) => KeptStater {
+                            at,
+                            names: *names,
+                            text: true,
+                            result: None,
+                        },
+                        (None, None) => return,
+                    };
+                    KeptStatement::One(stater)
                 }
-            })
-            .collect();
-        cache.keep_tree(head, &KeptTree { files });
-        self.kept.borrow_mut().insert(
-            *head,
-            Some(std::sync::Arc::new(KeptAt {
-                merged: merged.clone(),
-                stated,
-            })),
-        );
+            };
+            stated.insert(*file, statement);
+        }
+        let kept = KeptAt {
+            merged: merged.clone(),
+            stated,
+            placed: NOT_PLACED.into(),
+        };
+        cache.keep_tree(head, &kept.kept());
+        self.kept
+            .borrow_mut()
+            .insert(*head, Some(std::sync::Arc::new(kept)));
+    }
+
+    /// Whether the catalogue places everything every revision here names,
+    /// which is a store holding no text elsewhere (decision 0089).
+    ///
+    /// Asked before a folder is compared with `head`, and answered by asking
+    /// every revision document unless the file set kept for `head` says the
+    /// catalogue came to what it comes to now ([`Catalogue::fold`]): then
+    /// the answer is the one given the last time it was worked out. Worked
+    /// out and true, it is handed to the host with the file set.
+    pub(super) fn everything_placed(&self, head: &RevisionId) -> bool {
+        use std::sync::atomic::Ordering;
+        let Ok(catalogue) = self.catalogue() else {
+            return false;
+        };
+        let fold = catalogue.fold();
+        let kept = self.kept_at(head);
+        if let Some(kept) = &kept
+            && fold != NOT_PLACED
+            && kept.placed.load(Ordering::Relaxed) == fold
+        {
+            return true;
+        }
+        // Every document is asked, so every one is read, and together.
+        let placed = self.read_every_document().is_ok()
+            && self.documents.values().all(|held| {
+                held.bytes
+                    .get()
+                    .is_some_and(|bytes| held.content_placed(bytes, catalogue))
+            });
+        if placed
+            && fold != NOT_PLACED
+            && let Some(kept) = kept
+            && let Some(cache) = self.cache.as_ref()
+        {
+            kept.placed.store(fold, Ordering::Relaxed);
+            cache.keep_tree(head, &kept.kept());
+        }
+        placed
     }
 
     /// Which revision states `file`'s content at `head`, from the file set
@@ -3572,9 +4016,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// every revision otherwise. `None` where neither can say.
     fn stater_at(&self, file: &FileId, head: &RevisionId) -> Option<Stater> {
         if let Some(kept) = self.kept_at(head)
-            && let Some(stater) = kept.stated.get(file)
+            && let Some(stater) = kept.stater(file)
         {
-            return Some(*stater);
+            return Some(stater);
         }
         Some(self.stating()?.stater(file, head))
     }
@@ -3589,12 +4033,15 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// state is. `None` anywhere else, which is the walk's.
     fn kept_statement(&self, head: &RevisionId, file: &FileId) -> Option<Rc<State>> {
         let kept = self.kept_at(head)?;
-        let Stater::One(at) = kept.stated.get(file).copied()? else {
+        let crate::cache::KeptStatement::One(stater) = kept.stated.get(file).copied()? else {
             return None;
         };
-        let document = self.documents.get(&at)?.whole().ok()?;
-        let named = document.edited.get(file)?;
-        let result = self.stated_result(named).ok()??;
+        if stater.text {
+            return None;
+        }
+        // The document is read here whatever the file set says its result
+        // is: reading it is what finds it forgotten.
+        let result = self.stated_result(&stater.names).ok()??;
         self.kept_state(&result)
     }
 
@@ -3607,7 +4054,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             if events.len() >= self.documents.len() {
                 return None;
             }
-            let document = self.documents.get(&id)?.whole().ok()?;
+            let document = self.whole_of(self.documents.get(&id)?).ok()?;
             events.push(tree::Event {
                 revision: id,
                 document,
@@ -3702,16 +4149,17 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
                 // a document nothing has parsed is asked for those and no
                 // more: the index is built on every command that reads
                 // content, and holds nothing else of any of them.
+                self.read_every_document().ok()?;
                 let mut statements = Vec::with_capacity(self.documents.len());
                 for (revision, document) in &self.documents {
                     let named = match document.whole.get() {
                         Some(_) => None,
-                        None => format::content_named(&document.bytes),
+                        None => format::content_named(document.bytes.get()?),
                     };
                     let files = match named {
                         Some(named) => named.into_iter().map(|(file, _)| file).collect(),
                         None => {
-                            let whole = document.whole().ok()?;
+                            let whole = self.whole_of(document).ok()?;
                             whole
                                 .text
                                 .keys()
@@ -3754,22 +4202,41 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         if catalogue.forgets_anything() {
             return Ok(None);
         }
-        let Some(Stater::One(at)) = self.stater_at(file, head) else {
-            return Ok(None);
-        };
-        let document = self
-            .documents
-            .get(&at)
-            .ok_or(MaterialiseError::Unknown { revision: at })?
-            .whole()
-            .map_err(MaterialiseError::unreadable)?;
-        if let Some(named) = document.edited.get(file) {
-            return self
-                .stated_result(named)
-                .map_err(MaterialiseError::unreadable);
-        }
-        let Some(payload) = document.text.get(file).copied() else {
-            return Ok(None);
+        // Where the host kept the file set here, it kept the line that
+        // states this file with it, and the stating document is not parsed
+        // to find it again (decision 0100).
+        let kept = self
+            .kept_at(head)
+            .and_then(|kept| kept.stated.get(file).copied());
+        let payload = match kept {
+            Some(crate::cache::KeptStatement::One(stater)) => {
+                if !stater.text {
+                    return self
+                        .edited_result(catalogue, &stater)
+                        .map_err(MaterialiseError::unreadable);
+                }
+                stater.names
+            }
+            Some(_) => return Ok(None),
+            None => {
+                let Some(Stater::One(at)) = self.stater_at(file, head) else {
+                    return Ok(None);
+                };
+                let document = self
+                    .documents
+                    .get(&at)
+                    .ok_or(MaterialiseError::Unknown { revision: at })
+                    .and_then(|held| self.whole_of(held).map_err(MaterialiseError::unreadable))?;
+                if let Some(named) = document.edited.get(file) {
+                    return self
+                        .stated_result(named)
+                        .map_err(MaterialiseError::unreadable);
+                }
+                let Some(payload) = document.text.get(file).copied() else {
+                    return Ok(None);
+                };
+                payload
+            }
         };
         // Decision 0079: a sync can bring a payload's stand-in beside bytes
         // this store still holds, where the catalogue does not look, and
@@ -3790,6 +4257,41 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             return Ok(None);
         }
         Ok(Some(payload))
+    }
+
+    /// The result the document an `edit` names states, from the file set the
+    /// host kept where the document it was read from still stands.
+    ///
+    /// The result is a fact about the document, which its digest names, so
+    /// one kept beside that digest cannot be out of date. What can change is
+    /// this copy: the document forgotten on another device and the file
+    /// removed by a sync. So the catalogue is asked where the document is,
+    /// and the filesystem whether a file is still there, which is one
+    /// question of a directory where reading the result was the file opened,
+    /// hashed and parsed. That the file there is still that document is what
+    /// the catalogue already believes of every path it names (0036).
+    /// Anything else is read.
+    fn edited_result(
+        &self,
+        catalogue: &Catalogue,
+        stater: &crate::cache::KeptStater,
+    ) -> Result<Option<RevisionId>, StoreError> {
+        if let Some(result) = stater.result
+            && self.standing(&stater.names)?.is_empty()
+            && let Some(filed) = catalogue.at(&stater.names)
+            && filed.forgets.is_none()
+            // Asked of the file and not of its directory's listing
+            // ([`Store::file_stands_at`]): these documents are one to a
+            // directory, more or less, and a listing kept for each is more
+            // work than the question.
+            && self
+                .files
+                .look(&self.root.join(&filed.path))
+                .is_ok_and(|kind| kind == Some(fs::Kind::File))
+        {
+            return Ok(Some(result));
+        }
+        self.stated_result(&stater.names)
     }
 
     /// Whether one revision states `file`'s content for both `left` and
@@ -4349,7 +4851,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             let Some(document) = self
                 .documents
                 .get(&id)
-                .and_then(|document| document.whole().ok())
+                .and_then(|document| self.whole_of(document).ok())
             else {
                 return Readers::default();
             };
@@ -4454,9 +4956,8 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             let document = self
                 .documents
                 .get(&id)
-                .ok_or(MaterialiseError::Unknown { revision: id })?
-                .whole()
-                .map_err(MaterialiseError::unreadable)?;
+                .ok_or(MaterialiseError::Unknown { revision: id })
+                .and_then(|held| self.whole_of(held).map_err(MaterialiseError::unreadable))?;
 
             // The file as this revision left it, if a previous reader kept
             // it. Nothing above this revision is read and nothing below it is
@@ -4796,6 +5297,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     fn clear_cache(&self) {
         self.states.borrow_mut().clear();
         self.settled.borrow_mut().clear();
+        self.kept.borrow_mut().clear();
         for cache in self.cache.iter().chain(&self.cleanup) {
             cache.forget_states();
         }
@@ -5072,6 +5574,11 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         document: &RevisionDocument,
         name: &str,
     ) -> Result<RevisionId, StoreError> {
+        // A store that opened from a kept graph has been told what each
+        // revision says (decision 0101). Before it adds to them it reads
+        // them, each hashed and held to that: a revision is not written on
+        // the word of a cache.
+        self.read_every_document()?;
         let bytes = document.write();
         let id = digest(&bytes);
         let path = within(&self.root.join(REVISIONS_DIR), name);
@@ -5093,6 +5600,8 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         let _ = held.whole.set(document.clone());
         self.documents.insert(id, held);
         self.stating = OnceCell::new();
+        self.graph = OnceCell::new();
+        self.heads.get_mut().clear();
         self.resolved.get_mut().take();
         self.kept.get_mut().clear();
         // And where the catalogue is kept, for the same reason: whatever a
@@ -5135,6 +5644,8 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         let _ = held.whole.set(document.clone());
         self.documents.insert(id, held);
         self.stating = OnceCell::new();
+        self.graph = OnceCell::new();
+        self.heads.get_mut().clear();
         self.resolved.get_mut().take();
         self.kept.get_mut().clear();
         Some(id)
@@ -5149,6 +5660,8 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     pub(crate) fn withdraw(&mut self, id: &RevisionId) {
         self.documents.remove(id);
         self.stating = OnceCell::new();
+        self.graph = OnceCell::new();
+        self.heads.get_mut().clear();
         self.resolved.get_mut().take();
         self.kept.get_mut().clear();
     }
@@ -6455,6 +6968,12 @@ pub enum StoreError {
         /// The line as found, below the format line.
         found: String,
     },
+    /// The graph a host kept says a revision is in a file that does not hold
+    /// it, or missed one (decision 0101). The graph has been let go.
+    Moved {
+        /// The file the kept graph and the store disagree about.
+        file: PathBuf,
+    },
     /// A revision document did not parse.
     Unparsable {
         /// The file it was read from.
@@ -6547,6 +7066,14 @@ impl fmt::Display for StoreError {
             StoreError::AlreadyAStore { path } => {
                 write!(f, "{} is already a store", path.display())
             }
+            StoreError::Moved { file } => write!(
+                f,
+                "{}: the revisions here are not the ones this store's cache \
+                 remembered, so what this command had worked out may be wrong \
+                 and it stopped; the cache has let that go, and the command \
+                 will read the store itself if it is run again",
+                file.display()
+            ),
             StoreError::UnknownVersion { found } => match found
                 .strip_prefix("historica-v")
                 .map(|rest| matches!(rest, "0" | "1" | "2" | "3" | "4" | "5"))

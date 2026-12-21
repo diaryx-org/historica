@@ -1090,10 +1090,22 @@ depend on each other in.
   The file set at a revision and who states each file there are stated
   nowhere, and deriving them was the last whole reading of every revision
   document a `status` did. A host may keep them under the revision's digest,
-  which pins everything below it, so the record cannot go stale; it holds no
-  content, and `check` is handed none. The one cache record that is believed
+  which pins everything below it, so the record cannot go stale; with them
+  goes the result each stating document states, used only while that
+  document still stands, and let go with the states when anything is
+  forgotten. `check` is handed none. The first cache record that is believed
   and not checked: crosses the line 0058 drew, though not for the heads,
-  which turned out cheap to derive. `status` 127.5M instructions to 102.1M.
+  which turned out cheap to derive. `status` 127.5M instructions to 65.4M.
+
+- [0101 — A store opens from the graph its host kept](0101-a-store-opens-from-the-graph-its-host-kept.md)
+  Opening read every revision document to learn the graph, and was a third
+  of a `status`. A host may keep what each document says of the graph, and
+  a store opens from that while every directory under `revisions/` and
+  every document reports the stamp it was kept with. Documents are read
+  when asked for, hashed, and held to what the graph said; a graph one
+  contradicts is let go and the command stops. Overturns 0058's "not an
+  index of the graph" and keeps its rule that a document edited by hand is
+  read. `status` 65.4M to 40.5M, `names` 25.1M to 11.6M.
 
 Not a decision, but the evaluation one of them rests on:
 [`docs/loro.md`](../loro.md) — the initial Loro evaluation, and the conditions

@@ -88,15 +88,38 @@ impl Following {
         // which are, and the graph is read where the store holds it: copying
         // every revision out to ask this was most of what asking it cost, and
         // a command asks it more than once.
-        if matches!(self, Self::Everything) {
+        // A rule that can be compared is asked once of a store: the command
+        // that resolves `head` goes on to print where it stands.
+        let asked = match self {
+            Self::Everything => Some(None),
+            Self::Writers(names) => Some(Some(names)),
+            Self::Rule(_) => None,
+        };
+        if let Some(asked) = asked
+            && let Some((_, found)) = store
+                .heads
+                .borrow()
+                .iter()
+                .find(|(rule, _)| rule.as_ref() == asked)
+        {
+            return found.clone();
+        }
+        let found = if matches!(self, Self::Everything) {
             let revisions: Vec<&Revision> =
                 store.revisions().map(|(_, revision)| revision).collect();
-            let followed = revisions.iter().map(|revision| revision.id).collect();
-            return Heads::derive_from(&revisions, followed);
+            Heads::derive_following_everything(&revisions)
+        } else {
+            let history = store.graph();
+            let followed = self.followed(store, history);
+            Heads::derive(history, followed)
+        };
+        if let Some(asked) = asked {
+            store
+                .heads
+                .borrow_mut()
+                .push((asked.cloned(), found.clone()));
         }
-        let history = store.history();
-        let followed = self.followed(store, &history);
-        Heads::derive(&history, followed)
+        found
     }
 
     /// The ancestry of every revision the rule accepts.
@@ -180,6 +203,39 @@ impl Heads {
     fn derive(history: &History, followed: BTreeSet<RevisionId>) -> Self {
         let revisions: Vec<&Revision> = history.iter().collect();
         Self::derive_from(&revisions, followed)
+    }
+
+    /// [`Heads::derive_from`] where every revision is followed, which is
+    /// every command of a copy that has not said whose work it follows.
+    ///
+    /// The same answer by a shorter road: with nothing held, every
+    /// supersession counts and every current revision's parents are stood
+    /// on, so a head is a current revision that is nobody's parent. The
+    /// parents are gathered and sorted once, where the general rule keeps
+    /// two sets and asks each of every revision.
+    fn derive_following_everything(revisions: &[&Revision]) -> Self {
+        let superseded: BTreeSet<RevisionId> = revisions
+            .iter()
+            .flat_map(|revision| revision.supersedes.iter().copied())
+            .collect();
+        let current = |id: &RevisionId| superseded.is_empty() || !superseded.contains(id);
+        let mut standing: Vec<RevisionId> = revisions
+            .iter()
+            .filter(|revision| current(&revision.id))
+            .flat_map(|revision| revision.parents.iter().copied())
+            .collect();
+        standing.sort_unstable();
+        standing.dedup();
+        let heads = revisions
+            .iter()
+            .map(|revision| revision.id)
+            .filter(|id| current(id) && standing.binary_search(id).is_err())
+            .collect();
+        Self {
+            heads,
+            held: BTreeSet::new(),
+            followed: revisions.iter().map(|revision| revision.id).collect(),
+        }
     }
 
     /// [`Heads::derive`], over the revisions wherever they are held.
