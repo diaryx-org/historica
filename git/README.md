@@ -321,6 +321,11 @@ CI is historica's: the jobs in its `.config/ship.figl`, which
 (`ship ci`, or `ship ci --list` for the jobs). This crate's tests run in the
 workspace's `test` job.
 
+The repository is itself recorded with historica, its store colocated beside
+`.git` (`historica-git colocate .`). A change is recorded with
+`historica-git run record`, which writes the git commit and has git sign it; a
+commit made with git alone is brought across by `historica-git import . .`.
+
 ### Releasing
 
 This crate keeps its own version in `git/Cargo.toml` and is released on its own.
