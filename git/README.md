@@ -144,6 +144,14 @@ nothing. A branch git moved on its own is reported under *git is not where the
 store is* and not followed, as 0008 says. The run never makes a repository,
 and refuses a statement about a store other than the one it finds.
 
+Where the repository asks for signed commits (`commit.gpgsign`), the run has
+git sign the commit each recorded revision became, with whatever key git is
+configured to sign with, and files the signature in the store under
+`history/git-signatures/` —
+[decision 0015](docs/decisions/0015-a-signature-made-here-is-filed-beside-the-revision.md).
+Any copy of the store then writes the same signed commit, with no key. The
+run says `signed 1 commit`, or says which commit was left unsigned and why.
+
 Nothing can make `historica` run this by itself, so the wrapper is a shell
 function. Only the writing commands take `--fields`, `--dry-run` refuses it,
 and the pipeline has to fail when `historica` does:

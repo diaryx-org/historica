@@ -385,12 +385,91 @@ impl Repository {
         self.ask(arguments, &[]).map(|_| ())
     }
 
+    /// Whether this repository asks for its commits signed: `commit.gpgsign`,
+    /// from wherever git reads it. Unset is no.
+    pub fn signs_commits(&self) -> bool {
+        self.ask(&["config", "--type=bool", "--get", "commit.gpgsign"], &[])
+            .is_ok_and(|said| said.starts_with(b"true"))
+    }
+
+    /// A commit's own bytes, as git hashes them.
+    pub fn commit_bytes(&self, oid: &str) -> Result<Vec<u8>, Error> {
+        self.ask(&["cat-file", "commit", oid], &[])
+    }
+
+    /// Have git make the commit `commit` is again, signed, and say which
+    /// object that is.
+    ///
+    /// `git commit-tree -S`, told the tree, the parents, both people and the
+    /// message. `None` where the commit says anything else, since that is a
+    /// commit `commit-tree` has no way to be told: an encoding, a signature
+    /// already there, a header this does not know. Nothing points at what is
+    /// made, which is git's own object in git's own repository (decision
+    /// 0002).
+    pub fn commit_signed_as(&self, commit: &[u8]) -> Result<Option<String>, Error> {
+        let Some(end) = commit.windows(2).position(|pair| pair == b"\n\n") else {
+            return Ok(None);
+        };
+        let (Ok(head), message) = (std::str::from_utf8(&commit[..end]), &commit[end + 2..]) else {
+            return Ok(None);
+        };
+        let mut arguments = vec!["commit-tree".to_owned(), "-S".to_owned()];
+        let mut tree = None;
+        let mut people = Vec::new();
+        for line in head.split('\n') {
+            match line.split_once(' ') {
+                Some(("tree", oid)) if tree.is_none() => tree = Some(oid.to_owned()),
+                Some(("parent", oid)) => {
+                    arguments.push("-p".to_owned());
+                    arguments.push(oid.to_owned());
+                }
+                Some((who @ ("author" | "committer"), person)) => {
+                    let Some((name, rest)) = person.split_once(" <") else {
+                        return Ok(None);
+                    };
+                    let Some((email, when)) = rest.rsplit_once("> ") else {
+                        return Ok(None);
+                    };
+                    let who = who.to_uppercase();
+                    people.push((format!("GIT_{who}_NAME"), name.to_owned()));
+                    people.push((format!("GIT_{who}_EMAIL"), email.to_owned()));
+                    // `@` is git's word for seconds and an offset, as the
+                    // commit states them.
+                    people.push((format!("GIT_{who}_DATE"), format!("@{when}")));
+                }
+                _ => return Ok(None),
+            }
+        }
+        let Some(tree) = tree else {
+            return Ok(None);
+        };
+        if people.len() != 6 {
+            return Ok(None);
+        }
+        arguments.push(tree);
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let out = self.ask_as(&arguments, message, &people)?;
+        let oid = String::from_utf8_lossy(&out).trim().to_owned();
+        Ok((!oid.is_empty()).then_some(oid))
+    }
+
     /// Run a git command with `input` on its stdin and hand back its stdout.
     fn ask(&self, arguments: &[&str], input: &[u8]) -> Result<Vec<u8>, Error> {
+        self.ask_as(arguments, input, &[])
+    }
+
+    /// [`Repository::ask`], with these variables in git's environment.
+    fn ask_as(
+        &self,
+        arguments: &[&str],
+        input: &[u8],
+        environment: &[(String, String)],
+    ) -> Result<Vec<u8>, Error> {
         let mut child = Process::new("git")
             .arg("-C")
             .arg(&self.at)
             .args(arguments)
+            .envs(environment.iter().map(|(key, value)| (key, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

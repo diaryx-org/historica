@@ -104,4 +104,6 @@ of the ones anybody would want to drive git with.
   when a commit carries both. The corpus has no such commit and neither has any
   repository this has been pointed at, so the order here is the observed one for
   each separately and an assumption where they meet.
-- **Signing on the way out.** Nothing here makes a signature; it moves one.
+- ~~**Signing on the way out.** Nothing here makes a signature; it moves one.~~
+  [0015](0015-a-signature-made-here-is-filed-beside-the-revision.md): git
+  makes one for a commit recorded here, and it is filed beside the revision.

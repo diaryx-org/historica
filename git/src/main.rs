@@ -222,9 +222,17 @@ fn after(statement: &str, at: Option<(&str, &str)>) -> Result<(), String> {
     if !report.deleted.is_empty() {
         git.push(format!("deleted {}", report.deleted.join(", ")));
     }
+    match report.signed {
+        0 => {}
+        1 => git.push("signed 1 commit".to_owned()),
+        n => git.push(format!("signed {n} commits")),
+    }
     match git.is_empty() {
         true => println!("git had all of it already"),
         false => println!("git: {}", git.join("; ")),
+    }
+    for line in &report.unsigned {
+        println!("git: {line}");
     }
     held_back(&report.held_back);
     // What git cannot hold about this run's revisions is counted, and where

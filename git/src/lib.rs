@@ -29,5 +29,6 @@ pub mod ignored;
 pub mod import;
 pub mod plumbing;
 pub mod remembered;
+pub mod signed;
 pub mod stream;
 pub mod tree;

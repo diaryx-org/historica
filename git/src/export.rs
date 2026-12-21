@@ -32,6 +32,7 @@ use historica::wrote::{Line, Statement};
 use crate::carried;
 use crate::plumbing::{Pointed, Repository};
 use crate::remembered::{Commits, DIRECTORY, Left, Refs};
+use crate::signed;
 use crate::stream::{Blob, Change, Command, Commit, Content as Carried, DataRef, Mark, Mode};
 use crate::stream::{Person, Reset, Signature, Writer};
 
@@ -90,6 +91,10 @@ pub struct Report {
     /// detection. Not a fact git cannot hold, as `uncarried` is, but a
     /// statement that git is not yet where the store is.
     pub held_back: Vec<String>,
+    /// Commits the run after a command had git sign (decision 0015).
+    pub signed: usize,
+    /// One line per commit that run was asked to sign and could not.
+    pub unsigned: Vec<String>,
 }
 
 impl Report {
@@ -297,7 +302,116 @@ pub fn after(wrote: &Statement, folder: &Path, repository: &Path) -> Result<Opti
             at: repository.to_path_buf(),
         });
     }
-    to_repository(folder, repository).map(Some)
+    let mut report = to_repository(folder, repository)?;
+    sign(wrote, folder, repository, &mut report)?;
+    Ok(Some(report))
+}
+
+/// Sign the commits the revisions `wrote` names became, where the
+/// repository asks for its commits signed — decision 0015.
+///
+/// Only those: what the command before this one recorded, on this machine,
+/// is what the person at it can be asked to put their key to. A revision
+/// that arrived from somewhere else is written as it arrived, with the
+/// signature its own recorder filed or with none.
+///
+/// A commit is signed after it is written, since a signature is over its
+/// bytes and git makes those. So the commit is written, git signs it again
+/// ([`signed::sign`]), the signature is filed in the store, the commit and
+/// everything standing on it are forgotten, and the write is run again. That
+/// states the signature, makes the signed commit, and moves the refs to it.
+/// The unsigned one is left for git to collect.
+fn sign(
+    wrote: &Statement,
+    folder: &Path,
+    repository: &Path,
+    report: &mut Report,
+) -> Result<(), Error> {
+    let Some(git) = Repository::at(repository) else {
+        return Ok(());
+    };
+    if !git.signs_commits() {
+        return Ok(());
+    }
+    let root = folder.join(STORE_DIR);
+    let history = Store::open(&root)?.history();
+    let named: BTreeSet<RevisionId> = wrote
+        .lines()
+        .filter_map(|line| match line {
+            Line::Revision(revision) => Some(*revision),
+            _ => None,
+        })
+        .collect();
+    let git_dir = git.git_dir()?;
+    for revision in order(&history, &named) {
+        if signed::read(&root, &revision).is_some() {
+            continue;
+        }
+        let mut commits = Commits::read(&git_dir)?;
+        // A revision with no commit is one git does not show: superseded
+        // already, or under no ref that crossed.
+        let Some(oid) = commits.oid_of(&revision).map(str::to_owned) else {
+            continue;
+        };
+        let short = &oid[..oid.len().min(12)];
+        let (signature, made) = match signed::sign(&git, &oid) {
+            Ok(Some(made)) => made,
+            Ok(None) => {
+                // Signed where it came from, or a commit git cannot be
+                // told to make again.
+                if signed::taken(&git.commit_bytes(&oid)?).is_none() {
+                    report.unsigned.push(format!(
+                        "{short} was left unsigned: `git commit-tree -S` did not make                          the same commit with a signature in it"
+                    ));
+                }
+                continue;
+            }
+            Err(error) => {
+                report
+                    .unsigned
+                    .push(format!("{short} was left unsigned: {error}"));
+                continue;
+            }
+        };
+        signed::write(&root, &revision, &signature)
+            .map_err(|error| Error::io(&root.join(signed::DIRECTORY), error))?;
+
+        // Everything standing on the unsigned commit names it as a parent,
+        // so all of it is sent again.
+        let mut above = BTreeSet::from([revision]);
+        loop {
+            let more: Vec<RevisionId> = history
+                .iter()
+                .filter(|held| !above.contains(&held.id))
+                .filter(|held| held.parents.iter().any(|parent| above.contains(parent)))
+                .map(|held| held.id)
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            above.extend(more);
+        }
+        for id in &above {
+            if let Some(oid) = commits.oid_of(id).map(str::to_owned) {
+                commits.remove_oid(&oid);
+            }
+        }
+        commits.write(&git_dir)?;
+        let again = to_repository(folder, repository)?;
+        report.held_back = again.held_back;
+        for reference in again.references {
+            if !report.references.contains(&reference) {
+                report.references.push(reference);
+            }
+        }
+        match Commits::read(&git_dir)?.oid_of(&revision) {
+            Some(now) if now == made => report.signed += 1,
+            _ => report.unsigned.push(format!(
+                "{short} was signed, and the write after it did not make the commit                  git signed"
+            )),
+        }
+    }
+    Ok(())
 }
 
 /// Point a new colocated repository at the chosen branch, or refresh an
@@ -505,6 +619,7 @@ fn convert<W: Write>(folder: &Path, out: W, known: &Known<'_>) -> Result<Written
     let store = Store::open(folder.join(STORE_DIR))?;
     let mut conversion = Conversion {
         writer: Writer::new(out),
+        root: folder.join(STORE_DIR),
         placed: BTreeMap::new(),
         sent: BTreeMap::new(),
         blobs: BTreeMap::new(),
@@ -550,6 +665,8 @@ const HELD: usize = 16;
 /// One conversion in progress.
 struct Conversion<W> {
     writer: Writer<W>,
+    /// The store, for what is filed in it beside what historica reads.
+    root: std::path::PathBuf,
     /// Where each visible revision is in git: the mark it was sent under, or
     /// the object ID the repository already has it as.
     placed: BTreeMap<RevisionId, DataRef>,
@@ -618,7 +735,7 @@ impl<W: Write> Conversion<W> {
             self.hold(id, blobs);
             let author = person(&document.author, &document.when, &id)?;
             let committer = self.committer(document, &author);
-            let signature = self.signature(document);
+            let signature = self.signature(&id, document);
 
             // Every commit is parked on one staging ref, and fast-import
             // continues a ref's tip when a commit names no parent. A second
@@ -860,7 +977,17 @@ impl<W: Write> Conversion<W> {
     /// one must not drop it, and 0070 says in as many words that a rewritten
     /// commit's signature is not stale but wrong. Writing it would produce a
     /// commit that says it was signed and was not.
-    fn signature(&mut self, document: &historica::format::RevisionDocument) -> Option<Signature> {
+    ///
+    /// One filed for this revision (decision 0015) is this revision's by
+    /// its name, whatever the revision supersedes, and is stated first.
+    fn signature(
+        &mut self,
+        revision: &RevisionId,
+        document: &historica::format::RevisionDocument,
+    ) -> Option<Signature> {
+        if let Some(filed) = signed::read(&self.root, revision) {
+            return Some(filed);
+        }
         let value = document.extensions.get(carried::SIGNATURE)?;
         if !document.supersedes.is_empty() {
             self.invalidated += 1;

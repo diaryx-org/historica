@@ -1246,3 +1246,115 @@ fn a_commit_naming_its_parents_blobs_is_the_commit_sent_whole() {
         [0u8, 159, 146, 150, 0, 7]
     );
 }
+
+/// Whether `ssh-keygen` is installed, which is what git signs with when it
+/// is told to sign with an SSH key.
+fn ssh_keygen() -> Option<()> {
+    std::process::Command::new("ssh-keygen")
+        .arg("-?")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()
+        .map(|_| ())
+}
+
+/// Decision 0015: where the repository asks for its commits signed, the run
+/// after a command has git sign the commit that command's revision became,
+/// files the signature in the store, and leaves the ref on the signed
+/// commit. Git calls the signature good. A whole write of the same store
+/// somewhere that holds no key makes the same commits, because the
+/// signature is in the store and not in the machine.
+#[test]
+fn the_run_signs_what_the_command_recorded_where_git_is_asked_to() {
+    let (Some(_), Some(_)) = (git(), ssh_keygen()) else {
+        return;
+    };
+    let at = folder("run-signed");
+    build(&at);
+    import::from_repository(&at, &at).expect("the colocated import");
+
+    let keys = folder("run-signed-keys");
+    fs::create_dir_all(&keys).expect("somewhere for a key");
+    let key = keys.join("key");
+    let made = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(&key)
+        .status()
+        .expect("ssh-keygen runs");
+    assert!(made.success());
+    let public = fs::read_to_string(key.with_extension("pub")).expect("the public key");
+    let allowed = keys.join("allowed");
+    fs::write(&allowed, format!("ada@example.com {public}")).expect("who may sign");
+    run(&at, &["config", "gpg.format", "ssh"]);
+    run(
+        &at,
+        &[
+            "config",
+            "user.signingkey",
+            &format!("{}.pub", key.display()),
+        ],
+    );
+    run(
+        &at,
+        &[
+            "config",
+            "gpg.ssh.allowedSignersFile",
+            &allowed.display().to_string(),
+        ],
+    );
+
+    // Not asked: written, and not signed.
+    let plain = record(&at, "c.txt", "Third");
+    let report = export::after(&wrote(plain), &at, &at)
+        .expect("the run")
+        .expect("something was written");
+    assert_eq!((report.signed, report.unsigned.len()), (0, 0), "{report:?}");
+    assert!(!at.join("history/git-signatures").exists());
+
+    // Asked.
+    run(&at, &["config", "commit.gpgsign", "true"]);
+    let recorded = record(&at, "d.txt", "Fourth");
+    let report = export::after(&wrote(recorded), &at, &at)
+        .expect("the run")
+        .expect("something was written");
+    assert_eq!((report.commits, report.signed), (1, 1), "{report:?}");
+    assert!(report.unsigned.is_empty(), "{report:?}");
+    assert_eq!(report.references, vec!["refs/heads/main".to_owned()]);
+    let head = run(&at, &["rev-parse", "HEAD"]);
+    assert!(
+        run(&at, &["cat-file", "commit", &head]).contains("\ngpgsig -----BEGIN SSH SIGNATURE"),
+        "HEAD is not the signed commit"
+    );
+    run(&at, &["verify-commit", &head]);
+    let (commits_file, _) = record_files(&at);
+    assert!(commits_file.contains(&format!("{recorded} {head}")));
+    assert_eq!(run(&at, &["status", "--porcelain"]), "");
+    let filed = at
+        .join("history/git-signatures")
+        .join(format!("{recorded}.sig.txt"));
+    assert!(filed.exists(), "no signature was filed in the store");
+
+    // A commit standing on the signed one, signed too.
+    let next = record(&at, "e.txt", "Fifth");
+    let report = export::after(&wrote(next), &at, &at)
+        .expect("the run")
+        .expect("something was written");
+    assert_eq!(report.signed, 1, "{report:?}");
+    let tip = run(&at, &["rev-parse", "HEAD"]);
+    assert_eq!(run(&at, &["rev-parse", "HEAD~1"]), head);
+    run(&at, &["verify-commit", &tip]);
+
+    // The same commits from the store alone, with no key anywhere.
+    let whole = folder("run-signed-whole");
+    export::to_repository(&at, &whole).expect("a whole write");
+    assert_eq!(commits(&whole), commits(&at));
+
+    // A signature filed for one revision is not another's: the file gone,
+    // the commit is written honestly unsigned.
+    fs::remove_file(&filed).expect("removing the signature");
+    let without = folder("run-signed-without");
+    export::to_repository(&at, &without).expect("a whole write");
+    assert_ne!(commits(&without), commits(&at));
+    assert!(!run(&without, &["cat-file", "commit", &commits(&without)[3]]).contains("gpgsig"));
+}
