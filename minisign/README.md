@@ -42,6 +42,9 @@ $ historica-minisign verify --complete
 12 of 12 revisions are vouched for
 ```
 
+The key is where the `minisign` command keeps one: in the directory
+`MINISIGN_CONFIG_DIR` names, or `~/.minisign` where that is not set.
+
 One claim over one revision covers everything that revision descends from — a
 digest pins its bytes, which pin its parents' digests, and so on to the roots —
 so signing the head signs the history behind it, and signing every revision is

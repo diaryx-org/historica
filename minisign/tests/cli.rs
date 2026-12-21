@@ -981,3 +981,44 @@ fn token_wants_a_hub_by_its_origin() {
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("named by its origin alone"), "{stderr}");
 }
+
+#[test]
+fn a_key_nobody_placed_is_where_minisign_would_look() {
+    let directory = scratch("key-directory");
+    let folder = work(&directory);
+    let home = directory.join("home");
+    let named = directory.join("config/minisign");
+    let password = directory.join("password");
+    let at = |variable: &Path, arguments: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_historica-minisign"))
+            .arg("-C")
+            .arg(&folder)
+            .args(arguments)
+            .env("HOME", &home)
+            .env("MINISIGN_CONFIG_DIR", variable)
+            .output()
+            .expect("the binary this test crate builds");
+        assert!(
+            output.status.success(),
+            "`{}` failed: {}",
+            arguments.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("printed text")
+    };
+    let password = password.to_str().unwrap();
+
+    // `MINISIGN_CONFIG_DIR` is the directory itself, for every command.
+    let made = at(&named, &["key", "new", "--password-file", password]);
+    assert!(named.join("minisign.key").is_file());
+    assert!(!home.join(".minisign").exists());
+    assert_eq!(
+        made.lines().next(),
+        at(&named, &["key", "show"]).lines().next()
+    );
+    at(&named, &["sign", "--password-file", password]);
+
+    // Set to nothing, it is not set.
+    at(Path::new(""), &["key", "new", "--password-file", password]);
+    assert!(home.join(".minisign/minisign.key").is_file());
+}

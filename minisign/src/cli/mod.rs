@@ -99,7 +99,8 @@ usage: historica-minisign [-C <dir>] <command> [<arguments>]
                            time it may have leaked: the key signs whatever
                            time it is given
   key new [--at <dir>] [--password-file <path>]
-                           write a minisign key pair, by default in
+                           write a minisign key pair, by default where
+                           minisign keeps one: $MINISIGN_CONFIG_DIR, or
                            ~/.minisign. A key `minisign -G` wrote works here
                            unchanged, and so does this one there
   key show [--public <path>]
