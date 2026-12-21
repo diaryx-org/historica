@@ -327,18 +327,20 @@ Directories another tool wrote
 -------------------------------
 
 A directory beside these that is not named here belongs to whichever tool
-wrote it. Historica reads nothing in one and reports nothing about one; what
+wrote it. Historica parses nothing in one and reports nothing about one; what
 it does know is how each travels, which is declared once per name rather than
 worked out per tool:
 
-  claims/   travels and unions. Immutable files named by the digest of their
-            own bytes, which a copy carries whole and a receive adds to
-            without ever overwriting a name it already has. Two stores holding
-            one name hold one file, so there is nothing to merge. Adding is
-            all that ever happens: an export bringing a copy up to date
-            carries what the copy lacks and takes nothing away, however much
-            else that run withdraws, because a name missing at one end means
-            "not yet arrived" and never "deleted".
+  claims/   travels and unions. Immutable files, each named for what it
+            holds, which a receive adds to without ever overwriting a name it
+            already has. A copy carries them too, except a file that names a
+            revision the copy was not given, and anything filed under that
+            file's name with more after it. Two stores holding one name hold
+            one file, so there is nothing to merge. Adding is all that ever
+            happens: an export bringing a copy up to date carries what the
+            copy lacks and takes nothing away, however much else that run
+            withdraws, because a name missing at one end means "not yet
+            arrived" and never "deleted".
   trust/    local only. It never crosses a store boundary, in either
             direction, by any operation. Copy it yourself if you mean to.
 

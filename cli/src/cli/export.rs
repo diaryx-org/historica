@@ -121,6 +121,16 @@ pub fn export(base: &Path, root: PathBuf, arguments: Vec<String>) -> Result<u8, 
                     plan.reserved().len()
                 )?;
             }
+            // Decision 0103: a tool's file naming work the copy is not given.
+            // Said because what it leaves out may be a statement the exporter
+            // meant to publish, and nothing else would tell them.
+            if plan.withheld_reserved() != 0 {
+                writeln!(
+                    out,
+                    "would hold back {} files another tool wrote, about revisions left out",
+                    plan.withheld_reserved()
+                )?;
+            }
             // Decision 0052: withdrawal is the point rather than a tidy-up, so
             // it is said file by file, where `prune` and `forget` say what
             // they destroy. The paths are the copy's, not this store's.
@@ -193,6 +203,13 @@ pub fn export(base: &Path, root: PathBuf, arguments: Vec<String>) -> Result<u8, 
                 out,
                 "carried {} files another tool wrote",
                 exported.reserved
+            )?;
+        }
+        if exported.withheld_reserved != 0 {
+            writeln!(
+                out,
+                "held back {} files another tool wrote, about revisions left out",
+                exported.withheld_reserved
             )?;
         }
         // Decision 0052: what left the copy, said as plainly as what arrived.

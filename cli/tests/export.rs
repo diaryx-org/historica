@@ -93,6 +93,15 @@ fn head_of(directory: &Path) -> String {
         .expect("a head")
 }
 
+/// The newest revision's digest, spelled whole.
+fn newest(directory: &Path) -> String {
+    out(directory, &["log", "--fields"])
+        .lines()
+        .nth(1)
+        .and_then(|line| line.split_whitespace().next().map(str::to_owned))
+        .expect("a revision")
+}
+
 /// Every file under a directory, said relative to it.
 fn walk(root: &Path) -> Vec<String> {
     let mut found = Vec::new();
@@ -601,77 +610,102 @@ fn the_copy_carries_the_header_that_makes_it_a_store() {
 
 /// Decision 0053: a reserved directory travels by the class its reservation
 /// declares, and export never learns whose it is. `claims/` travels and
-/// unions, `trust/` never crosses a boundary, and the claims travel **whole**
-/// rather than filtered to the ones naming exported revisions — which is what
-/// the second claim here pins, since the copy's history stops before the
-/// revision it vouches for.
+/// unions, `trust/` never crosses a boundary. Decision 0103 is what stays: a
+/// file naming a revision the copy is not given, and the signature filed
+/// beside it, since minisign files a claim under the revision's own summary.
 #[test]
 fn a_reserved_directory_travels_by_the_class_it_declares() {
     let origin = repository("reserved");
     write(&origin, "notes.md", "one\n");
     out(&origin, &["record", "-m", "First"]);
-    let first = head_of(&origin);
+    let first = newest(&origin);
     write(&origin, "notes.md", "one\ntwo\n");
-    out(&origin, &["record", "-m", "Second"]);
-    let second = head_of(&origin);
+    out(&origin, &["record", "-m", "Buy out Acme"]);
+    let second = newest(&origin);
 
-    // What historica-minisign leaves in the two directories 0046 reserved. None
-    // of it is read here or anywhere else in this crate, which is the point:
-    // the bytes below are opaque, and the class is the whole of what export
-    // consults.
-    write(
-        &origin,
-        "history/claims/over-the-first.claim.txt",
-        &format!("claim-0\nrevision {first}…\nrole author\n"),
-    );
-    write(
-        &origin,
-        "history/claims/over-the-first.claim.txt.minisig",
-        "untrusted comment: signature from minisign secret key\n",
-    );
-    write(
-        &origin,
-        "history/claims/over-the-second.claim.txt",
-        &format!("claim-0\nrevision {second}…\nrole author\n"),
-    );
+    // What tools leave in the two directories 0046 reserved. None of it is
+    // parsed here or anywhere else in this crate: the bytes are opaque but
+    // for the digests in them.
+    let claim = |revision: &str| format!("claim-0\nrevision {revision}\nrole author\n");
+    let signature = "untrusted comment: signature from minisign secret key\n";
+    for (path, text) in [
+        ("2026-12/First — author.claim.txt", claim(&first)),
+        (
+            "2026-12/First — author.claim.txt.minisig",
+            signature.to_owned(),
+        ),
+        ("2026-12/Buy out Acme — author.claim.txt", claim(&second)),
+        (
+            "2026-12/Buy out Acme — author.claim.txt.minisig",
+            signature.to_owned(),
+        ),
+        // Named only by its filename, and only by its contents.
+        (&format!("other/{second}.txt"), "opaque\n".to_owned()),
+        (
+            "heads/7.heads.txt",
+            format!("head {first}\nhead {second}\n"),
+        ),
+        // A digest this store has no revision under says nothing about what
+        // the export left out.
+        ("other/elsewhere.txt", claim(&"0".repeat(64))),
+    ] {
+        write(&origin, &format!("history/claims/{path}"), &text);
+    }
     write(
         &origin,
         "history/trust/adam.txt",
         "trust-0\nkey RWTd8LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3\n",
     );
-    // Decision 0046's tolerance, unchanged: historica reads none of this and
-    // reports none of it.
+    // Decision 0046's tolerance, unchanged: historica reports none of this.
     assert!(out(&origin, &["check"]).ends_with("nothing to report\n"));
 
     let copy = scratch("reserved-copy").join("journal");
+    let planned = out(
+        &origin,
+        &["export", &copy.to_string_lossy(), &first, "--dry-run"],
+    );
+    assert!(
+        planned.contains("would carry 3 files another tool wrote"),
+        "{planned}"
+    );
+    assert!(
+        planned.contains("would hold back 4 files another tool wrote"),
+        "{planned}"
+    );
     let said = out(&origin, &["export", &copy.to_string_lossy(), &first]);
     assert!(
         said.contains("carried 3 files another tool wrote"),
         "{said}"
     );
+    assert!(
+        said.contains("held back 4 files another tool wrote"),
+        "{said}"
+    );
 
-    // Every file of the travelling directory, under the names it had, since
-    // the names are what makes it union wherever the copy lands next.
+    // What travels keeps the name it had, since the names are what makes it
+    // union wherever the copy lands next, and its bytes.
     assert_eq!(
         walk(&copy.join("history/claims")),
         vec![
-            "over-the-first.claim.txt".to_owned(),
-            "over-the-first.claim.txt.minisig".to_owned(),
-            "over-the-second.claim.txt".to_owned(),
+            "2026-12/First — author.claim.txt".to_owned(),
+            "2026-12/First — author.claim.txt.minisig".to_owned(),
+            "other/elsewhere.txt".to_owned(),
         ]
     );
     assert_eq!(
-        fs::read_to_string(copy.join("history/claims/over-the-second.claim.txt"))
-            .expect("the claim over a revision the copy does not hold"),
-        format!("claim-0\nrevision {second}…\nrole author\n"),
-        "the copy holds the claim's bytes, byte for byte"
+        fs::read_to_string(copy.join("history/claims/2026-12/First — author.claim.txt"))
+            .expect("the claim over the revision the copy holds"),
+        claim(&first),
     );
-    // Whole rather than filtered: the copy's history ends at the first
-    // revision, and the claim over the second travelled anyway. A claim
-    // covers everything its revision descends from (0046), so the claim over
-    // a later head is the one that vouches for this copy.
-    let log = out(&copy, &["log"]);
-    assert!(!log.contains("Second"), "a later revision travelled: {log}");
+    // Neither the revision's digest nor its summary is anywhere in the copy.
+    for file in walk(&copy) {
+        let bytes = fs::read(copy.join(&file)).expect("a file of the copy");
+        let text = String::from_utf8_lossy(&bytes);
+        for word in [second.as_str(), "Buy out Acme"] {
+            assert!(!file.contains(word), "`{file}` names what stayed behind");
+            assert!(!text.contains(word), "`{file}` says what stayed behind");
+        }
+    }
 
     // Local only, in the one direction an export can be wrong in.
     assert!(
@@ -680,6 +714,18 @@ fn a_reserved_directory_travels_by_the_class_it_declares() {
          verifies another's history"
     );
     assert!(out(&copy, &["check"]).ends_with("nothing to report\n"));
+
+    // Once the copy is given the revision, what names it follows.
+    let said = out(&origin, &["export", &copy.to_string_lossy(), &second]);
+    assert!(
+        said.contains("carried 4 files another tool wrote"),
+        "{said}"
+    );
+    assert!(!said.contains("held back"), "{said}");
+    assert_eq!(
+        walk(&copy.join("history/claims")),
+        walk(&origin.join("history/claims"))
+    );
 }
 
 #[test]

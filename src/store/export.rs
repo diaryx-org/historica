@@ -48,13 +48,14 @@
 //! satisfy. Held back for that reason is reported apart from held back because
 //! somebody asked, since only one of the two is a decision.
 //!
-//! A reserved directory travels by its class, which is decision 0053: whole,
-//! unread, and without export learning whose it is. `claims/` is carried and
-//! `trust/` is not. The directory is carried **whole** rather than filtered to
-//! the claims naming exported revisions, because the filter would need a
-//! grammar 0046 refused historica, and because a claim covers everything its
-//! revision descends from — so the claim worth having is usually one over a
-//! later head, which is exactly what such a filter would drop.
+//! A reserved directory travels by its class, which is decision 0053: without
+//! export learning whose it is. `claims/` is carried and `trust/` is not. What
+//! stays behind of `claims/` is decision 0103's: a file naming a revision this
+//! store holds and the copy is not given, and whatever is filed under that
+//! file's name with more after it. That is a search for digests this store
+//! already knows, not a reading of the file, so it needs no grammar 0046
+//! refused — and without it a tool that files under a revision's summary, as
+//! historica-minisign does, hands over the summary of work the export left out.
 //!
 //! # The supersession edge
 //!
@@ -133,7 +134,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::cache::Cache;
-use crate::core::RevisionId;
+use crate::core::{REVISION_ID_LEN, RevisionId};
 use crate::format::{Mode, Piece, RevisionDocument};
 #[cfg(feature = "disk")]
 use crate::fs::Disk;
@@ -165,6 +166,9 @@ pub struct ExportPlan {
     rules: Vec<crate::working::Rule>,
     withheld: usize,
     reserved: Vec<String>,
+    /// How many files of a travelling directory name a revision the copy is
+    /// not given, and stay behind for it (decision 0103).
+    withheld_reserved: usize,
     /// Every bookmark the copy will state, by name (decision 0062).
     names: BTreeMap<String, Bookmark>,
     /// How many bookmarks stay behind because they are `private`.
@@ -291,9 +295,20 @@ impl ExportPlan {
     /// Every file of another tool's that travels, relative to the store root.
     ///
     /// Decision 0053: a reserved directory of the `travels-and-unions` class,
-    /// carried whole and unread. `claims/` is the one this store reserves.
+    /// less what [`ExportPlan::withheld_reserved`] counts. `claims/` is the
+    /// one this store reserves.
     pub fn reserved(&self) -> &[String] {
         &self.reserved
+    }
+
+    /// How many files of another tool's stay behind, because they name a
+    /// revision this store holds and the copy is not given.
+    ///
+    /// Decision 0103. A file is held back for a digest in its path or its
+    /// bytes, or for being filed under the name of one that is with more after
+    /// it, which is where a detached signature sits.
+    pub fn withheld_reserved(&self) -> usize {
+        self.withheld_reserved
     }
 
     /// Whether the destination already holds a copy this export will update.
@@ -369,6 +384,9 @@ pub struct Exported {
     pub beyond_names: usize,
     /// Files another tool wrote, carried by their class (decision 0053).
     pub reserved: usize,
+    /// Files another tool wrote that the copy was not given, because they
+    /// name a revision it was not given either (decision 0103).
+    pub withheld_reserved: usize,
     /// Files withdrawn from a copy this export updated, because the set no
     /// longer names them (decision 0052).
     pub withdrawn: usize,
@@ -483,6 +501,8 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         paths.sort();
         paths.dedup();
 
+        let (reserved, withheld_reserved) = self.reserved_for(&reachable)?;
+
         Ok(ExportPlan {
             target: *target,
             revisions: reachable.into_iter().map(|(id, _)| id).collect(),
@@ -492,7 +512,8 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             paths,
             rules: self.skipped().travelling().cloned().collect(),
             withheld: self.skipped().withheld(),
-            reserved: self.travelling_files()?,
+            reserved,
+            withheld_reserved,
             names,
             withheld_names,
             beyond_names,
@@ -506,6 +527,56 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             holds: BTreeSet::new(),
             stems: BTreeMap::new(),
         })
+    }
+
+    /// The files of another tool's that go with `reachable`, and how many
+    /// stay behind.
+    ///
+    /// Decision 0103. The files are searched for digests rather than parsed:
+    /// what is left out is a set this store knows, and whether a file spells
+    /// one of its members is a question with no grammar in it. A digest this
+    /// store holds no revision under holds nothing back, since nothing here
+    /// can say whether it is a revision at all.
+    fn reserved_for(
+        &self,
+        reachable: &[(RevisionId, &RevisionDocument)],
+    ) -> Result<(Vec<String>, usize), StoreError> {
+        let labels = self.travelling_files()?;
+        let given: BTreeSet<RevisionId> = reachable.iter().map(|(id, _)| *id).collect();
+        let left_out: BTreeSet<RevisionId> = self
+            .revisions()
+            .map(|(id, _)| *id)
+            .filter(|id| !given.contains(id))
+            .collect();
+        // An export of everything leaves nothing to look for, and opens none
+        // of them.
+        if labels.is_empty() || left_out.is_empty() {
+            return Ok((labels, 0));
+        }
+
+        let mut held_back: BTreeSet<&str> = BTreeSet::new();
+        for label in &labels {
+            if spells(label.as_bytes(), &left_out)
+                || spells(&self.travelling_file(label)?, &left_out)
+            {
+                held_back.insert(label);
+            }
+        }
+        // A signature beside a claim repeats the claim's name and need not
+        // repeat its digest, so the name alone is what says they go together.
+        let travels = |label: &str| {
+            !label
+                .char_indices()
+                .map(|(at, character)| &label[..at + character.len_utf8()])
+                .any(|start| held_back.contains(start))
+        };
+        let carried: Vec<String> = labels
+            .iter()
+            .filter(|label| travels(label))
+            .cloned()
+            .collect();
+        let withheld = labels.len() - carried.len();
+        Ok((carried, withheld))
     }
 
     /// The same plan, diffed against whatever `directory` already holds.
@@ -987,6 +1058,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             withheld_names: plan.withheld_names,
             beyond_names: plan.beyond_names,
             reserved,
+            withheld_reserved: plan.withheld_reserved,
             withdrawn: plan.withdraws.len(),
             destroyed,
             updated: plan.updating,
@@ -1058,6 +1130,26 @@ fn stems_around(
         existing.push((*document).clone());
     }
     stems
+}
+
+/// Whether `bytes` spell any of these digests, in whole and in hexadecimal.
+///
+/// Every sixty-four digits in a row are tried, wherever the run begins, so
+/// that a digest written against another word is still found. An abbreviation
+/// is not: how short one may be is a fact about what a store holds today
+/// (decision 0001), and a match on twelve digits is not a name.
+fn spells(bytes: &[u8], digests: &BTreeSet<RevisionId>) -> bool {
+    const DIGITS: usize = REVISION_ID_LEN * 2;
+    bytes
+        .split(|byte| !byte.is_ascii_hexdigit())
+        .filter(|run| run.len() >= DIGITS)
+        .flat_map(|run| run.windows(DIGITS))
+        .any(|digits| {
+            std::str::from_utf8(digits)
+                .ok()
+                .and_then(|digits| digits.to_ascii_lowercase().parse().ok())
+                .is_some_and(|id| digests.contains(&id))
+        })
 }
 
 /// The folder a revision has, and nothing else.

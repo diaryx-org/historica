@@ -137,9 +137,10 @@ pub const CACHE_DIR: &str = "cache";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Travel {
-    /// Immutable, digest-named files that cross a boundary freely.
+    /// Immutable files, named for their contents, that cross a boundary freely.
     ///
-    /// `export` carries the directory into the copy and `receive` unions it,
+    /// `export` carries the directory into the copy, less the files naming a
+    /// revision it leaves out (decision 0103), and `receive` unions it,
     /// add-only. That is decision 0003's concurrency story applied to files
     /// nothing here reads: two stores holding one name hold one file, so
     /// there is no merge rule to get wrong and none to write down.

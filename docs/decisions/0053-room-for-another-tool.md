@@ -1,5 +1,9 @@
 # 0053 — Room for another tool
 
+> **Amended 2026-12-21.** *`export` carries a travelling directory whole* no
+> longer holds: a file naming a revision the copy is not given stays behind.
+> [0103](0103-a-claim-about-what-was-left-out-stays.md) has the argument.
+
 0046 gave two directory names away and promised tolerance for the rest:
 
 > a directory at the store root that Historica does not name belongs to

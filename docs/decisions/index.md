@@ -1115,6 +1115,15 @@ depend on each other in.
   size, and `NotTaken::Unsized` is gone. Overturns 0083's "a line without
   one is still a line".
 
+- [0103 — A claim about what was left out stays](0103-a-claim-about-what-was-left-out-stays.md)
+  0053 carried `claims/` whole and called what it gave away "a shape, not a
+  content", when a claim was named by its digest. One is now named by its
+  revision's summary, so a narrow export handed over the summary of work it
+  left out. `export` holds back a file spelling the digest of a revision the
+  copy is not given, and what is filed under that file's name with more after
+  it, and says how many. It looks for digests this store knows and parses
+  nothing. Overturns 0053's "carries a travelling directory whole".
+
 Not a decision, but the evaluation one of them rests on:
 [`docs/loro.md`](../loro.md) — the initial Loro evaluation, and the conditions
 that would reverse it.
