@@ -86,14 +86,10 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
                     .entries()
                     .any(|(_, e)| e.kind == Kind::Lines && covers(&e.path))
                 && let Ok(catalogue) = self.catalogue()
-                && self.documents.values().all(|held| {
-                    held.whole.get().is_some_and(|doc| {
-                        doc.text
-                            .values()
-                            .chain(doc.edited.values())
-                            .all(|id| catalogue.contains(id))
-                    })
-                })
+                && self
+                    .documents
+                    .values()
+                    .all(|held| held.content_placed(catalogue))
             {
                 return Ok(TextElsewhere::default());
             }

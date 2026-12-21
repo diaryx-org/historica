@@ -1381,6 +1381,10 @@ pub struct Store<F = Disk, C = NoCache> {
     /// Only the latest request is retained. A survey and its content
     /// preflight can share this without retaining every historical tree.
     resolved: RefCell<Option<Resolved>>,
+    /// The file sets the host kept, by the revision each is at, and `None`
+    /// for a revision it was asked about and kept nothing for (decision
+    /// 0100). Asked of the host once a revision a command.
+    kept: RefCell<BTreeMap<RevisionId, Option<std::sync::Arc<KeptAt>>>>,
     /// File states this command has already held, by the digest of their
     /// bytes: the cache's states, kept in memory rather than on disk, so that
     /// one command reading a file twice replays it once. Emptied with the
@@ -1438,6 +1442,14 @@ struct Resolved {
     merged: std::sync::Arc<MergedTree>,
 }
 
+/// The file set at one revision as a host kept it, and which revision states
+/// each file's content there (decision 0100).
+#[derive(Debug)]
+struct KeptAt {
+    merged: std::sync::Arc<MergedTree>,
+    stated: BTreeMap<FileId, Stater>,
+}
+
 impl Document {
     pub(super) fn new(revision: Revision, bytes: Vec<u8>, file: PathBuf) -> Self {
         Self {
@@ -1463,6 +1475,27 @@ impl Document {
                 error,
             })?;
         Ok(self.whole.get_or_init(|| document))
+    }
+
+    /// Whether `catalogue` places everything this document's `edit` and
+    /// `text` lines name.
+    ///
+    /// Asked of the document as it was parsed where something already parsed
+    /// it, and of those lines alone where nothing has
+    /// ([`format::content_named`]), so that the question does not cost a
+    /// reading of every document for an answer that is nearly always yes.
+    /// `false` where the lines cannot be read that way, which leaves it to
+    /// whoever reads the document whole.
+    fn content_placed(&self, catalogue: &Catalogue) -> bool {
+        match self.whole.get() {
+            Some(document) => document
+                .text
+                .values()
+                .chain(document.edited.values())
+                .all(|id| catalogue.contains(id)),
+            None => format::content_named(&self.bytes)
+                .is_some_and(|named| named.iter().all(|(_, id)| catalogue.contains(id))),
+        }
     }
 }
 
@@ -1838,6 +1871,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             walked: OnceCell::new(),
             stating: OnceCell::new(),
             resolved: RefCell::new(None),
+            kept: RefCell::new(BTreeMap::new()),
             read: RefCell::new(Read::default()),
             states: RefCell::new(States::default()),
             settled: RefCell::new(BTreeMap::new()),
@@ -3333,6 +3367,11 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
 
     /// The file set several heads leave between them.
     pub fn merged_tree_of(&self, heads: &[RevisionId]) -> Result<MergedTree, MaterialiseError> {
+        if let [head] = heads
+            && let Some(kept) = self.kept_at(head)
+        {
+            return Ok(MergedTree::clone(&kept.merged));
+        }
         let reachable = self.reachable_from(heads)?;
         let head = heads.first().copied().unwrap_or_else(|| {
             // A merge of nothing is the empty tree, and nothing names it.
@@ -3360,19 +3399,203 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         {
             return Ok(held.merged.clone());
         }
-        let tree = match heads {
-            [head] => self.linear_tree(*head),
+        let kept = match heads {
+            [head] => self.kept_at(head),
             _ => None,
         };
-        let merged = std::sync::Arc::new(match tree {
-            Some(tree) => tree,
-            None => self.merged_tree_of(heads)?,
-        });
+        let merged = match kept {
+            Some(kept) => kept.merged.clone(),
+            None => {
+                let tree = match heads {
+                    [head] => self.linear_tree(*head),
+                    _ => None,
+                };
+                let merged = std::sync::Arc::new(match tree {
+                    Some(tree) => tree,
+                    None => self.merged_tree_of(heads)?,
+                });
+                if let [head] = heads {
+                    self.keep_tree_at(head, &merged);
+                }
+                merged
+            }
+        };
         *self.resolved.borrow_mut() = Some(Resolved {
             heads: heads.to_vec(),
             merged: merged.clone(),
         });
         Ok(merged)
+    }
+
+    /// The file set the host kept for `head`, where it kept one this store
+    /// can take.
+    ///
+    /// Decision 0100. Believed, not checked: nothing states a digest for a
+    /// file set, so there is nothing to hold one to short of deriving it.
+    /// What is asked of it is only that it could be a file set of this store
+    /// — a revision it holds with everything below it, files named once,
+    /// statements by revisions it holds — and `check`, which opens a store to do the work and not to be
+    /// told the answer, is given none.
+    fn kept_at(&self, head: &RevisionId) -> Option<std::sync::Arc<KeptAt>> {
+        if self.everything {
+            return None;
+        }
+        let cache = self.cache.as_ref()?;
+        if let Some(asked) = self.kept.borrow().get(head) {
+            return asked.clone();
+        }
+        let kept = self
+            .holds_all_below(head)
+            .then(|| cache.tree(head))
+            .flatten()
+            .and_then(|kept| self.taken(kept))
+            .map(std::sync::Arc::new);
+        self.kept.borrow_mut().insert(*head, kept.clone());
+        kept
+    }
+
+    /// Whether this store holds `head` and every revision below it.
+    ///
+    /// What a kept file set is conditional on: it was derived from all of
+    /// them, and a store that has since lost one cannot derive it, says so
+    /// ([`MaterialiseError::MissingParent`]), and is not to be answered for
+    /// by a cache. The graph alone is walked, which every document's first
+    /// lines already gave (0098).
+    fn holds_all_below(&self, head: &RevisionId) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut walking = vec![*head];
+        while let Some(id) = walking.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(held) = self.documents.get(&id) else {
+                return false;
+            };
+            walking.extend(held.revision.parents.iter().copied());
+        }
+        true
+    }
+
+    /// revision this store does not hold or is not a file set at all.
+    fn taken(&self, kept: crate::cache::KeptTree) -> Option<KeptAt> {
+        use crate::cache::KeptStatement;
+        let mut stated = BTreeMap::new();
+        let mut entries = Vec::with_capacity(kept.files.len());
+        for file in kept.files {
+            let statement = match file.stated {
+                KeptStatement::Nothing => Stater::Nothing,
+                KeptStatement::Several => Stater::Several,
+                KeptStatement::One(at) => {
+                    if !self.documents.contains_key(&at) {
+                        return None;
+                    }
+                    Stater::One(at)
+                }
+            };
+            stated.insert(file.file, statement);
+            entries.push((
+                file.file,
+                tree::Entry {
+                    path: file.path,
+                    kind: file.kind,
+                    payload: file.payload,
+                    size: file.size,
+                    target: file.target,
+                    mode: file.mode,
+                },
+            ));
+        }
+        Some(KeptAt {
+            merged: std::sync::Arc::new(MergedTree {
+                tree: Tree::kept(entries)?,
+                contested: Vec::new(),
+            }),
+            stated,
+        })
+    }
+
+    /// Hand the host the file set at `head`, which this store just derived.
+    ///
+    /// Only one nothing was decided by rule in: a contest is something a
+    /// reader is told about each time, and what was contested is not a fact
+    /// a host is asked to carry. And only where the store can say which
+    /// revision states each file, since a reader takes both together.
+    fn keep_tree_at(&self, head: &RevisionId, merged: &std::sync::Arc<MergedTree>) {
+        use crate::cache::{KeptFile, KeptStatement, KeptTree};
+        if self.everything || !merged.contested.is_empty() {
+            return;
+        }
+        let Some(cache) = self.cache.as_ref() else {
+            return;
+        };
+        if self.kept.borrow().get(head).is_some_and(Option::is_some) {
+            return;
+        }
+        let Some(stating) = self.stating() else {
+            return;
+        };
+        let mut stated = BTreeMap::new();
+        let files = merged
+            .tree
+            .entries()
+            .map(|(file, entry)| {
+                let stater = stating.stater(file, head);
+                stated.insert(*file, stater);
+                KeptFile {
+                    file: *file,
+                    path: entry.path.clone(),
+                    kind: entry.kind,
+                    mode: entry.mode,
+                    payload: entry.payload,
+                    size: entry.size,
+                    target: entry.target.clone(),
+                    stated: match stater {
+                        Stater::Nothing => KeptStatement::Nothing,
+                        Stater::One(at) => KeptStatement::One(at),
+                        Stater::Several => KeptStatement::Several,
+                    },
+                }
+            })
+            .collect();
+        cache.keep_tree(head, &KeptTree { files });
+        self.kept.borrow_mut().insert(
+            *head,
+            Some(std::sync::Arc::new(KeptAt {
+                merged: merged.clone(),
+                stated,
+            })),
+        );
+    }
+
+    /// Which revision states `file`'s content at `head`, from the file set
+    /// the host kept for `head` where it kept one and from the index over
+    /// every revision otherwise. `None` where neither can say.
+    fn stater_at(&self, file: &FileId, head: &RevisionId) -> Option<Stater> {
+        if let Some(kept) = self.kept_at(head)
+            && let Some(stater) = kept.stated.get(file)
+        {
+            return Some(*stater);
+        }
+        Some(self.stating()?.stater(file, head))
+    }
+
+    /// `file` at `head` where the host kept both the file set there and the
+    /// state the one revision stating it produces: the walk's first answer,
+    /// reached without the index the walk is given.
+    ///
+    /// A revision that says nothing about a file holds what the one
+    /// statement it sees says (0081), and a kept state under the digest that
+    /// statement's document states is that file (0035), hashed as every kept
+    /// state is. `None` anywhere else, which is the walk's.
+    fn kept_statement(&self, head: &RevisionId, file: &FileId) -> Option<Rc<State>> {
+        let kept = self.kept_at(head)?;
+        let Stater::One(at) = kept.stated.get(file).copied()? else {
+            return None;
+        };
+        let document = self.documents.get(&at)?.whole().ok()?;
+        let named = document.edited.get(file)?;
+        let result = self.stated_result(named).ok()??;
+        self.kept_state(&result)
     }
 
     /// Follow the one parent edge directly. Anything needing the general
@@ -3414,6 +3637,12 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// None requests ordinary resolution, including fetches, diagnostics
     /// and path contests. The normal replay still verifies the content.
     pub fn local_text_at_path(&self, head: &RevisionId, path: &str) -> Option<State> {
+        // Where the host kept the file set here, ordinary resolution is the
+        // shorter way: this reads every document down the chain to learn
+        // what that already says.
+        if self.kept_at(head).is_some() {
+            return None;
+        }
         let events = self.chain(*head)?;
         let root = events.first()?.document;
         if events.iter().enumerate().any(|(i, event)| {
@@ -3469,14 +3698,35 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     fn stating(&self) -> Option<std::sync::Arc<tree::Stating>> {
         self.stating
             .get_or_init(|| {
-                let mut events = Vec::with_capacity(self.documents.len());
+                // What a revision states is its `edit` and `text` lines, so
+                // a document nothing has parsed is asked for those and no
+                // more: the index is built on every command that reads
+                // content, and holds nothing else of any of them.
+                let mut statements = Vec::with_capacity(self.documents.len());
                 for (revision, document) in &self.documents {
-                    events.push(tree::Event {
+                    let named = match document.whole.get() {
+                        Some(_) => None,
+                        None => format::content_named(&document.bytes),
+                    };
+                    let files = match named {
+                        Some(named) => named.into_iter().map(|(file, _)| file).collect(),
+                        None => {
+                            let whole = document.whole().ok()?;
+                            whole
+                                .text
+                                .keys()
+                                .chain(whole.edited.keys())
+                                .copied()
+                                .collect()
+                        }
+                    };
+                    statements.push(tree::Statement {
                         revision: *revision,
-                        document: document.whole().ok()?,
+                        parents: &document.revision.parents,
+                        files,
                     });
                 }
-                tree::stating(events).ok().map(std::sync::Arc::new)
+                tree::stating_of(statements).ok().map(std::sync::Arc::new)
             })
             .clone()
     }
@@ -3504,10 +3754,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         if catalogue.forgets_anything() {
             return Ok(None);
         }
-        let Some(stating) = self.stating() else {
-            return Ok(None);
-        };
-        let Stater::One(at) = stating.stater(file, head) else {
+        let Some(Stater::One(at)) = self.stater_at(file, head) else {
             return Ok(None);
         };
         let document = self
@@ -3555,11 +3802,8 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// — concurrent statements, or a store that cannot order its revisions —
     /// which leaves the comparison to whoever reads both.
     pub fn stated_alike(&self, left: &RevisionId, right: &RevisionId, file: &FileId) -> bool {
-        let Some(stating) = self.stating() else {
-            return false;
-        };
-        match (stating.stater(file, left), stating.stater(file, right)) {
-            (Stater::One(one), Stater::One(other)) => one == other,
+        match (self.stater_at(file, left), self.stater_at(file, right)) {
+            (Some(Stater::One(one)), Some(Stater::One(other))) => one == other,
             _ => false,
         }
     }
@@ -4047,17 +4291,28 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             // whatever stops it, the walk runs again as a reader walked
             // before, every step hashed, and its refusal is the one returned.
             // Failing costs a second walk; succeeding costs none.
-            Caching::Take => self
-                .walked_content(head, file, caching, Verify::Asked, None, None)
-                .map_err(|error| {
-                    match self.walked_content(head, file, caching, Verify::EveryStep, None, None) {
-                        Err(first) => first,
-                        // Every step hashed is every check the first walk
-                        // made and more, so this does not happen; if it
-                        // did, the first walk's refusal still stands.
-                        Ok(_) => error,
-                    }
-                }),
+            Caching::Take => {
+                if let Some(state) = self.kept_statement(head, file) {
+                    return Ok(Stated::Known(state));
+                }
+                self.walked_content(head, file, caching, Verify::Asked, None, None)
+                    .map_err(|error| {
+                        match self.walked_content(
+                            head,
+                            file,
+                            caching,
+                            Verify::EveryStep,
+                            None,
+                            None,
+                        ) {
+                            Err(first) => first,
+                            // Every step hashed is every check the first walk
+                            // made and more, so this does not happen; if it
+                            // did, the first walk's refusal still stands.
+                            Ok(_) => error,
+                        }
+                    })
+            }
         }
     }
 
@@ -4839,6 +5094,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         self.documents.insert(id, held);
         self.stating = OnceCell::new();
         self.resolved.get_mut().take();
+        self.kept.get_mut().clear();
         // And where the catalogue is kept, for the same reason: whatever a
         // writer filed since the last revision is now named by one, and a
         // reader in the next command should find it without walking
@@ -4880,6 +5136,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         self.documents.insert(id, held);
         self.stating = OnceCell::new();
         self.resolved.get_mut().take();
+        self.kept.get_mut().clear();
         Some(id)
     }
 
@@ -4893,6 +5150,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         self.documents.remove(id);
         self.stating = OnceCell::new();
         self.resolved.get_mut().take();
+        self.kept.get_mut().clear();
     }
 
     /// Whether this store already holds the bytes `id` names, for a writer

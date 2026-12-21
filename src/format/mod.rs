@@ -555,6 +555,47 @@ fn graph(bytes: &[u8], id: RevisionId) -> Option<Revision> {
     })
 }
 
+/// Every file a revision document's `edit` and `text` lines name, with the
+/// digest each names for it, read from those lines and no others.
+///
+/// What a store asks of every document it holds to learn whether it holds
+/// the content they name (decision 0089) and which revisions state each
+/// file's content (0081), without reading what else each says: both lines
+/// are a key, a file and a digest, each of one length, so a line is
+/// ninety-four bytes and each field is where it always is.
+///
+/// `None` where the header block holds such a line of any other shape, or
+/// does not end, which hands the document to [`RevisionDocument::parse`] to
+/// accept or refuse in its own words. As with [`revision_graph`], a document
+/// this reads and the whole reading would refuse is refused when something
+/// asks what that revision did.
+pub fn content_named(bytes: &[u8]) -> Option<Vec<(FileId, RevisionId)>> {
+    use crate::core::{FILE_ID_LEN, REVISION_ID_LEN};
+    const LINE: usize = 4 + 1 + FILE_ID_LEN * 2 + 1 + REVISION_ID_LEN * 2;
+    let mut rest = bytes
+        .strip_prefix(PREAMBLE.as_bytes())?
+        .strip_prefix(b"\n")?;
+    let mut named = Vec::new();
+    while !rest.is_empty() {
+        let end = line_feed(rest)?;
+        let line = &rest[..end];
+        // The separator: everything after it is the message.
+        if line.is_empty() {
+            break;
+        }
+        if line.starts_with(b"edit ") || line.starts_with(b"text ") {
+            if line.len() != LINE || line[LINE - REVISION_ID_LEN * 2 - 1] != b' ' {
+                return None;
+            }
+            let file = std::str::from_utf8(&line[5..5 + FILE_ID_LEN * 2]).ok()?;
+            let digest = std::str::from_utf8(&line[LINE - REVISION_ID_LEN * 2..]).ok()?;
+            named.push((file.parse().ok()?, digest.parse().ok()?));
+        }
+        rest = &rest[end + 1..];
+    }
+    Some(named)
+}
+
 /// Where the first line feed in `bytes` is.
 ///
 /// Eight bytes at a time, because [`revision_graph`] steps over every header
@@ -1742,6 +1783,49 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The lines that name content are read alone as the whole reading reads
+    /// them, and a message that looks like one is not a line.
+    #[test]
+    fn the_content_a_document_names_is_read_from_the_lines_naming_it() {
+        let one_file = "kkkkkkkkkkkkkkkkkkkkkkkk";
+        let other = "llllllllllllllllllllllll";
+        let one = "1".repeat(64);
+        let two = "2".repeat(64);
+        let add = format!("add {one_file} a.txt");
+        let add_other = format!("add {other} b.txt");
+        let edit = format!("edit {one_file} {one}");
+        let text = format!("text {other} {two}");
+        let message = format!("edit {one_file} {two}\n");
+        let bytes = file(
+            &[CHANGE, AUTHOR, WHEN, &add_other, &edit, &text],
+            Some(&message),
+        );
+        let whole = RevisionDocument::parse(&bytes).expect("a document the parser accepts");
+        let named: Vec<(FileId, RevisionId)> = whole
+            .edited
+            .iter()
+            .chain(&whole.text)
+            .map(|(file, digest)| (*file, *digest))
+            .collect();
+        assert_eq!(content_named(&bytes), Some(named));
+
+        // A document with no message ends with its headers.
+        let bare = file(&[CHANGE, AUTHOR, WHEN, &add], None);
+        assert_eq!(content_named(&bare), Some(Vec::new()));
+
+        // A line of another shape is the whole reading's to refuse.
+        for broken in [
+            format!("edit {one_file} {}", &one[1..]),
+            format!("edit {one_file}  {}", &one[1..]),
+            format!("edit {one_file} {}", "g".repeat(64)),
+            format!("edit {} {one}", "a".repeat(24)),
+        ] {
+            let bytes = file(&[CHANGE, AUTHOR, WHEN, &broken], Some("m\n"));
+            assert_eq!(content_named(&bytes), None, "{broken}");
+            assert!(RevisionDocument::parse(&bytes).is_err(), "{broken}");
         }
     }
 

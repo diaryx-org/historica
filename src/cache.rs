@@ -10,8 +10,8 @@
 //!
 //! The decisions behind each kind of record are 0035 (states), 0036, 0049,
 //! 0077 and 0079 (the catalogue of `operations/`), 0043 (the folder), 0058
-//! (revision documents), 0078 (where a cache is kept) and 0080 (what a fetch
-//! remembers).
+//! (revision documents), 0078 (where a cache is kept), 0080 (what a fetch
+//! remembers) and 0100 (the file set at a revision).
 //!
 //! # What the library still decides
 //!
@@ -33,6 +33,23 @@
 //! - **When to keep.** The library decides what is worth handing over and
 //!   when: a state only where a walk paid for it, a catalogue only where it
 //!   changed.
+//!
+//! # The one record that is believed
+//!
+//! A [`KeptTree`] is the exception to all of the above, and decision 0100 is
+//! the argument for making one. It says which files a revision leaves and
+//! which revision states each one's content, and no document states a digest
+//! for that, so there is nothing to hash it against: checking it is deriving
+//! it, which is every revision document read whole. The library believes it.
+//!
+//! What it may believe is narrow. A tree is asked for by a revision's digest,
+//! and that digest covers the revision's whole ancestry, so a tree kept for
+//! it describes one history for ever: it can be garbled, and it cannot go
+//! stale. It holds no content, only identifiers, paths and the digests the
+//! revision documents already state, so every file read through it is still
+//! hashed against the result its own document states (0031). And `check`
+//! takes none of it. A host that would rather have every answer derived
+//! keeps no trees, and loses a few milliseconds a command.
 //!
 //! # What a host owes
 //!
@@ -63,7 +80,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use crate::core::RevisionId;
+use crate::core::{FileId, RevisionId};
+use crate::format::{LinkTarget, Mode};
 use crate::fs::Stamp;
 use crate::store::Offered;
 
@@ -162,6 +180,27 @@ pub trait Cache {
     fn keep_fetched(&self, base: &RevisionId, fetched: Option<&FetchMemory>) {
         let _ = (base, fetched);
     }
+
+    /// The file set at `head`, kept by [`keep_tree`](Cache::keep_tree).
+    ///
+    /// Decision 0100, and the one record the library believes: see the
+    /// [module documentation](self). A host returns only what it was given
+    /// for this digest.
+    fn tree(&self, head: &RevisionId) -> Option<KeptTree> {
+        let _ = head;
+        None
+    }
+
+    /// Keep the file set at `head`.
+    ///
+    /// Handed over where a reader asked for one revision's file set and the
+    /// store had to derive it, and only where nothing in it was decided by
+    /// rule between concurrent revisions. How many a host keeps is its own
+    /// business: a tree for a revision nobody is standing on any more is
+    /// never asked for again.
+    fn keep_tree(&self, head: &RevisionId, tree: &KeptTree) {
+        let _ = (head, tree);
+    }
 }
 
 /// Records a host kept, and when it kept them.
@@ -222,6 +261,46 @@ pub struct FetchMemory {
     pub left: Vec<Offered>,
 }
 
+/// The file set at one revision, as a host keeps it (decision 0100).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KeptTree {
+    /// Every file the revision leaves, in the order of their identifiers.
+    pub files: Vec<KeptFile>,
+}
+
+/// One file of a [`KeptTree`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptFile {
+    /// Which file.
+    pub file: FileId,
+    /// Where it sits.
+    pub path: String,
+    /// Lines, bytes or a link.
+    pub kind: crate::tree::Kind,
+    /// Whether it can be run.
+    pub mode: Mode,
+    /// The payload a file of bytes holds.
+    pub payload: Option<RevisionId>,
+    /// How many bytes that payload holds, where the revision said.
+    pub size: Option<u64>,
+    /// What a link points at.
+    pub target: Option<LinkTarget>,
+    /// Which revision states its content there.
+    pub stated: KeptStatement,
+}
+
+/// Which revision states a file's content at the revision a [`KeptTree`] is
+/// for (decision 0081).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeptStatement {
+    /// None at or before it.
+    Nothing,
+    /// This one, and every other that does is in its past.
+    One(RevisionId),
+    /// Concurrent revisions, which the walk joins.
+    Several,
+}
+
 /// A host that keeps nothing.
 ///
 /// What a store opened without a cache holds, and the default for
@@ -269,6 +348,12 @@ macro_rules! forwarding {
             }
             fn keep_fetched(&self, base: &RevisionId, fetched: Option<&FetchMemory>) {
                 (**self).keep_fetched(base, fetched)
+            }
+            fn tree(&self, head: &RevisionId) -> Option<KeptTree> {
+                (**self).tree(head)
+            }
+            fn keep_tree(&self, head: &RevisionId, tree: &KeptTree) {
+                (**self).keep_tree(head, tree)
             }
         }
     };

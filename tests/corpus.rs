@@ -113,6 +113,60 @@ fn reading_the_revision_agrees_with_reading_the_document() {
     }
 }
 
+/// Every revision document anywhere under the corpus, canonical or not.
+fn every_revision_document() -> Vec<PathBuf> {
+    fn under(directory: &Path, found: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(directory).expect("a corpus directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                under(&path, found);
+            } else if path.to_string_lossy().ends_with(".rev.txt") {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    under(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus"),
+        &mut found,
+    );
+    found.sort();
+    found
+}
+
+/// The third reading, of the lines that name content alone (decisions 0081,
+/// 0089 and 0100): wherever it answers for a document the whole reading
+/// accepts, it names what that one names, and no document the corpus calls
+/// valid is one it gives up on.
+#[test]
+fn reading_the_content_a_document_names_agrees_with_reading_the_document() {
+    let documents = every_revision_document();
+    let mut answered = 0;
+    for path in &documents {
+        let bytes = fs::read(path).expect("a corpus file");
+        let Ok(document) = RevisionDocument::parse(&bytes) else {
+            continue;
+        };
+        let whole: BTreeSet<_> = document
+            .edited
+            .iter()
+            .chain(&document.text)
+            .map(|(file, digest)| (*file, *digest))
+            .collect();
+        let named = format::content_named(&bytes)
+            .unwrap_or_else(|| panic!("{}: a valid document, not read", path.display()));
+        assert_eq!(named.len(), whole.len(), "{}", path.display());
+        assert_eq!(
+            named.into_iter().collect::<BTreeSet<_>>(),
+            whole,
+            "{}: the two readings disagree",
+            path.display()
+        );
+        answered += usize::from(!whole.is_empty());
+    }
+    assert!(answered > 0, "no corpus document names any content");
+}
+
 /// And they refuse the same files for the same reason. Every fault this corpus
 /// states is one about a document's shape rather than about what a value
 /// means, so the cheaper reading catches all of them — a corpus of faults it

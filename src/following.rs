@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::cache::Cache;
-use crate::core::{History, RevisionId};
+use crate::core::{History, Revision, RevisionId};
 use crate::format::RevisionDocument;
 use crate::fs::Filesystem;
 use crate::store::Store;
@@ -84,6 +84,16 @@ impl Following {
 
     /// The heads of this store under this rule, and the tips it holds.
     pub fn heads<F: Filesystem, C: Cache>(&self, store: &Store<F, C>) -> Heads {
+        // Every revision is followed, so nothing has to be walked to learn
+        // which are, and the graph is read where the store holds it: copying
+        // every revision out to ask this was most of what asking it cost, and
+        // a command asks it more than once.
+        if matches!(self, Self::Everything) {
+            let revisions: Vec<&Revision> =
+                store.revisions().map(|(_, revision)| revision).collect();
+            let followed = revisions.iter().map(|revision| revision.id).collect();
+            return Heads::derive_from(&revisions, followed);
+        }
         let history = store.history();
         let followed = self.followed(store, &history);
         Heads::derive(&history, followed)
@@ -168,8 +178,14 @@ impl Heads {
     /// leaves it current. Among held work, every supersession counts: no held
     /// revision is anybody's head, so nobody's line is hidden by it.
     fn derive(history: &History, followed: BTreeSet<RevisionId>) -> Self {
+        let revisions: Vec<&Revision> = history.iter().collect();
+        Self::derive_from(&revisions, followed)
+    }
+
+    /// [`Heads::derive`], over the revisions wherever they are held.
+    fn derive_from(revisions: &[&Revision], followed: BTreeSet<RevisionId>) -> Self {
         let mut superseded: BTreeSet<RevisionId> = BTreeSet::new();
-        for revision in history.iter() {
+        for revision in revisions {
             let counts = followed.contains(&revision.id);
             for predecessor in &revision.supersedes {
                 if counts || !followed.contains(predecessor) {
@@ -184,7 +200,7 @@ impl Heads {
         // all, since a revision standing on it is held as well.
         let mut standing: BTreeSet<RevisionId> = BTreeSet::new();
         let mut standing_followed: BTreeSet<RevisionId> = BTreeSet::new();
-        for revision in history.iter().filter(|revision| current(&revision.id)) {
+        for revision in revisions.iter().filter(|revision| current(&revision.id)) {
             standing.extend(revision.parents.iter().copied());
             if followed.contains(&revision.id) {
                 standing_followed.extend(revision.parents.iter().copied());
@@ -193,7 +209,7 @@ impl Heads {
 
         let mut heads = BTreeSet::new();
         let mut held = BTreeSet::new();
-        for revision in history.iter().filter(|revision| current(&revision.id)) {
+        for revision in revisions.iter().filter(|revision| current(&revision.id)) {
             if followed.contains(&revision.id) {
                 if !standing_followed.contains(&revision.id) {
                     heads.insert(revision.id);

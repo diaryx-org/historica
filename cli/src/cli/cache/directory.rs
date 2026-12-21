@@ -13,6 +13,7 @@
 //! ├── operations.txt  # where each digest in operations/ is (0036)
 //! ├── working.txt     # what each tracked path hashed to (0043)
 //! ├── fetched/        # what a fetch from each base applied (0080)
+//! ├── trees/          # the file set at a revision, a few of them (0100)
 //! └── <digest>        # a file as it read at some revision (0035)
 //! ```
 //!
@@ -30,10 +31,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use historica::cache::{Cache, FetchMemory, Filing, FolderEntry, Kept, RevisionCopy};
-use historica::core::RevisionId;
+use historica::cache::{
+    Cache, FetchMemory, Filing, FolderEntry, Kept, KeptFile, KeptStatement, KeptTree, RevisionCopy,
+};
+use historica::core::{FileId, RevisionId};
+use historica::format::{LinkTarget, Mode};
 use historica::fs::{Disk, Filesystem, Stamp};
 use historica::store::{OfferKind, Offered};
+use historica::tree::Kind;
 
 /// Every revision document, verbatim, with a byte count in front of each.
 ///
@@ -80,6 +85,31 @@ const FOLDER_HEADER: &str = "historica-working-1";
 const FETCHED_DIR: &str = "fetched";
 const FETCHED_HEADER: &str = "historica-fetched-2";
 const FETCHED_HEADER_1: &str = "historica-fetched-1";
+
+/// The file set at one revision, and which revision states each file there.
+///
+/// ```text
+/// historica-tree-1
+/// <the revision>
+/// file <file> <lines|bytes|link> <plain|executable> <stated> <path>
+/// payload <digest> [<size>]
+/// target <where a link points>
+/// end <how many files>
+/// ```
+///
+/// `<stated>` is the revision stating the file's content, or `several`, or
+/// `nothing`. A `payload` or `target` line belongs to the file above it. The
+/// path is last on its line because it is the field that may hold a space,
+/// and the last line counts the files so that a file cut short is not read
+/// as a smaller folder: this is the one record here nothing can be hashed
+/// against (decision 0100), so what can be checked about it is.
+const TREES_DIR: &str = "trees";
+const TREE_HEADER: &str = "historica-tree-1";
+
+/// How many file sets are kept. A person stands on one head, or on two while
+/// joining them, and compares against the one before; a set for any other
+/// revision is derived again the day somebody asks.
+const TREES_KEPT: usize = 4;
 
 /// A directory one store's caches are kept in.
 ///
@@ -218,6 +248,42 @@ impl<F: Filesystem> Cache for Directory<F> {
             }
         }
     }
+
+    fn tree(&self, head: &RevisionId) -> Option<KeptTree> {
+        let (bytes, _) = self.read(&tree_name(head))?;
+        parse_tree(std::str::from_utf8(&bytes).ok()?, head)
+    }
+
+    fn keep_tree(&self, head: &RevisionId, tree: &KeptTree) {
+        let Some(rendered) = render_tree(head, tree) else {
+            return;
+        };
+        let directory = self.path.join(TREES_DIR);
+        let _ = self.files.create_directory(&self.path);
+        let _ = self.files.create_directory(&directory);
+        // The oldest go first, so that the directory holds the few most
+        // lately asked for and never grows with the history.
+        if let Ok(entries) = self.files.entries(&directory) {
+            let mut kept: Vec<(Option<SystemTime>, PathBuf)> = entries
+                .into_iter()
+                .filter(|entry| entry.kind.is_file())
+                .map(|entry| {
+                    let written = self.files.stamp(&entry.path).ok().flatten();
+                    (written.map(|stamp| stamp.modified), entry.path)
+                })
+                .collect();
+            kept.sort();
+            let spare = (kept.len() + 1).saturating_sub(TREES_KEPT);
+            for (_, path) in kept.into_iter().take(spare) {
+                let _ = self.files.remove_file(&path);
+            }
+        }
+        self.keep(&tree_name(head), rendered.as_bytes());
+    }
+}
+
+fn tree_name(head: &RevisionId) -> String {
+    format!("{TREES_DIR}/{head}.txt")
 }
 
 fn fetched_name(base: &RevisionId) -> String {
@@ -458,6 +524,115 @@ fn parse_folder(text: &str) -> Vec<FolderEntry> {
     entries
 }
 
+/// A file set, as a file under [`TREES_DIR`] holds it, or `None` where a path
+/// or a target in it cannot go on one line.
+fn render_tree(head: &RevisionId, tree: &KeptTree) -> Option<String> {
+    let mut out = format!("{TREE_HEADER}\n{head}\n");
+    for file in &tree.files {
+        if file.path.contains('\n') {
+            return None;
+        }
+        let kind = match file.kind {
+            Kind::Lines => "lines",
+            Kind::Whole => "bytes",
+            Kind::Link => "link",
+        };
+        let stated = match file.stated {
+            KeptStatement::Nothing => "nothing".to_owned(),
+            KeptStatement::Several => "several".to_owned(),
+            KeptStatement::One(at) => at.to_string(),
+        };
+        out.push_str(&format!(
+            "file {} {kind} {} {stated} {}\n",
+            file.file,
+            file.mode.spelling(),
+            file.path
+        ));
+        match (file.payload, file.size) {
+            (Some(payload), Some(size)) => out.push_str(&format!("payload {payload} {size}\n")),
+            (Some(payload), None) => out.push_str(&format!("payload {payload}\n")),
+            (None, Some(_)) => return None,
+            (None, None) => {}
+        }
+        if let Some(target) = &file.target {
+            let target = target.spelling();
+            if target.contains('\n') {
+                return None;
+            }
+            out.push_str(&format!("target {target}\n"));
+        }
+    }
+    out.push_str(&format!("end {}\n", tree.files.len()));
+    Some(out)
+}
+
+/// [`render_tree`], read back, or `None` for anything that is not exactly
+/// what it writes for `head`.
+fn parse_tree(text: &str, head: &RevisionId) -> Option<KeptTree> {
+    let mut lines = text.split_inclusive('\n');
+    let mut line = || lines.next()?.strip_suffix('\n');
+    if line()? != TREE_HEADER || line()?.parse::<RevisionId>().ok()? != *head {
+        return None;
+    }
+    let mut files: Vec<KeptFile> = Vec::new();
+    loop {
+        let (key, rest) = line()?.split_once(' ')?;
+        match key {
+            "file" => {
+                let mut fields = rest.splitn(5, ' ');
+                let file = fields.next()?.parse::<FileId>().ok()?;
+                let kind = match fields.next()? {
+                    "lines" => Kind::Lines,
+                    "bytes" => Kind::Whole,
+                    "link" => Kind::Link,
+                    _ => return None,
+                };
+                let mode = match fields.next()? {
+                    "plain" => Mode::Plain,
+                    "executable" => Mode::Executable,
+                    _ => return None,
+                };
+                let stated = match fields.next()? {
+                    "nothing" => KeptStatement::Nothing,
+                    "several" => KeptStatement::Several,
+                    at => KeptStatement::One(at.parse().ok()?),
+                };
+                files.push(KeptFile {
+                    file,
+                    path: fields.next()?.to_owned(),
+                    kind,
+                    mode,
+                    payload: None,
+                    size: None,
+                    target: None,
+                    stated,
+                });
+            }
+            "payload" => {
+                let file = files.last_mut().filter(|file| file.payload.is_none())?;
+                let (payload, size) = match rest.split_once(' ') {
+                    Some((payload, size)) => (payload, Some(size.parse().ok()?)),
+                    None => (rest, None),
+                };
+                file.payload = Some(payload.parse().ok()?);
+                file.size = size;
+            }
+            "target" => {
+                let file = files.last_mut().filter(|file| file.target.is_none())?;
+                file.target = Some(match rest.strip_prefix("file:") {
+                    Some(named) => LinkTarget::Reference(named.parse().ok()?),
+                    None => LinkTarget::Verbatim(rest.to_owned()),
+                });
+            }
+            "end" => {
+                let counted = rest.parse::<usize>().ok()? == files.len();
+                return (counted && lines.next().is_none()).then_some(KeptTree { files });
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// What a fetch applied, as a file under [`FETCHED_DIR`] holds it.
 fn render_fetched(fetched: &FetchMemory) -> String {
     let mut text = format!("{FETCHED_HEADER}\n");
@@ -678,6 +853,157 @@ mod tests {
             parse_fetched(&older).map(|memory| memory.heads),
             Some(vec![head])
         );
+    }
+
+    fn kept_tree() -> KeptTree {
+        let file = |name: &[u8]| -> FileId {
+            let hex = digest(name).to_string();
+            let letters: String = hex
+                .bytes()
+                .take(24)
+                .map(|b| char::from(b'z' - (b % 16)))
+                .collect();
+            letters.parse().expect("a file identifier")
+        };
+        let mut files = vec![
+            KeptFile {
+                file: file(b"one"),
+                path: "notes with a space.md".to_owned(),
+                kind: Kind::Lines,
+                mode: Mode::Plain,
+                payload: None,
+                size: None,
+                target: None,
+                stated: KeptStatement::One(digest(b"a revision")),
+            },
+            KeptFile {
+                file: file(b"two"),
+                path: "bin/tool".to_owned(),
+                kind: Kind::Whole,
+                mode: Mode::Executable,
+                payload: Some(digest(b"bytes")),
+                size: Some(5),
+                target: None,
+                stated: KeptStatement::Nothing,
+            },
+            KeptFile {
+                file: file(b"three"),
+                path: "old/picture.png".to_owned(),
+                kind: Kind::Whole,
+                mode: Mode::Plain,
+                payload: Some(digest(b"more bytes")),
+                size: None,
+                target: None,
+                stated: KeptStatement::Several,
+            },
+            KeptFile {
+                file: file(b"four"),
+                path: "latest".to_owned(),
+                kind: Kind::Link,
+                mode: Mode::Plain,
+                payload: None,
+                size: None,
+                target: Some(LinkTarget::Verbatim("../some where".to_owned())),
+                stated: KeptStatement::Nothing,
+            },
+        ];
+        files.push(KeptFile {
+            file: file(b"five"),
+            path: "pointer".to_owned(),
+            kind: Kind::Link,
+            mode: Mode::Plain,
+            payload: None,
+            size: None,
+            target: Some(LinkTarget::Reference(files[0].file)),
+            stated: KeptStatement::Nothing,
+        });
+        KeptTree { files }
+    }
+
+    /// Decision 0100's record: every field of every file comes back, for the
+    /// revision it was kept under and no other.
+    #[test]
+    fn a_file_set_comes_back_as_itself() {
+        let head = digest(b"a head");
+        let tree = kept_tree();
+        let text = render_tree(&head, &tree).expect("a file set that renders");
+        assert_eq!(parse_tree(&text, &head), Some(tree));
+        assert_eq!(parse_tree(&text, &digest(b"another head")), None);
+
+        let empty = KeptTree::default();
+        let text = render_tree(&head, &empty).expect("an empty file set");
+        assert_eq!(parse_tree(&text, &head), Some(empty));
+
+        let mut unsayable = kept_tree();
+        unsayable.files[0].path = "two\nlines".to_owned();
+        assert_eq!(render_tree(&head, &unsayable), None);
+    }
+
+    /// Nothing can be hashed against a file set, so a file that is not
+    /// exactly what was written is no file set: cut short anywhere, it is not
+    /// read as a smaller folder.
+    #[test]
+    fn a_file_set_cut_short_or_added_to_is_no_file_set() {
+        let head = digest(b"a head");
+        let text = render_tree(&head, &kept_tree()).expect("a file set that renders");
+        for cut in 0..text.len() {
+            if text.is_char_boundary(cut) {
+                assert_eq!(parse_tree(&text[..cut], &head), None, "cut at {cut}");
+            }
+        }
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        for gone in 0..lines.len() {
+            let mut without = lines.clone();
+            without.remove(gone);
+            let without = without.concat();
+            // The one line a file set can lose and still be one is a file's
+            // own `payload` size or `target`: the store, which knows what a
+            // file of each kind must have, refuses those.
+            let optional =
+                lines[gone].starts_with("payload ") || lines[gone].starts_with("target ");
+            if !optional {
+                assert_eq!(parse_tree(&without, &head), None, "without line {gone}");
+            }
+        }
+        assert_eq!(parse_tree(&format!("{text}file\n"), &head), None);
+        assert_eq!(parse_tree(&format!("{text}\n"), &head), None);
+        assert_eq!(parse_tree(&text.replace("plain", "holy"), &head), None);
+        assert_eq!(
+            parse_tree(&text.replace("historica-tree-1", "historica-tree-2"), &head),
+            None
+        );
+    }
+
+    /// The directory holds a few file sets and not one for every revision
+    /// anybody ever stood on.
+    #[test]
+    fn only_a_few_file_sets_are_kept() {
+        let path = std::env::temp_dir().join(format!(
+            "historica-cli-directory-trees-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        let directory = Directory::new(&path);
+        let tree = kept_tree();
+        let heads: Vec<RevisionId> = (0..TREES_KEPT + 3)
+            .map(|n| digest(format!("head {n}").as_bytes()))
+            .collect();
+        for head in &heads {
+            assert!(directory.tree(head).is_none());
+            directory.keep_tree(head, &tree);
+            assert_eq!(
+                directory.tree(head),
+                Some(tree.clone()),
+                "the latest is kept"
+            );
+        }
+        let held = std::fs::read_dir(path.join(TREES_DIR)).unwrap().count();
+        assert_eq!(held, TREES_KEPT);
+
+        // And they are not states: letting go of those leaves them.
+        directory.forget_states();
+        assert!(directory.tree(heads.last().unwrap()).is_some());
+        let _ = std::fs::remove_dir_all(&path);
     }
 
     /// The directory keeps and gives back each kind of record, and letting go

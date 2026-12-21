@@ -1086,6 +1086,15 @@ depend on each other in.
   same command line with `nyquest` in it. 0057 stands: the request is the
   same code on the same stack.
 
+- [0100 — The file set at a revision is kept, and believed](0100-the-file-set-at-a-revision-is-kept-and-believed.md)
+  The file set at a revision and who states each file there are stated
+  nowhere, and deriving them was the last whole reading of every revision
+  document a `status` did. A host may keep them under the revision's digest,
+  which pins everything below it, so the record cannot go stale; it holds no
+  content, and `check` is handed none. The one cache record that is believed
+  and not checked: crosses the line 0058 drew, though not for the heads,
+  which turned out cheap to derive. `status` 127.5M instructions to 102.1M.
+
 Not a decision, but the evaluation one of them rests on:
 [`docs/loro.md`](../loro.md) — the initial Loro evaluation, and the conditions
 that would reverse it.

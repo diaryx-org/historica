@@ -1658,3 +1658,236 @@ fn a_tool_that_files_stand_ins_itself_complies_with_them_without_a_walk() {
         "an original survived complying"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The file set a host keeps (decision 0100)
+// ---------------------------------------------------------------------------
+
+fn caching(memory: &Arc<Memory>) -> Store<Arc<Memory>, Directory<Arc<Memory>>> {
+    Store::open_caching_on(
+        memory.clone(),
+        Path::new(ROOT).join("history"),
+        Some(Directory::on(memory.clone(), CACHE)),
+    )
+    .expect("a store that caches")
+}
+
+/// Decision 0100: a reader asking what one revision leaves hands the host
+/// the answer, with the revision stating each file, and the next store to
+/// ask is given it back as the same file set, reading the same content.
+#[test]
+fn the_file_set_a_host_kept_is_the_one_the_store_derives() {
+    use historica::cache::{Cache as _, KeptStatement};
+
+    let (memory, plain, first, second) = history();
+    let derived = plain.merged_tree(&second).expect("the file set, derived");
+
+    let store = caching(&memory);
+    let cache = Directory::on(memory.clone(), CACHE);
+    assert!(cache.tree(&second).is_none(), "nothing asked, nothing kept");
+    assert_eq!(
+        *store.resolved_tree(&[second]).expect("a file set"),
+        derived
+    );
+
+    let kept = cache
+        .tree(&second)
+        .expect("the host was handed the file set");
+    let stated: BTreeMap<&str, KeptStatement> = kept
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file.stated))
+        .collect();
+    assert_eq!(
+        stated,
+        BTreeMap::from([
+            ("docs/plan.md", KeptStatement::One(first)),
+            ("notes.md", KeptStatement::One(second)),
+        ]),
+        "each file, and the revision that last stated it"
+    );
+    assert!(cache.tree(&first).is_none(), "one revision was asked about");
+
+    let again = caching(&memory);
+    assert_eq!(
+        *again.resolved_tree(&[second]).expect("a file set"),
+        derived
+    );
+    assert_eq!(again.merged_tree(&second).expect("a file set"), derived);
+    for (file, _) in derived.tree.entries() {
+        assert_eq!(
+            again.content(&second, file).expect("content"),
+            plain.content(&second, file).expect("content"),
+            "a file read through the kept set is the file"
+        );
+        assert_eq!(
+            again.stated_alike(&first, &second, file),
+            plain.stated_alike(&first, &second, file)
+        );
+    }
+}
+
+/// What decision 0100 gives up, stated as a test so that nobody is surprised
+/// by it: a kept file set is believed, and one saying something else is what
+/// a reader is told. The store that reads everything — `check`'s — is handed
+/// none, and derives.
+#[test]
+fn a_kept_file_set_is_believed_and_check_is_handed_none() {
+    use historica::cache::Cache as _;
+
+    let (memory, _, _, second) = history();
+    let cache = Directory::on(memory.clone(), CACHE);
+    caching(&memory)
+        .resolved_tree(&[second])
+        .expect("a file set");
+
+    let mut kept = cache.tree(&second).expect("a kept file set");
+    for file in &mut kept.files {
+        if file.path == "notes.md" {
+            file.path = "elsewhere.md".to_owned();
+        }
+    }
+    cache.keep_tree(&second, &kept);
+
+    let paths = |tree: &historica::tree::Tree| -> BTreeSet<String> {
+        tree.files().map(|(_, path)| path.to_owned()).collect()
+    };
+    let told = caching(&memory).tree(&second).expect("a file set");
+    assert!(paths(&told).contains("elsewhere.md"), "{told:?}");
+
+    let everything = caching(&memory).reading_everything();
+    let derived = everything.tree(&second).expect("a file set");
+    assert!(paths(&derived).contains("notes.md"), "{derived:?}");
+    assert!(
+        Store::check_on(&memory, Path::new(ROOT).join("history")).is_ok(),
+        "the store is as it was: only a cache says otherwise"
+    );
+}
+
+/// A kept file set that could not be one of this store's — a file named
+/// twice, a path no revision could state, a statement by a revision this
+/// store does not hold — is not believed: the store derives, and hands the
+/// host the answer in its place.
+#[test]
+fn a_kept_file_set_that_could_not_be_one_is_derived_again() {
+    use historica::cache::{Cache as _, KeptStatement, KeptTree};
+
+    let (memory, plain, first, second) = history();
+    let derived = plain.merged_tree(&second).expect("the file set, derived");
+    let cache = Directory::on(memory.clone(), CACHE);
+    caching(&memory)
+        .resolved_tree(&[second])
+        .expect("a file set");
+    let good = cache.tree(&second).expect("a kept file set");
+
+    let twice = KeptTree {
+        files: vec![good.files[0].clone(), good.files[0].clone()],
+    };
+    let mut climbing = good.clone();
+    climbing.files[0].path = "../outside.md".to_owned();
+    let mut unheld = good.clone();
+    unheld.files[0].stated =
+        KeptStatement::One(historica::format::digest(b"no revision of this store"));
+    let mut shapeless = good.clone();
+    shapeless.files[0].payload = Some(first);
+
+    for (what, bad) in [
+        ("a file twice", twice),
+        ("a path that climbs", climbing),
+        ("a revision not held", unheld),
+        ("a payload for lines", shapeless),
+    ] {
+        cache.keep_tree(&second, &bad);
+        let store = caching(&memory);
+        assert_eq!(
+            *store.resolved_tree(&[second]).expect("a file set"),
+            derived,
+            "{what} was believed"
+        );
+        assert_eq!(cache.tree(&second), Some(good.clone()), "{what} was left");
+    }
+}
+
+/// A file set is kept under the revision it is at, so recording, which moves
+/// the head, leaves nothing stale behind: the new head is derived, and the
+/// old one is still what was kept for it.
+#[test]
+fn a_new_revision_is_not_read_from_the_file_set_kept_for_its_parent() {
+    let (memory, _, _, second) = history();
+    let mut store = caching(&memory);
+    store.resolved_tree(&[second]).expect("a file set");
+
+    put(&memory, "third.md", "A third file.\n");
+    let working = Working::read_on(memory.clone(), Path::new(ROOT), store.skipped())
+        .expect("the folder in memory");
+    let mut platform = Platform;
+    let third = record(
+        &mut store,
+        &working,
+        &Recording {
+            parents: vec![second],
+            author: AUTHOR.to_owned(),
+            when: platform.now().expect("a clock"),
+            message: "A third file".to_owned(),
+            moves: Vec::new(),
+            at: Vec::new(),
+            accepted: BTreeSet::new(),
+            taking: std::collections::BTreeMap::new(),
+            only: Restriction::Everything,
+            kinds: Default::default(),
+            extensions: Default::default(),
+        },
+        &mut platform,
+    )
+    .expect("recording")
+    .revision;
+
+    let after = store.resolved_tree(&[third]).expect("a file set");
+    assert_eq!(after.tree.len(), 3);
+    assert_eq!(
+        store
+            .resolved_tree(&[second])
+            .expect("a file set")
+            .tree
+            .len(),
+        2,
+        "and the parent is still what it was"
+    );
+    let reopened = caching(&memory);
+    assert_eq!(
+        *reopened.resolved_tree(&[third]).expect("a file set"),
+        *after
+    );
+}
+
+/// A file set was derived from every revision below the one it is at. A
+/// store that has lost one of them cannot derive it and says which is
+/// missing; a host that kept the answer does not get to give it instead.
+#[test]
+fn a_kept_file_set_does_not_answer_for_a_store_missing_a_revision() {
+    let (memory, plain, first, second) = history();
+    caching(&memory)
+        .resolved_tree(&[second])
+        .expect("a file set");
+    assert!(caching(&memory).tree(&second).is_ok());
+
+    let gone = memory
+        .held
+        .lock()
+        .expect("the lock")
+        .files
+        .iter()
+        .find(|(_, bytes)| historica::format::digest(bytes) == first)
+        .map(|(path, _)| path.clone())
+        .expect("the first revision's document");
+    drop(plain);
+    memory.remove_file(&gone).expect("removing it");
+
+    let error = caching(&memory)
+        .resolved_tree(&[second])
+        .expect_err("a file set for a history that is not all here");
+    assert!(
+        error.to_string().contains("does not hold"),
+        "refused, but not for the missing parent: {error}"
+    );
+}

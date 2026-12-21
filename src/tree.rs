@@ -109,6 +109,35 @@ impl Tree {
         Self::default()
     }
 
+    /// A file set from entries a host kept (decision 0100), or `None` where
+    /// they could not be one this module builds: a file named twice, a link
+    /// to a file that is not here, or an entry holding what its kind does
+    /// not have.
+    pub(crate) fn kept(entries: impl IntoIterator<Item = (FileId, Entry)>) -> Option<Self> {
+        let mut files = BTreeMap::new();
+        for (file, entry) in entries {
+            let shaped = match entry.kind {
+                Kind::Lines => entry.payload.is_none() && entry.target.is_none(),
+                Kind::Whole => entry.target.is_none(),
+                Kind::Link => entry.payload.is_none() && entry.target.is_some(),
+            };
+            if !shaped || (entry.size.is_some() && entry.payload.is_none()) {
+                return None;
+            }
+            if crate::format::check_path(&entry.path).is_err() {
+                return None;
+            }
+            if files.insert(file, entry).is_some() {
+                return None;
+            }
+        }
+        let held = |entry: &Entry| match &entry.target {
+            Some(LinkTarget::Reference(named)) => files.contains_key(named),
+            _ => true,
+        };
+        files.values().all(held).then_some(Self { files })
+    }
+
     /// Where a file sits, or `None` if it does not exist here.
     pub fn path(&self, file: &FileId) -> Option<&str> {
         self.files.get(file).map(|entry| entry.path.as_str())
@@ -849,6 +878,17 @@ fn report_paths(files: BTreeMap<FileId, Entry>, mut contested: Vec<TreeContest>)
     }
 }
 
+/// What [`stating_of`] is told of one revision: its parents, and the files
+/// whose content it states.
+pub(crate) struct Statement<'a> {
+    /// The revision this is.
+    pub revision: RevisionId,
+    /// What it was recorded against.
+    pub parents: &'a std::collections::BTreeSet<RevisionId>,
+    /// Every file an `edit` or a `text` line of it names.
+    pub files: Vec<FileId>,
+}
+
 /// Who states each file's content, over every revision handed in.
 ///
 /// Decision 0081. A file's content at a revision is what the nearest revision
@@ -857,13 +897,36 @@ fn report_paths(files: BTreeMap<FileId, Entry>, mut contested: Vec<TreeContest>)
 /// that answers it for every file and every revision: each revision that
 /// states a file's content, in causal order, with the ancestry that orders
 /// them.
-pub(crate) fn stating<'a>(
-    events: impl IntoIterator<Item = Event<'a>>,
-) -> Result<Stating, TreeError> {
-    let events: Vec<Event<'a>> = events.into_iter().collect();
-    let ancestors = ancestry(&events)?;
-
-    Ok(index_statements(&events, ancestors, None))
+///
+/// Told what each revision states rather than handed its document: the index
+/// holds nothing else of one, so a caller that read only those lines can
+/// have it built from them.
+pub(crate) fn stating_of(statements: Vec<Statement<'_>>) -> Result<Stating, TreeError> {
+    let ancestors = ancestry_of(
+        statements
+            .iter()
+            .map(|statement| (statement.revision, statement.parents))
+            .collect(),
+    )?;
+    let mut ids =
+        vec![RevisionId::from_bytes([0; crate::core::REVISION_ID_LEN]); ancestors.index.len()];
+    let mut stated: BTreeMap<FileId, Vec<usize>> = BTreeMap::new();
+    for statement in statements {
+        let at = ancestors.index[&statement.revision];
+        ids[at] = statement.revision;
+        for file in statement.files {
+            stated.entry(file).or_default().push(at);
+        }
+    }
+    for positions in stated.values_mut() {
+        positions.sort_unstable_by_key(|i| ancestors.ranks[*i]);
+        positions.dedup();
+    }
+    Ok(Stating {
+        ancestors,
+        ids,
+        stated,
+    })
 }
 
 /// A complete parent chain supplied in oldest-first order. Positions
@@ -921,7 +984,7 @@ fn index_statements(events: &[Event<'_>], ancestors: Ancestors, only: Option<Fil
 }
 
 /// Which revisions state each file's content, and the ancestry that orders
-/// them, over the revisions one [`stating`] was handed.
+/// them, over the revisions one [`stating_of`] was handed.
 pub(crate) struct Stating {
     ancestors: Ancestors,
     ids: Vec<RevisionId>,
@@ -1075,10 +1138,18 @@ impl Ancestors {
 /// A parent outside the set is one the caller did not supply — a store hands
 /// over a whole ancestry — so it is an undelivered ancestor rather than a root.
 fn ancestry(events: &[Event<'_>]) -> Result<Ancestors, TreeError> {
-    let held: BTreeMap<RevisionId, &RevisionDocument> = events
-        .iter()
-        .map(|event| (event.revision, event.document))
-        .collect();
+    ancestry_of(
+        events
+            .iter()
+            .map(|event| (event.revision, &event.document.parents))
+            .collect(),
+    )
+}
+
+/// [`ancestry`], from each revision's parents wherever they were read from.
+fn ancestry_of(
+    held: BTreeMap<RevisionId, &std::collections::BTreeSet<RevisionId>>,
+) -> Result<Ancestors, TreeError> {
     let index: BTreeMap<RevisionId, usize> = held
         .keys()
         .enumerate()
@@ -1088,9 +1159,9 @@ fn ancestry(events: &[Event<'_>]) -> Result<Ancestors, TreeError> {
     let mut parents: Vec<Vec<usize>> = Vec::with_capacity(held.len());
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); held.len()];
     let mut waiting: Vec<usize> = Vec::with_capacity(held.len());
-    for (at, (revision, document)) in held.iter().enumerate() {
-        let mut of = Vec::with_capacity(document.parents.len());
-        for parent in &document.parents {
+    for (at, (revision, stated)) in held.iter().enumerate() {
+        let mut of = Vec::with_capacity(stated.len());
+        for parent in stated.iter() {
             let found = index.get(parent).ok_or(TreeError::Undelivered {
                 parent: *parent,
                 named_by: *revision,
