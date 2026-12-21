@@ -1572,10 +1572,12 @@ fn a_file_where_another_needs_a_directory_yields_its_readable_name() {
          when 2026-08-20T09:14:02-06:00\n\
          add kkkkkkkkkkkkkkkkkkkkkkkk notes\n\
          add llllllllllllllllllllllll notes/photo.png\n\
-         bytes kkkkkkkkkkkkkkkkkkkkkkkk {short_id}\n\
-         bytes llllllllllllllllllllllll {long_id}\n\
+         bytes kkkkkkkkkkkkkkkkkkkkkkkk {short_id} {}\n\
+         bytes llllllllllllllllllllllll {long_id} {}\n\
          \n\
-         A file and a directory of one name\n"
+         A file and a directory of one name\n",
+        short.len(),
+        long.len(),
     );
     fs::write(
         store.join("revisions").join("hand-written.rev.txt"),

@@ -1107,6 +1107,14 @@ depend on each other in.
   index of the graph" and keeps its rule that a document edited by hand is
   read. `status` 65.4M to 40.5M, `names` 25.1M to 11.6M.
 
+- [0102 — A file of bytes always says how big it is](0102-a-file-of-bytes-always-says-how-big-it-is.md)
+  0083 kept the two-word `bytes` line readable for stores written before
+  it. Nothing outside this repository's tests holds one, and the absence
+  reached the tree, a squash and a merge taking a contested file. A `bytes`
+  line that stops at its digest is refused, a settled payload always has a
+  size, and `NotTaken::Unsized` is gone. Overturns 0083's "a line without
+  one is still a line".
+
 Not a decision, but the evaluation one of them rests on:
 [`docs/loro.md`](../loro.md) — the initial Loro evaluation, and the conditions
 that would reverse it.

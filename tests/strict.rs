@@ -411,6 +411,7 @@ fn about_a_value(kind: &ParseErrorKind) -> bool {
         | ParseErrorKind::MalformedFileId { .. }
         | ParseErrorKind::MalformedFileEntry { .. }
         | ParseErrorKind::MalformedSize { .. }
+        | ParseErrorKind::MissingSize
         | ParseErrorKind::UnknownMode { .. }
         | ParseErrorKind::FileStatedTwice { .. }
         | ParseErrorKind::ContradictoryFileFacts { .. }

@@ -152,6 +152,9 @@ pub enum ParseErrorKind {
         /// The value as spelled in the file.
         found: String,
     },
+    /// A `bytes` line stopped at its digest, and stated no size (decision
+    /// 0102).
+    MissingSize,
     /// A `bytes` line's size was not a number spelled the one way `write`
     /// spells it: decimal digits, no leading zero, within 64 bits.
     MalformedSize {
@@ -420,6 +423,12 @@ impl fmt::Display for ParseErrorKind {
                 ),
                 key => write!(f, "a revision states `{key}`; add the line"),
             },
+            MissingSize => write!(
+                f,
+                "`bytes` says how many bytes its payload holds, after the digest, \
+                 and this line stops at the digest; `wc -c` on the file prints the \
+                 number to add"
+            ),
             MalformedSize { found } => write!(
                 f,
                 "`bytes` says how many bytes its payload holds, and `{found}` is \

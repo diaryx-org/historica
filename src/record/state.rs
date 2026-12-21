@@ -57,8 +57,8 @@ pub enum StatedContent {
     Whole {
         /// The payload's digest.
         payload: RevisionId,
-        /// How many bytes it holds, where that is known (0083).
-        size: Option<u64>,
+        /// How many bytes it holds (0083).
+        size: u64,
     },
     /// A link.
     Link(LinkTarget),

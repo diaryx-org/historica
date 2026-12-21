@@ -91,8 +91,9 @@ in this order, and repeated ones are sorted by the value that follows them:
   bytes <file ID> <digest> <size>
                                   the payload that is a file's whole content,
                                   which has no lines and never merges, and how
-                                  many bytes it holds. A line written before
-                                  sizes were stops at the digest.
+                                  many bytes it holds: what `wc -c` prints for
+                                  it, in decimal with no leading zero. A line
+                                  that stops at the digest is refused.
   link <file ID> <target>         where a link points, stated by the revision
                                   that adds it — where `text` or `bytes` would
                                   have stated content — and restated by any

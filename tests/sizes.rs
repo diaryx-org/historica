@@ -6,7 +6,7 @@
 //! fact such a copy most often needs next, and the claim under test is that it
 //! is always the size of the bytes the digest beside it names: counted by
 //! `record` in the read that took the digest, kept by the tree, restated by a
-//! squash, absent rather than guessed for a line written before it, and held
+//! squash, required of every line (decision 0102), and held
 //! to by `check` wherever the bytes are here to count.
 
 use std::collections::BTreeSet;
@@ -122,16 +122,33 @@ fn a_recorded_photograph_states_its_size_beside_its_digest() {
 }
 
 #[test]
-fn a_store_written_before_sizes_reads_as_it_did_and_knows_none() {
-    // The corpus `tests/whole.rs` reads was written before decision 0083, so
-    // its `bytes` lines are two words long. They still parse, still build a
-    // tree, and the tree says it does not know rather than inventing a size.
+fn a_line_that_stops_at_its_digest_is_refused() {
+    // Decision 0102: the size is part of the line. A `bytes` line two words
+    // long was what releases before 0083 wrote, and no document states one.
+    let photo = "swtlmnkqvzyrxopwstlnmkqv";
+    let payload = "1e4e224e93380a25d4cd1be85d35db37f4064be4388822eba250894c6d6daa0d";
+    let document = format!(
+        "historica\nchange qpvuntsmwlrkzxonmvtplsyq\n\
+         author {AUTHOR}\nwhen 2025-08-19T00:47:11-06:00\n\
+         move {photo} photo.png\nbytes {photo} {payload}\n\nm"
+    );
+    let refused = RevisionDocument::parse(document.as_bytes()).expect_err("no size");
+    assert!(
+        matches!(&refused.kind, ParseErrorKind::MissingSize),
+        "{refused}"
+    );
+    assert_eq!(refused.line, 6, "at the line that states the payload");
+
+    // The corpus `tests/whole.rs` reads states a size on each, and writes
+    // back byte for byte.
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/whole");
     let crop = fs::read(corpus.join("revisions/02-crop.rev.txt")).expect("the revision");
-    let document = RevisionDocument::parse(&crop).expect("a two-word `bytes` line reads");
-    assert!(!document.bytes.is_empty());
-    assert!(document.sizes.is_empty());
-    assert_eq!(document.write(), crop, "and writes back byte for byte");
+    let parsed = RevisionDocument::parse(&crop).expect("the corpus reads");
+    assert_eq!(
+        parsed.sizes.keys().collect::<Vec<_>>(),
+        parsed.bytes.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(parsed.write(), crop);
 }
 
 #[test]

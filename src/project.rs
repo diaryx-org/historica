@@ -512,11 +512,8 @@ fn held_at_bases<G: Filesystem, D: Cache, E>(
         };
         let held = match entry.kind {
             Kind::Lines => StatedContent::Lines(target.content(base, shown_as)?),
-            Kind::Whole => match entry.payload {
-                Some(payload) => StatedContent::Whole {
-                    payload,
-                    size: entry.size,
-                },
+            Kind::Whole => match entry.payload.zip(entry.size) {
+                Some((payload, size)) => StatedContent::Whole { payload, size },
                 None => return Ok(None),
             },
             Kind::Link => match &entry.target {
@@ -786,15 +783,16 @@ where
                     });
                 }
                 (Kind::Whole, Shown::Whole) => {
-                    let payload = entry.payload.ok_or(ProjectError::Undecided {
-                        revision,
-                        file: *file,
-                    })?;
+                    let (payload, size) =
+                        entry
+                            .payload
+                            .zip(entry.size)
+                            .ok_or(ProjectError::Undecided {
+                                revision,
+                                file: *file,
+                            })?;
                     bytes.push(payload);
-                    StatedContent::Whole {
-                        payload,
-                        size: entry.size,
-                    }
+                    StatedContent::Whole { payload, size }
                 }
                 (Kind::Link, Shown::Whole) => match entry.target.as_ref() {
                     // A link to a file that is not shown would name a file

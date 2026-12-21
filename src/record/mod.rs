@@ -57,8 +57,7 @@ pub enum Change {
     Resolution(ResolutionDocument),
     /// The lines a file is created with, which `text` names.
     Created(Vec<u8>),
-    /// A file's whole content, which `bytes` names — by digest, and by size
-    /// where the size is known.
+    /// A file's whole content, which `bytes` names — by digest and by size.
     ///
     /// Decision 0067: the payload is named rather than carried, because a
     /// survey of a folder of photographs would otherwise hold every one of
@@ -69,14 +68,13 @@ pub enum Change {
     /// about to be named.
     ///
     /// Decision 0083: the size is counted in the read that took the digest,
-    /// so `record` always knows it. `None` is a file of bytes stated from a
-    /// tree whose own `bytes` line predates sizes, which `squash` restates as
-    /// it found it.
+    /// so `record` always knows it, and a squash restates the one the tip's
+    /// tree states, which every `bytes` line gives (decision 0102).
     Whole {
         /// The payload's digest.
         payload: RevisionId,
         /// How many bytes it holds.
-        size: Option<u64>,
+        size: u64,
     },
 }
 
@@ -931,7 +929,7 @@ fn survey_laid<F: Filesystem, C: Cache>(
                     path.clone(),
                     Change::Whole {
                         payload: found,
-                        size: Some(size),
+                        size,
                     },
                 );
                 continue;
@@ -990,7 +988,7 @@ fn survey_laid<F: Filesystem, C: Cache>(
                 path.clone(),
                 Change::Whole {
                     payload: found,
-                    size: Some(size),
+                    size,
                 },
             );
             continue;
@@ -1539,15 +1537,9 @@ fn take<F: Filesystem, C: Cache>(
         let stated = store.tree(parent)?.entry(&file).cloned();
         let Some((payload, size)) = stated
             .filter(|entry| entry.kind == Kind::Whole)
-            .and_then(|entry| Some((entry.payload?, entry.size)))
+            .and_then(|entry| entry.payload.zip(entry.size))
         else {
             return refuse(NotTaken::NotContested);
-        };
-        // A recorder holding the bytes counts them and writes a size. One
-        // stated before sizes were (0083) gives nothing to write here, and a
-        // revision without the line would not be that recorder's revision.
-        let Some(size) = size else {
-            return refuse(NotTaken::Unsized);
         };
         if working.holds(path) {
             match surveyed.edited.get(path) {
@@ -1563,13 +1555,9 @@ fn take<F: Filesystem, C: Cache>(
         // The survey read the folder's silence as dropping the file, which
         // is what `--accept` alone would do. Taken, it is stated instead.
         surveyed.dropped.remove(&file);
-        surveyed.edited.insert(
-            path.clone(),
-            Change::Whole {
-                payload,
-                size: Some(size),
-            },
-        );
+        surveyed
+            .edited
+            .insert(path.clone(), Change::Whole { payload, size });
     }
     Ok(())
 }
@@ -2399,7 +2387,7 @@ struct Content {
     text: BTreeMap<FileId, RevisionId>,
     /// The payload each whole file names, which `bytes` spells.
     bytes: BTreeMap<FileId, RevisionId>,
-    /// How big each of those payloads is, where that is known (0083).
+    /// How big each of those payloads is (0083).
     sizes: BTreeMap<FileId, u64>,
     /// What is to be filed under the revision's directory, with its path.
     filings: Vec<naming::Filing>,
@@ -2426,9 +2414,7 @@ fn content_of(plan: &Plan) -> Content {
             Change::Operations(_) | Change::Resolution(_) => content.edited.insert(*file, held_id),
             Change::Created(_) => content.text.insert(*file, held_id),
             Change::Whole { size, .. } => {
-                if let Some(size) = size {
-                    content.sizes.insert(*file, *size);
-                }
+                content.sizes.insert(*file, *size);
                 content.bytes.insert(*file, held_id)
             }
         };
@@ -2543,9 +2529,6 @@ pub enum NotTaken {
     NotContested,
     /// The folder holds the path, and holds other bytes there.
     FolderDisagrees,
-    /// The parent's statement gives no size (decision 0083), so a recorder
-    /// holding the bytes would write a line this one cannot.
-    Unsized,
     /// The bytes were forgotten (decision 0014), and nothing holds them.
     Forgotten,
 }
@@ -3114,11 +3097,6 @@ impl fmt::Display for RecordError {
                 NotTaken::FolderDisagrees => write!(
                     f,
                     "the folder holds other bytes at `{path}` than the version to be taken"
-                ),
-                NotTaken::Unsized => write!(
-                    f,
-                    "the version of `{path}` to be taken was stated without a size, so only \
-                     a folder holding its bytes can state it again"
                 ),
                 NotTaken::Forgotten => write!(
                     f,

@@ -667,14 +667,16 @@ pub struct RevisionDocument {
     /// Decisions 0008 and 0017: such a file never merges, and two concurrent
     /// `bytes` lines for one file are a divergence to report.
     pub bytes: BTreeMap<FileId, RevisionId>,
-    /// How many bytes each payload `bytes` names holds, where the line says.
+    /// How many bytes each payload `bytes` names holds.
     ///
     /// Decision 0083: the third word of a `bytes` line, so that a copy which
     /// holds the history of a photograph without the photograph can still say
-    /// how big it is. Every key is a key of [`bytes`](Self::bytes) — the size
-    /// is written on that file's line and nowhere else, so a size for a file
-    /// this revision states no payload for is not written at all. Absent for
-    /// every line written before the size was, and for those only.
+    /// how big it is. Decision 0102: every line states one, so the keys here
+    /// are the keys of [`bytes`](Self::bytes) in every document that parsed.
+    /// The size is written on that file's line and nowhere else, so a size
+    /// for a file this revision states no payload for is not written at all,
+    /// and a payload given no size here is written as a line no reader
+    /// accepts.
     pub sizes: BTreeMap<FileId, u64>,
     /// What each link this revision states points at.
     ///
@@ -1194,15 +1196,18 @@ impl<'a> Parser<'a> {
                     };
                     let (file, named) = split_entry(value, at, key)?;
                     let file = parse_file_id(file, at)?;
-                    // Decision 0083: a payload stated whole may say how big it
-                    // is, as a third word. Only `bytes` has one; on `edit` and
+                    // Decisions 0083 and 0102: a payload stated whole says how
+                    // big it is, as a third word, and a `bytes` line without
+                    // one is refused. Only `bytes` has one; on `edit` and
                     // `text` a second space is a malformed digest, as it was.
-                    let named = match named.split_once(' ') {
-                        Some((named, size)) if this_rank == BYTES_RANK => {
-                            sizes.insert(file, parse_size(size, at)?);
-                            named
-                        }
-                        _ => named,
+                    let named = if this_rank == BYTES_RANK {
+                        let Some((named, size)) = named.split_once(' ') else {
+                            return Err(ParseError::new(at, ParseErrorKind::MissingSize));
+                        };
+                        sizes.insert(file, parse_size(size, at)?);
+                        named
+                    } else {
+                        named
                     };
                     let named = parse_digest(named, at, key)?;
                     let into = match this_rank {
@@ -2121,7 +2126,7 @@ mod tests {
         let edited = format!("edit {FILE} {A}");
 
         let text = format!("text {FILE} {A}");
-        let bytes = format!("bytes {FILE} {A}");
+        let bytes = format!("bytes {FILE} {A} 7");
 
         // Creating a file with content, and moving one while editing it, are
         // the ordinary combinations. Decision 0017: a creation states its

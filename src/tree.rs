@@ -75,10 +75,9 @@ pub struct Entry {
     pub payload: Option<RevisionId>,
     /// How many bytes that payload holds, as the line stating it says.
     ///
-    /// Decision 0083. `None` wherever [`Entry::payload`] is, and also for a
-    /// payload stated by a `bytes` line written before sizes were — so a
-    /// reader that wants a size for such a file asks the bytes, where it
-    /// holds them, and has no answer where it does not.
+    /// Decisions 0083 and 0102. `None` exactly where [`Entry::payload`] is:
+    /// every `bytes` line states a size, so a payload the tree settles on has
+    /// one.
     pub size: Option<u64>,
     /// What a link points at, per decision 0040.
     ///
@@ -121,7 +120,7 @@ impl Tree {
                 Kind::Whole => entry.target.is_none(),
                 Kind::Link => entry.payload.is_none() && entry.target.is_some(),
             };
-            if !shaped || (entry.size.is_some() && entry.payload.is_none()) {
+            if !shaped || entry.size.is_some() != entry.payload.is_some() {
                 return None;
             }
             if crate::format::check_path(&entry.path).is_err() {
@@ -360,8 +359,6 @@ impl Tree {
                 }
                 Some(entry) => {
                     entry.payload = Some(*payload);
-                    // A line without a size says nothing about the new
-                    // payload's, whatever the old one's was.
                     entry.size = revision.sizes.get(file).copied();
                 }
                 None => {
