@@ -1717,16 +1717,16 @@ mod tests {
     #[cfg(all(unix, feature = "disk"))]
     #[test]
     fn executable_uses_the_mode_from_the_walk() {
-        use std::os::unix::fs::PermissionsExt as _;
         let root = std::env::temp_dir().join(format!("historica-mode-{}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
+        Disk.create_directory(&root).unwrap();
         let file = root.join("script");
-        std::fs::write(&file, b"run").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Disk.write(&file, b"run").unwrap();
+        Disk.set_executable(&file, true).unwrap();
         let before = Working::read_on(&Disk, &root, &skipped("")).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        Disk.set_executable(&file, false).unwrap();
         let after = Working::read(&root, &skipped("")).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        Disk.remove_file(&file).unwrap();
+        Disk.remove_directory(&root).unwrap();
         assert_eq!(before.executable("script").unwrap(), Some(true));
         assert_eq!(after.executable("script").unwrap(), Some(false));
     }

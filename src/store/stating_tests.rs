@@ -272,15 +272,15 @@ fn a_keep_into_a_payload_does_not_read_every_document() {
 fn a_single_head_reuses_its_tree_and_a_new_revision_invalidates_it() {
     let folder = Scratch::new("resolved");
     let mut store = Store::init(folder.join("history")).unwrap();
-    std::fs::write(folder.join("one"), "first\n").unwrap();
-    std::fs::write(folder.join("two"), "second\n").unwrap();
+    Disk.write(&folder.join("one"), b"first\n").unwrap();
+    Disk.write(&folder.join("two"), b"second\n").unwrap();
     let root = recorded(&mut store, &folder, vec![], "root");
     let first = store.resolved_tree(&[root]).unwrap();
     assert!(std::sync::Arc::ptr_eq(
         &first,
         &store.resolved_tree(&[root]).unwrap()
     ));
-    std::fs::write(folder.join("one"), "changed\n").unwrap();
+    Disk.write(&folder.join("one"), b"changed\n").unwrap();
     let next = recorded(&mut store, &folder, vec![root], "edit");
     assert!(store.resolved.borrow().is_none());
     assert_eq!(
@@ -305,8 +305,8 @@ fn batch_hashing_preserves_order_and_reports_errors_in_place() {
     let small = folder.join("small");
     let large = folder.join("large");
     let missing = folder.join("absent");
-    std::fs::write(&small, b"small").unwrap();
-    std::fs::write(&large, vec![42; 131073]).unwrap();
+    Disk.write(&small, b"small").unwrap();
+    Disk.write(&large, &[42; 131073]).unwrap();
     let mut paths = vec![small.as_path(); 260];
     paths[67] = &large;
     paths[140] = &missing;
@@ -336,10 +336,11 @@ fn filed_holding(root: &Path, content: &[u8]) -> PathBuf {
 fn a_payload_is_placed_where_its_writer_filed_it() {
     let folder = Scratch::new("hinted");
     let mut store = Store::init(folder.join("history")).unwrap();
-    std::fs::write(folder.join("one.md"), "one\n").unwrap();
-    std::fs::write(folder.join("two.md"), "two\n").unwrap();
-    std::fs::create_dir(folder.join("deep")).unwrap();
-    std::fs::write(folder.join("deep/three.md"), "three\n").unwrap();
+    Disk.write(&folder.join("one.md"), b"one\n").unwrap();
+    Disk.write(&folder.join("two.md"), b"two\n").unwrap();
+    Disk.create_directory(&folder.join("deep")).unwrap();
+    Disk.write(&folder.join("deep/three.md"), b"three\n")
+        .unwrap();
     recorded(&mut store, &folder, vec![], "root");
     let head = *store.history().tips().iter().next().expect("a head");
     let file_one = store
@@ -367,7 +368,7 @@ fn a_payload_is_placed_where_its_writer_filed_it() {
 
     // Other bytes at a hinted path are placed by the name and refused by the
     // hash. `check`'s store reads the file and never places them.
-    std::fs::write(&at_one, "not one\n").unwrap();
+    Disk.write(&at_one, b"not one\n").unwrap();
     let store = Store::open(&root).unwrap();
     assert!(store.catalogue().unwrap().at(&one).is_some());
     assert_eq!(store.payload(&one).unwrap(), None);
@@ -380,7 +381,7 @@ fn a_payload_is_placed_where_its_writer_filed_it() {
     // The bytes filed somewhere no hint names are found by hashing, and take
     // the entry from the path that only claimed them.
     let moved = root.join(super::OPERATIONS_DIR).join("zz elsewhere");
-    std::fs::write(&moved, "one\n").unwrap();
+    Disk.write(&moved, b"one\n").unwrap();
     let store = Store::open(&root).unwrap();
     assert_eq!(
         root.join(store.catalogue().unwrap().at(&one).unwrap().path),
@@ -408,7 +409,8 @@ fn a_stand_in_beside_a_payload_is_found_in_a_listed_directory() {
     let mut store = Store::init(folder.join("history")).unwrap();
     let names: Vec<String> = (0..8).map(|at| format!("f{at}.md")).collect();
     for name in &names {
-        std::fs::write(folder.join(name), format!("{name}\n")).unwrap();
+        Disk.write(&folder.join(name), format!("{name}\n").as_bytes())
+            .unwrap();
     }
     recorded(&mut store, &folder, vec![], "root");
     let root = store.root().to_path_buf();
@@ -424,7 +426,7 @@ fn a_stand_in_beside_a_payload_is_found_in_a_listed_directory() {
     };
     // One a sync brought, beside the last payload asked about.
     let (forgotten, beside) = stand_in("f7.md");
-    std::fs::write(&beside, forgotten.write()).unwrap();
+    Disk.write(&beside, &forgotten.write()).unwrap();
 
     let mut store = Store::open(&root).unwrap();
     for name in &names[..7] {
