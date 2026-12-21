@@ -3,11 +3,16 @@
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Run `historica-git write --wrote -` in an empty directory, with `input` on
-/// standard input.
+/// standard input. The directory is this call's own: tests run at once, and
+/// one that shared it would have it removed from under it.
 fn run(input: &str) -> Output {
-    let nowhere = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("run-cli");
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    let nowhere =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("run-cli-{call}"));
     let _ = std::fs::remove_dir_all(&nowhere);
     std::fs::create_dir_all(&nowhere).expect("a scratch directory");
     let mut child = Command::new(env!("CARGO_BIN_EXE_historica-git"))
@@ -63,15 +68,25 @@ fn run_through(name: &str, exit: u8, arguments: &[&str]) -> (Output, String) {
     std::fs::create_dir_all(&at).expect("a scratch directory");
     let stand_in = at.join("stand-in");
     let asked = at.join("asked");
+    let written = at.join("stand-in.sh");
     std::fs::write(
-        &stand_in,
+        &written,
         format!(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf 'historica-wrote-1\\n'\nexit {exit}\n",
             asked.display()
         ),
     )
     .expect("a script");
-    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).expect("a mode");
+    std::fs::set_permissions(&written, std::fs::Permissions::from_mode(0o755)).expect("a mode");
+    // What is run is a copy another process made. A file this one has written
+    // can still be open for writing in a child a test beside this one is
+    // starting, and Linux refuses to run it while it is.
+    let copied = Command::new("cp")
+        .arg("-p")
+        .args([&written, &stand_in])
+        .status()
+        .expect("cp runs");
+    assert!(copied.success(), "a copy of the script");
     let out = Command::new(env!("CARGO_BIN_EXE_historica-git"))
         .arg("run")
         .args(arguments)
