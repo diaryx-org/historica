@@ -77,7 +77,7 @@ function timeBar(app: App, route: Route & { view: "files" }): HTMLElement {
   }
   select.addEventListener("change", () => app.go({ ...route, at: select.value }));
 
-  const latest = app.graph.revisions.find((revision) => revision.head)?.id;
+  const latest = app.front;
   const bar = element("div", { class: "timebar" }, element("span", { class: "quiet" }, "As of"), select);
   if (latest && latest !== route.at) {
     bar.append(

@@ -194,7 +194,7 @@ fn a_file_keeps_its_history_through_a_move() {
     let history = view.file_history(notes).unwrap();
     let seen: Vec<(String, &str, Option<&str>)> = history
         .iter()
-        .map(|v| (v.revision.clone(), v.kind, v.path.as_deref()))
+        .map(|v| (v.revision.clone(), &*v.kind, v.path.as_deref()))
         .collect();
     assert_eq!(
         seen,
@@ -376,7 +376,7 @@ fn a_retargeted_link_is_a_change_of_its_revision() {
     let files: Vec<_> = detail
         .files
         .iter()
-        .map(|change| (change.to.as_deref(), change.kind, change.hunks.is_none()))
+        .map(|change| (change.to.as_deref(), &*change.kind, change.hunks.is_none()))
         .collect();
     assert_eq!(files, [(Some("current"), "edited", true)]);
 
@@ -386,8 +386,11 @@ fn a_retargeted_link_is_a_change_of_its_revision() {
         .unwrap()
         .files
         .into_iter()
-        .map(|change| (change.to, change.kind, change.hunks.is_none()))
+        .map(|change| (change.to, change.kind.into_owned(), change.hunks.is_none()))
         .filter(|(to, ..)| to.as_deref() == Some("current"))
         .collect();
-    assert_eq!(added, [(Some("current".to_owned()), "added", true)]);
+    assert_eq!(
+        added,
+        [(Some("current".to_owned()), "added".to_owned(), true)]
+    );
 }

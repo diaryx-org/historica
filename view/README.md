@@ -11,9 +11,12 @@ repository, and the page a published one is read through.
   through its moves, and picking one moves the whole folder to that moment.
 - **History** is the revision graph with its heads and bookmarks, and what
   each revision did to each file, with the open proposals above it. A
-  proposal is a shared bookmark `changes/<id>` that the accepted line does not
-  reach: what the other shared bookmarks reach, or the heads where there are
-  none. Its page lists its revisions and every
+  proposal is a change set nobody has accepted or declined
+  ([decision 0091](../docs/decisions/0091-a-change-set.md)), or a shared
+  bookmark `changes/<id>` that the accepted line does not reach: what the
+  other shared bookmarks reach, or the heads where there are none. The page
+  opens at the accepted line, never at a proposal's tip. A proposal's page lists its
+  revisions and every
   [historica-minisign](../minisign) claim
   over its tip, each signature checked in the page. A key is named only where
   the trust kept in the reader's own copy, `history/trust/`, names it; a
@@ -29,7 +32,8 @@ fork shares, and `historica:<root>/<file>` for a file in it, by the
 identifier the file keeps through every move. `src/target.rs` argues which
 root names a store that holds several.
 
-A proposal's title is a convention, not anything historica defines: the
+A change set's title is its opening revision's. A `changes/` proposal's is a
+convention, not anything historica defines: the
 `diaryx.change-set` header on its first revision where that says more than
 the bookmark's `<id>`, and otherwise the first line of that revision's
 message.

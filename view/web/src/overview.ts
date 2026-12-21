@@ -60,7 +60,7 @@ export function showOverview(app: App, route: Route & { view: "overview" }) {
     return;
   }
   const revision = app.byId.get(route.at)!;
-  const latest = app.graph.revisions.find((each) => each.head)?.id;
+  const latest = app.front;
 
   const heading = element("h2", { class: "repository" }, overview.title ?? app.origin.slug ?? "Repository");
   const facts = element("p", { class: "facts" });

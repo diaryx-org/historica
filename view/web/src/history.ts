@@ -34,7 +34,7 @@ function proposalList(app: App, offered: Map<string, HTMLElement>): HTMLElement 
       element(
         "div",
         { class: "quiet proposal-meta" },
-        [count(proposal.revisions.length, "revision"), approvals ? count(approvals, "approval") : "no approvals"].join(" · "),
+        [...(proposal.state ? [standing(proposal)] : []), count(proposal.revisions.length, "revision"), approvals ? count(approvals, "approval") : "no approvals"].join(" · "),
       ),
     );
     item.addEventListener("click", () => app.go({ view: "history", id: proposal.tip, proposal: proposal.name }));
@@ -43,6 +43,9 @@ function proposalList(app: App, offered: Map<string, HTMLElement>): HTMLElement 
   }
   return element("div", { class: "offered" }, element("h3", {}, count(open.length, "open proposal")), list);
 }
+
+/// Where a change set stands, in words.
+const standing = (proposal: Proposal) => (proposal.stale ? "submitted, and added to since" : (proposal.state ?? ""));
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
@@ -264,6 +267,7 @@ function proposalDetail(app: App, proposal: Proposal): HTMLElement[] {
     element("dd", {}, element("code", {}, proposal.name)),
     element("dt", {}, "tip"),
     element("dd", {}, to(proposal.tip)),
+    ...(proposal.base ? [element("dt", {}, "against"), element("dd", {}, to(proposal.base))] : []),
   );
   const approvals = proposal.approvals.length
     ? element("ul", { class: "approvals" }, ...proposal.approvals.map(approval))
@@ -285,7 +289,14 @@ function proposalDetail(app: App, proposal: Proposal): HTMLElement[] {
   }
   return [
     element("h2", {}, proposal.title),
-    element("p", { class: "quiet" }, "A proposal: a shared bookmark under changes/ that the accepted line does not reach yet."),
+    element(
+      "p",
+      { class: "quiet" },
+      proposal.state
+        ? `A change set, ${standing(proposal)}: a line of work waiting to be accepted or declined.`
+        : "A proposal: a shared bookmark under changes/ that the accepted line does not reach yet.",
+    ),
+    ...(proposal.description ? [element("pre", { class: "message" }, proposal.description)] : []),
     facts,
     element("h3", {}, "Approvals"),
     approvals,
@@ -294,7 +305,7 @@ function proposalDetail(app: App, proposal: Proposal): HTMLElement[] {
       { class: "quiet small" },
       "Each claim is a historica-minisign claim over the tip, its signature checked here. Who a key speaks for comes only from the trust this copy of the store keeps, never from the copy itself.",
     ),
-    element("h3", {}, `${count(proposal.revisions.length, "revision")} not on the accepted line`),
+    element("h3", {}, `${count(proposal.revisions.length, proposal.state ? "step" : "revision")} not on the accepted line`),
     revisions,
   ];
 }

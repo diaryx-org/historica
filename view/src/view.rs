@@ -3,6 +3,7 @@
 //! Every answer is a plain serialisable value, so the wasm layer is only a
 //! spelling of these and `cargo test` can ask everything the page can.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -11,13 +12,17 @@ use historica::format::{LinkTarget, Mode, RevisionDocument};
 use historica::merge::Contest;
 use historica::store::{Content, Name, Store};
 use historica::tree::{Kind, Tree};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use similar::{ChangeTag, TextDiff};
 
 use crate::memory::Memory;
 
 /// Where the store sits in the in-memory folder.
 pub const ROOT: &str = "/store";
+
+/// One of a fixed few words, such as a kind of change: written here as a
+/// literal, and read back from JSON as text by a host that is sent one.
+pub type Word = Cow<'static, str>;
 
 /// Lines either side of a change that a hunk keeps.
 const CONTEXT: usize = 3;
@@ -30,7 +35,7 @@ pub struct View {
 }
 
 /// Every revision and name, in the order the page draws them.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Graph {
     /// Newest first, and every revision above each of its parents.
     pub revisions: Vec<RevisionSummary>,
@@ -39,7 +44,7 @@ pub struct Graph {
 }
 
 /// One revision, as the graph shows it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RevisionSummary {
     pub id: String,
     pub change: String,
@@ -56,17 +61,17 @@ pub struct RevisionSummary {
 }
 
 /// One bookmark, and the revision it resolves to where it resolves to one.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NameSummary {
     pub name: String,
-    pub kind: &'static str,
+    pub kind: Word,
     pub target: String,
     pub private: bool,
     pub revision: Option<String>,
 }
 
 /// What one revision did to each file it touched.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RevisionDetail {
     pub id: String,
     /// What the comparison was made against; `None` for a root.
@@ -75,19 +80,19 @@ pub struct RevisionDetail {
 }
 
 /// One file's change.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FileChange {
     pub file: String,
     pub from: Option<String>,
     pub to: Option<String>,
-    pub kind: &'static str,
+    pub kind: Word,
     /// `None` where either side is not lines.
     pub hunks: Option<Vec<Hunk>>,
-    pub mode: Option<(&'static str, &'static str)>,
+    pub mode: Option<(Word, Word)>,
 }
 
 /// A run of lines around a change.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Hunk {
     pub old_start: usize,
     pub new_start: usize,
@@ -95,14 +100,14 @@ pub struct Hunk {
 }
 
 /// One line of a hunk: `' '`, `'-'` or `'+'`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Line {
     pub sign: char,
     pub text: String,
 }
 
 /// How a merge's parents came together, file by file.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MergeDetail {
     pub id: String,
     pub parents: Vec<String>,
@@ -111,7 +116,7 @@ pub struct MergeDetail {
 }
 
 /// One file the parents met in.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MergeFile {
     pub file: String,
     pub path: String,
@@ -125,7 +130,7 @@ pub struct MergeFile {
 }
 
 /// One line of an automatic merge.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MergeLine {
     pub text: String,
     /// The revision that wrote it.
@@ -136,49 +141,49 @@ pub struct MergeLine {
 }
 
 /// One region where concurrent revisions met.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContestSummary {
     pub at: usize,
     /// Zero for a removal that met writing beside it.
     pub len: usize,
     /// `insertion`, `deletion` or `terminator`.
-    pub kind: &'static str,
+    pub kind: Word,
     pub revisions: Vec<String>,
 }
 
 /// One file in a folder.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TreeFile {
     pub file: String,
     pub path: String,
     /// `lines`, `bytes` or `link`.
-    pub kind: &'static str,
+    pub kind: Word,
     pub size: Option<u64>,
 }
 
 /// A revision that names a file, and what it did to it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Version {
     pub revision: String,
     /// `added`, `edited`, `moved`, `mode` or `dropped`.
-    pub kind: &'static str,
+    pub kind: Word,
     /// Where the file was after it, or before it for a drop.
     pub path: Option<String>,
 }
 
 /// A revision that names files in a folder.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FolderVersion {
     pub revision: String,
     pub files: usize,
 }
 
 /// One file as a revision has it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FileAt {
     pub file: String,
     pub path: String,
-    pub kind: &'static str,
+    pub kind: Word,
     /// The content, for a file of lines.
     pub text: Option<String>,
     pub size: Option<u64>,
@@ -280,7 +285,7 @@ impl View {
                 };
                 NameSummary {
                     name: name.clone(),
-                    kind,
+                    kind: kind.into(),
                     target,
                     private: bookmark.private,
                     revision,
@@ -318,6 +323,19 @@ impl View {
         for file in files {
             let was = before.entry(&file);
             let now = after.entry(&file);
+            // historica's decision 0081: a file of lines one revision states
+            // for both sides is the same file on both, and at one path with
+            // one mode there is nothing to show and nothing to replay. Most
+            // files of most revisions are this.
+            if let (Some(parent), Some(was), Some(now)) = (against, was, now)
+                && was.kind == Kind::Lines
+                && now.kind == Kind::Lines
+                && was.path == now.path
+                && was.mode == now.mode
+                && self.store.stated_alike(&parent, &id, &file)
+            {
+                continue;
+            }
             let old = match (against, was) {
                 (Some(parent), Some(entry)) => self.text(&before, parent, &file, entry.kind)?,
                 _ => Side::Absent,
@@ -351,9 +369,9 @@ impl View {
                 file: file.to_string(),
                 from: was.map(|entry| entry.path.clone()),
                 to: now.map(|entry| entry.path.clone()),
-                kind,
+                kind: kind.into(),
                 hunks,
-                mode,
+                mode: mode.map(|(was, now)| (was.into(), now.into())),
             });
         }
         // By where the file ends up, so a revision reads like a folder.
@@ -448,7 +466,8 @@ impl View {
                             Contest::Insertion => "insertion",
                             Contest::Deletion => "deletion",
                             Contest::Terminator => "terminator",
-                        },
+                        }
+                        .into(),
                         revisions: contest.revisions.iter().map(ToString::to_string).collect(),
                     })
                     .collect(),
@@ -472,7 +491,7 @@ impl View {
             .map(|(file, entry)| TreeFile {
                 file: file.to_string(),
                 path: entry.path.clone(),
-                kind: kind_name(entry.kind),
+                kind: kind_name(entry.kind).into(),
                 size: entry.size,
             })
             .collect();
@@ -501,7 +520,7 @@ impl View {
                     .cloned();
                 versions.push(Version {
                     revision: id.to_string(),
-                    kind,
+                    kind: kind.into(),
                     path,
                 });
             }
@@ -564,7 +583,7 @@ impl View {
         let mut shown = FileAt {
             file: file.to_string(),
             path: entry.path.clone(),
-            kind: kind_name(entry.kind),
+            kind: kind_name(entry.kind).into(),
             text: None,
             size: entry.size,
             target: None,

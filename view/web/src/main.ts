@@ -27,7 +27,7 @@ async function main() {
     ...graph.names.map((name) => element("span", { class: "name", title: `${name.kind} ${name.target}` }, name.name)),
   );
 
-  const newest = graph.revisions.find((revision) => revision.head)?.id ?? graph.revisions[0]?.id ?? "";
+  const newest = viewer.front() ?? "";
   let route: Route = { view: "overview", at: newest };
   // Where each view was last, so switching tabs returns there.
   const last: Record<Route["view"], Route> = {
@@ -52,6 +52,7 @@ async function main() {
     viewer,
     origin,
     graph,
+    front: newest,
     byId: new Map(graph.revisions.map((revision) => [revision.id, revision])),
     left,
     right,

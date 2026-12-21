@@ -103,6 +103,12 @@ impl Viewer {
         json(&self.view.graph())
     }
 
+    /// The revision to show when the page's address names none, or
+    /// `undefined` for a store with no revisions.
+    pub fn front(&self) -> Result<Option<String>, JsError> {
+        self.view.front().map_err(fail)
+    }
+
     /// What one revision did to each file, against `against` or else its
     /// first parent, as JSON.
     pub fn revision(&self, id: &str, against: Option<String>) -> Result<String, JsError> {

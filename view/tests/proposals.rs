@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use historica::change_set::{self, Declining, Proposing};
 use historica::core::RevisionId;
 use historica::record::{Clock as _, Platform, Recording, Restriction, record};
 use historica::store::{Bookmark, Name, Store};
@@ -230,4 +231,105 @@ fn without_another_bookmark_the_heads_are_the_accepted_line() {
     assert_eq!(proposals[0].title, "Have an idea");
     assert_eq!(proposals[0].revisions, [idea.to_string()]);
     let _ = onward;
+}
+
+/// What `historica change-set` writes: an opening, its steps, and the names.
+fn propose(store: &mut Store, on: RevisionId, message: &str) -> historica::core::ChangeId {
+    change_set::propose(
+        store,
+        &Proposing {
+            on: vec![on],
+            author: AUTHOR.to_owned(),
+            when: Platform.now().expect("a clock"),
+            message: message.to_owned(),
+            extensions: Default::default(),
+        },
+        &mut Platform,
+    )
+    .expect("proposed")
+    .id
+}
+
+#[test]
+fn a_change_set_is_a_proposal_until_it_is_decided() {
+    let base = scratch("change-sets").join("repo");
+    let mut store = Store::init(base.join("history")).expect("a store");
+    write(&base, "README.md", "# Example\n");
+    let begin = record_on(&base, &mut store, &[], "Begin", &[]);
+    bookmark(&mut store, "main", begin, false);
+
+    let id = propose(
+        &mut store,
+        begin,
+        "Tidy the reading list\n\nIt has grown.\n",
+    );
+    let opening = store.change_set(&id).unwrap().opening;
+    write(&base, "LIST.md", "# One\n");
+    let one = record_on(&base, &mut store, &[opening], "One list", &[]);
+    write(&base, "LIST.md", "# One\n\n- a\n");
+    let two = record_on(&base, &mut store, &[one], "With a book", &[]);
+
+    let open = |step: &str| View::open(into_memory(&base.join("history"))).expect(step);
+    let view = open("open");
+    let proposals = view.proposals().expect("the proposals");
+    assert_eq!(proposals.len(), 1);
+    let only = &proposals[0];
+    assert_eq!(only.name, format!("change-sets/{id}"));
+    assert_eq!(only.title, "Tidy the reading list");
+    assert_eq!(only.description, "It has grown.");
+    assert_eq!(only.state.as_deref(), Some("open"));
+    assert_eq!(only.base, Some(begin.to_string()));
+    assert_eq!(only.tip, two.to_string());
+    assert_eq!(only.revisions, [two.to_string(), one.to_string()]);
+    assert!(!only.stale);
+    // The tip is a head, and the repository is still read at `main`.
+    assert_eq!(view.front().unwrap(), Some(begin.to_string()));
+
+    change_set::submit(&mut store, &id).expect("submitted");
+    write(&base, "LIST.md", "# One\n\n- a\n- b\n");
+    let three = record_on(&base, &mut store, &[two], "And another", &[]);
+    let proposals = open("submitted").proposals().unwrap();
+    assert_eq!(proposals[0].state.as_deref(), Some("submitted"));
+    assert!(proposals[0].stale, "a step was added after submitting");
+
+    let merge = record_on(&base, &mut store, &[begin, three], "Take it", &[]);
+    change_set::accept(&mut store, &id, merge, three).expect("accepted");
+    bookmark(&mut store, "main", merge, false);
+    let view = open("accepted");
+    assert!(view.proposals().unwrap().is_empty());
+    assert_eq!(view.front().unwrap(), Some(merge.to_string()));
+}
+
+#[test]
+fn a_change_set_s_own_names_are_not_the_accepted_line() {
+    // With no bookmark but the change sets', the accepted line is the heads,
+    // and neither a proposal nor a tombstone is one of them.
+    let base = scratch("own-names").join("repo");
+    let mut store = Store::init(base.join("history")).expect("a store");
+    write(&base, "README.md", "# Example\n");
+    let begin = record_on(&base, &mut store, &[], "Begin", &[]);
+
+    let declined = propose(&mut store, begin, "Not this");
+    change_set::decline(
+        &mut store,
+        &declined,
+        &Declining {
+            author: AUTHOR.to_owned(),
+            when: Platform.now().expect("a clock"),
+            message: "No thank you".to_owned(),
+        },
+        &mut Platform,
+    )
+    .expect("declined");
+    let kept = propose(&mut store, begin, "Perhaps this");
+    let opening = store.change_set(&kept).unwrap().opening;
+    write(&base, "IDEA.md", "# An idea\n");
+    let step = record_on(&base, &mut store, &[opening], "An idea", &[]);
+
+    let view = View::open(into_memory(&base.join("history"))).expect("the store opens");
+    let proposals = view.proposals().unwrap();
+    assert_eq!(proposals.len(), 1, "{proposals:?}");
+    assert_eq!(proposals[0].name, format!("change-sets/{kept}"));
+    assert_eq!(proposals[0].revisions, [step.to_string()]);
+    assert_eq!(view.front().unwrap(), Some(begin.to_string()));
 }

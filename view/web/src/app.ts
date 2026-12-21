@@ -9,7 +9,7 @@ export type Route =
   | { view: "overview"; at: string }
   /// `against` is what the revision is compared with: its first parent when
   /// absent, except for a merge, which then shows how its sides met.
-  /// `proposal` is a `changes/*` bookmark, shown instead of the revision,
+  /// `proposal` is a proposal's bookmark, shown instead of the revision,
   /// which is then its tip.
   | { view: "history"; id: string; against?: string; proposal?: string }
   /// A file is followed by its identifier, so it is the same file at any
@@ -31,6 +31,9 @@ export interface App {
   viewer: Viewer;
   origin: Origin;
   graph: Graph;
+  /// The newest revision of the accepted line, which is what "latest" is: a
+  /// proposal's tip is a head too, and nobody has taken it.
+  front: string;
   byId: Map<string, RevisionSummary>;
   left: HTMLElement;
   right: HTMLElement;

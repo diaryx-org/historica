@@ -123,12 +123,19 @@ export interface Approval {
 }
 
 export interface Proposal {
-  /// The bookmark, `changes/<id>`.
+  /// The bookmark, `change-sets/<id>` or `changes/<id>`.
   name: string;
   title: string;
+  /// What a change set says after its title.
+  description: string;
+  /// Where a change set stands, or null for a `changes/` bookmark.
+  state: "open" | "submitted" | null;
+  /// Whether steps were added since it was submitted.
+  stale: boolean;
+  /// What it is proposed against.
+  base: string | null;
   tip: string;
-  /// The revisions the tip reaches and the accepted line does not, newest
-  /// first.
+  /// The revisions it proposes, newest first.
   revisions: string[];
   approvals: Approval[];
 }
