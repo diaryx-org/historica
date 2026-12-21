@@ -22,7 +22,7 @@
 //! only thing it needs from this crate is a key that exists.
 
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -151,8 +151,8 @@ pub fn generate(directory: &Path, password: Option<String>) -> Result<Generated,
         because: error.to_string(),
     })?;
 
-    create_new(&public, &public_bytes)?;
-    if let Err(error) = create_new(&secret, &secret_bytes) {
+    create_new(&public, &public_bytes, 0o666)?;
+    if let Err(error) = create_new(&secret, &secret_bytes, 0o600) {
         // The public key is half a pair and useless alone; leaving it would
         // have somebody paste it into a trust entry no key can ever sign for.
         let _ = fs::remove_file(&public);
@@ -202,8 +202,19 @@ pub fn mint() -> Result<SecretKey, KeyError> {
         })
 }
 
-fn create_new(path: &Path, bytes: &[u8]) -> Result<(), KeyError> {
-    let mut file = File::create_new(path).map_err(|error| match error.kind() {
+/// Write a file that must not be there yet, with `mode` (less the umask) where
+/// the platform has modes. Given at creation and not set afterwards, so a
+/// secret key is never readable by anyone else, however briefly.
+fn create_new(
+    path: &Path,
+    bytes: &[u8],
+    #[cfg_attr(not(unix), allow(unused_variables))] mode: u32,
+) -> Result<(), KeyError> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
+    let mut file = options.open(path).map_err(|error| match error.kind() {
         io::ErrorKind::AlreadyExists => KeyError::Taken {
             path: path.to_path_buf(),
         },

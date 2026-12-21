@@ -982,6 +982,23 @@ fn token_wants_a_hub_by_its_origin() {
     assert!(stderr.contains("named by its origin alone"), "{stderr}");
 }
 
+/// minisign's password is one guard and the file's mode is another, and the
+/// second is there before anybody thinks to add it.
+#[cfg(unix)]
+#[test]
+fn a_new_secret_key_is_its_owners_alone_to_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = scratch("key-mode");
+    work(&directory);
+    key(&directory);
+    let mode = fs::metadata(directory.join("keys/minisign.key"))
+        .expect("the secret key")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
 #[test]
 fn a_key_nobody_placed_is_where_minisign_would_look() {
     let directory = scratch("key-directory");
