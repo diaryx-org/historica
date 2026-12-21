@@ -286,8 +286,16 @@ impl std::error::Error for InvalidFileId {}
 /// file that records them, and a document sorted by one would be rejected by a
 /// parser checking the other. The readable file is the authority here as
 /// everywhere, so this compares as it reads: backwards through the bytes.
-fn spelled_order(left: &[u8], right: &[u8]) -> Ordering {
-    right.cmp(left)
+fn spelled_order(left: &[u8; CHANGE_ID_LEN], right: &[u8; CHANGE_ID_LEN]) -> Ordering {
+    // As one number each, first byte most significant, which is the order of
+    // the bytes and costs two comparisons where the slices cost a call. Every
+    // sorted map of files asks this at every step of every lookup.
+    let number = |bytes: &[u8; CHANGE_ID_LEN]| {
+        let mut wide = [0u8; 16];
+        wide[16 - CHANGE_ID_LEN..].copy_from_slice(bytes);
+        u128::from_be_bytes(wide)
+    };
+    number(right).cmp(&number(left))
 }
 
 /// The readable spelling of an assigned identifier.
@@ -316,10 +324,9 @@ fn decipher<const N: usize>(value: &str) -> Option<[u8; N]> {
 }
 
 fn reverse_hex_nibble(character: u8) -> Option<u8> {
-    REVERSE_HEX
-        .iter()
-        .position(|candidate| *candidate == character)
-        .map(|nibble| nibble as u8)
+    // [`REVERSE_HEX`] is `z` down to `k`, so a letter's nibble is how far
+    // below `z` it stands, and no table has to be searched for it.
+    (b'k'..=b'z').contains(&character).then(|| b'z' - character)
 }
 
 /// A revision ID is exactly [`REVISION_ID_LEN`] bytes of lowercase hex.
@@ -659,6 +666,48 @@ impl std::error::Error for RevisionIdCollision {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A letter reads as the place it holds in the alphabet, and every other
+    /// byte as nothing: the arithmetic agrees with the table it stands for.
+    #[test]
+    fn a_letter_of_an_assigned_identifier_reads_as_its_place_in_the_alphabet() {
+        for byte in 0..=u8::MAX {
+            let place = REVERSE_HEX
+                .iter()
+                .position(|candidate| *candidate == byte)
+                .map(|nibble| nibble as u8);
+            assert_eq!(reverse_hex_nibble(byte), place, "{byte:#x}");
+        }
+    }
+
+    /// Two assigned identifiers order as their bytes do, backwards, at every
+    /// byte they can first differ at.
+    #[test]
+    fn assigned_identifiers_order_as_their_bytes_do_backwards() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        };
+        for differs_at in 0..=CHANGE_ID_LEN {
+            for _ in 0..64 {
+                let mut left = [0u8; CHANGE_ID_LEN];
+                left.iter_mut().for_each(|byte| *byte = next());
+                let mut right = left;
+                right[differs_at.min(CHANGE_ID_LEN - 1)..]
+                    .iter_mut()
+                    .skip(usize::from(differs_at == CHANGE_ID_LEN))
+                    .for_each(|byte| *byte = next());
+                assert_eq!(
+                    spelled_order(&left, &right),
+                    right.as_slice().cmp(left.as_slice()),
+                    "{left:?} against {right:?}"
+                );
+            }
+        }
+    }
 
     /// Deterministic stand-in for identities the core cannot yet compute or
     /// mint, so that tests read as labels rather than as digests.

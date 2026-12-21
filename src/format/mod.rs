@@ -498,7 +498,7 @@ fn graph(bytes: &[u8], id: RevisionId) -> Option<Revision> {
     let mut parents = BTreeSet::new();
     let mut supersedes = BTreeSet::new();
     loop {
-        let end = rest.iter().position(|byte| *byte == b'\n')?;
+        let end = line_feed(rest)?;
         let line = &rest[..end];
         if let Some(value) = line.strip_prefix(b"change ") {
             // Once, and before either of the others.
@@ -534,7 +534,7 @@ fn graph(bytes: &[u8], id: RevisionId) -> Option<Revision> {
     // No header line is empty, so the first empty line is the separator.
     let mut message = String::new();
     let mut from = 0;
-    while let Some(found) = rest[from..].iter().position(|byte| *byte == b'\n') {
+    while let Some(found) = line_feed(&rest[from..]) {
         let at = from + found;
         if rest.get(at + 1) == Some(&b'\n') {
             let body = std::str::from_utf8(&rest[at + 2..]).ok()?;
@@ -553,6 +553,31 @@ fn graph(bytes: &[u8], id: RevisionId) -> Option<Revision> {
         supersedes,
         message,
     })
+}
+
+/// Where the first line feed in `bytes` is.
+///
+/// Eight bytes at a time, because [`revision_graph`] steps over every header
+/// line of every document a store holds to reach the message, and asking one
+/// byte at a time was most of what that reading cost. A word with the line
+/// feed taken out of each byte holds a zero byte exactly where one was, and
+/// the lowest byte the subtraction marks is always a true one: a borrow only
+/// travels upward, from a byte that was zero.
+fn line_feed(bytes: &[u8]) -> Option<usize> {
+    const ONES: u64 = u64::from_ne_bytes([0x01; 8]);
+    const TOPS: u64 = u64::from_ne_bytes([0x80; 8]);
+    const FEEDS: u64 = u64::from_ne_bytes([b'\n'; 8]);
+    let (words, rest) = bytes.as_chunks::<8>();
+    for (at, word) in words.iter().enumerate() {
+        let without = u64::from_le_bytes(*word) ^ FEEDS;
+        let zeroes = without.wrapping_sub(ONES) & !without & TOPS;
+        if zeroes != 0 {
+            return Some(at * 8 + (zeroes.trailing_zeros() / 8) as usize);
+        }
+    }
+    rest.iter()
+        .position(|byte| *byte == b'\n')
+        .map(|at| words.len() * 8 + at)
 }
 
 /// One revision document: every header, and the verbatim message.
@@ -718,37 +743,55 @@ impl RevisionDocument {
 /// by key.
 fn rank(key: &str) -> Option<u8> {
     match key {
-        "change" => Some(0),
-        "parent" => Some(1),
-        "supersedes" => Some(2),
-        "author" => Some(3),
-        "when" => Some(4),
-        "revised-by" => Some(5),
-        "revised" => Some(6),
+        "change" => Some(CHANGE_RANK),
+        "parent" => Some(PARENT_RANK),
+        "supersedes" => Some(SUPERSEDES_RANK),
+        "author" => Some(AUTHOR_RANK),
+        "when" => Some(WHEN_RANK),
+        "revised-by" => Some(REVISED_BY_RANK),
+        "revised" => Some(REVISED_RANK),
         // Decision 0008's tree facts: existence first, then content, each
         // sorted by file because the file comes first on the line. That order
         // is what gives 0007 the total order operation identity needs.
-        "add" => Some(7),
-        "move" => Some(8),
+        "add" => Some(ADD_RANK),
+        "move" => Some(MOVE_RANK),
         // Decision 0034: where a file is, then what it is, then whether it is
         // still here. A mode is a fact about the file rather than its content,
         // so it reads with the facts about the file.
-        "mode" => Some(9),
-        "drop" => Some(10),
-        "edit" => Some(11),
+        "mode" => Some(MODE_RANK),
+        "drop" => Some(DROP_RANK),
+        "edit" => Some(EDIT_RANK),
         // Decision 0017's payloads follow the operation document they stand in
         // for, so a file's content is read after its existence either way.
-        "text" => Some(12),
-        "bytes" => Some(13),
+        "text" => Some(TEXT_RANK),
+        "bytes" => Some(BYTES_RANK),
         // Decision 0040: a link's target stands where its content would have,
         // because for a link that is what it is instead of content.
-        "link" => Some(14),
+        "link" => Some(LINK_RANK),
         // Decision 0065: a key with a dot in it is some tool's own, and the dot
         // is what says so. No key this format defines holds one.
-        key if key.contains('.') => Some(15),
+        key if key.contains('.') => Some(EXTENSION_RANK),
         _ => None,
     }
 }
+
+/// Each key's place in the fixed order, named so that the reading which has
+/// ranked a key can say which key it was without comparing its spelling again.
+const CHANGE_RANK: u8 = 0;
+const PARENT_RANK: u8 = 1;
+const SUPERSEDES_RANK: u8 = 2;
+const AUTHOR_RANK: u8 = 3;
+const WHEN_RANK: u8 = 4;
+const REVISED_BY_RANK: u8 = 5;
+const REVISED_RANK: u8 = 6;
+const ADD_RANK: u8 = 7;
+const MOVE_RANK: u8 = 8;
+const MODE_RANK: u8 = 9;
+const DROP_RANK: u8 = 10;
+const EDIT_RANK: u8 = 11;
+const TEXT_RANK: u8 = 12;
+const BYTES_RANK: u8 = 13;
+const LINK_RANK: u8 = 14;
 
 /// The rank a tool's own headers share, which sort against each other by key.
 const EXTENSION_RANK: u8 = 15;
@@ -820,7 +863,17 @@ fn check_order(
 fn repeatable(rank: u8) -> bool {
     matches!(
         rank,
-        1 | 2 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | EXTENSION_RANK
+        PARENT_RANK
+            | SUPERSEDES_RANK
+            | ADD_RANK
+            | MOVE_RANK
+            | MODE_RANK
+            | DROP_RANK
+            | EDIT_RANK
+            | TEXT_RANK
+            | BYTES_RANK
+            | LINK_RANK
+            | EXTENSION_RANK
     )
 }
 
@@ -925,7 +978,13 @@ impl<'a> Parser<'a> {
         check_byte_order_mark(bytes)?;
         // A carriage return is rejected wherever it appears, body included: it
         // would let an editor silently change a revision's identity.
-        if let Some(offset) = bytes.iter().position(|byte| *byte == b'\r') {
+        // Asked of the slice as a whole first, which is a search the library
+        // makes a word at a time, and located only where there is one.
+        if bytes.contains(&b'\r') {
+            let offset = bytes
+                .iter()
+                .position(|byte| *byte == b'\r')
+                .unwrap_or(bytes.len());
             let line = 1 + bytes[..offset].iter().filter(|b| **b == b'\n').count();
             return Err(ParseError::new(line, ParseErrorKind::CarriageReturn));
         }
@@ -1014,20 +1073,22 @@ impl<'a> Parser<'a> {
             check_order(previous, this_rank, key, value, at)?;
             previous = Some((this_rank, key, value));
 
-            match key {
-                "change" => change = Some(parse_change_id(value, at)?),
-                "parent" => {
+            // By the rank [`rank`] just found for it, which is the key
+            // compared once rather than against every spelling again.
+            match this_rank {
+                CHANGE_RANK => change = Some(parse_change_id(value, at)?),
+                PARENT_RANK => {
                     parents.insert(parse_digest(value, at, "parent")?);
                 }
-                "supersedes" => {
+                SUPERSEDES_RANK => {
                     supersedes.insert(parse_digest(value, at, "supersedes")?);
                 }
-                "author" => author = Some(value.to_owned()),
-                "when" => when = Some(Timestamp::parse(value, at)?),
-                "revised-by" => revised_by = Some(value.to_owned()),
-                "revised" => revised = Some(Timestamp::parse(value, at)?),
-                "add" | "move" => {
-                    let adding = key == "add";
+                AUTHOR_RANK => author = Some(value.to_owned()),
+                WHEN_RANK => when = Some(Timestamp::parse(value, at)?),
+                REVISED_BY_RANK => revised_by = Some(value.to_owned()),
+                REVISED_RANK => revised = Some(Timestamp::parse(value, at)?),
+                ADD_RANK | MOVE_RANK => {
+                    let adding = this_rank == ADD_RANK;
                     let key = if adding { "add" } else { "move" };
                     let (file, path) = split_entry(value, at, key)?;
                     let file = parse_file_id(file, at)?;
@@ -1047,7 +1108,7 @@ impl<'a> Parser<'a> {
                         ));
                     }
                 }
-                "mode" => {
+                MODE_RANK => {
                     let (file, spelling) = split_entry(value, at, "mode")?;
                     let file = parse_file_id(file, at)?;
                     let mode = match spelling {
@@ -1072,7 +1133,7 @@ impl<'a> Parser<'a> {
                         ));
                     }
                 }
-                "drop" => {
+                DROP_RANK => {
                     let file = parse_file_id(value, at)?;
                     if !dropped.insert(file) {
                         return Err(ParseError::new(
@@ -1084,10 +1145,10 @@ impl<'a> Parser<'a> {
                         ));
                     }
                 }
-                "edit" | "text" | "bytes" => {
-                    let key: &'static str = match key {
-                        "edit" => "edit",
-                        "text" => "text",
+                EDIT_RANK | TEXT_RANK | BYTES_RANK => {
+                    let key: &'static str = match this_rank {
+                        EDIT_RANK => "edit",
+                        TEXT_RANK => "text",
                         _ => "bytes",
                     };
                     let (file, named) = split_entry(value, at, key)?;
@@ -1096,16 +1157,16 @@ impl<'a> Parser<'a> {
                     // is, as a third word. Only `bytes` has one; on `edit` and
                     // `text` a second space is a malformed digest, as it was.
                     let named = match named.split_once(' ') {
-                        Some((named, size)) if key == "bytes" => {
+                        Some((named, size)) if this_rank == BYTES_RANK => {
                             sizes.insert(file, parse_size(size, at)?);
                             named
                         }
                         _ => named,
                     };
                     let named = parse_digest(named, at, key)?;
-                    let into = match key {
-                        "edit" => &mut edited,
-                        "text" => &mut text,
+                    let into = match this_rank {
+                        EDIT_RANK => &mut edited,
+                        TEXT_RANK => &mut text,
                         _ => &mut bytes,
                     };
                     if into.insert(file, named).is_some() {
@@ -1118,7 +1179,7 @@ impl<'a> Parser<'a> {
                         ));
                     }
                 }
-                "link" => {
+                LINK_RANK => {
                     let (file, target) = split_entry(value, at, "link")?;
                     let file = parse_file_id(file, at)?;
                     // Decision 0040: the target is the rest of the line, so a
@@ -1301,11 +1362,60 @@ impl<'a> Parser<'a> {
 /// `a.`, and `a..b` name no tool. The parser and [`check_extension`] share it,
 /// so the one rule about characters has one spelling.
 fn shaped_key(key: &str) -> bool {
-    !key.is_empty()
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b == b'-' || b == b'.')
-        && !key.split('.').any(str::is_empty)
+    // One pass. A dot with nothing before it stands first or follows another
+    // dot, and a dot with nothing after it is the last byte; an empty key
+    // ends, as it begins, on the dot that stands for "nothing yet".
+    let mut before = b'.';
+    for byte in key.bytes() {
+        let dot = byte == b'.';
+        if !(byte.is_ascii_lowercase() || byte == b'-' || dot) || (dot && before == b'.') {
+            return false;
+        }
+        before = byte;
+    }
+    before != b'.'
+}
+
+/// Whether a value holds a control character, asked of its bytes.
+///
+/// What `char::is_control` says of each character, without decoding any of
+/// them, because every header of every revision document is asked this each
+/// time the document is read. The controls are U+0000 to U+001F and U+007F,
+/// one byte each, and U+0080 to U+009F, each the byte `0xC2` and then a byte
+/// of the character's own value. In UTF-8 `0xC2` is only ever the first byte
+/// of a two-byte character, so that pair is never the inside of another.
+fn holds_control(value: &str) -> bool {
+    // A word at a time first, since nearly every value is plain ASCII with
+    // nothing to find: a word holding no byte below a space, no delete, and
+    // no byte of a longer character holds no control. Any word that might
+    // sends the whole value to the reading by bytes, which is the rule.
+    const ONES: u64 = u64::from_ne_bytes([0x01; 8]);
+    const TOPS: u64 = u64::from_ne_bytes([0x80; 8]);
+    const SPACES: u64 = u64::from_ne_bytes([0x20; 8]);
+    const DELETES: u64 = u64::from_ne_bytes([0x7f; 8]);
+    let (words, rest) = value.as_bytes().as_chunks::<8>();
+    for word in words {
+        let word = u64::from_ne_bytes(*word);
+        let below_space = word.wrapping_sub(SPACES) & !word;
+        let no_delete = word ^ DELETES;
+        let delete = no_delete.wrapping_sub(ONES) & !no_delete;
+        if (below_space | delete | word) & TOPS != 0 {
+            return control_among(value.as_bytes());
+        }
+    }
+    control_among(rest)
+}
+
+/// [`holds_control`], a byte at a time.
+fn control_among(bytes: &[u8]) -> bool {
+    let mut after_c2 = false;
+    for byte in bytes {
+        if *byte < 0x20 || *byte == 0x7f || (after_c2 && (0x80..=0x9f).contains(byte)) {
+            return true;
+        }
+        after_c2 = *byte == 0xc2;
+    }
+    false
 }
 
 /// Split `key value`, enforcing the key's shape and the value's.
@@ -1330,7 +1440,7 @@ fn split_header(line: &str, at: usize) -> Result<(&str, &str), ParseError> {
     if value.starts_with(' ') || value.ends_with(' ') {
         return Err(ParseError::new(at, ParseErrorKind::PaddedValue));
     }
-    if value.chars().any(|c| c.is_control()) {
+    if holds_control(value) {
         return Err(ParseError::new(at, ParseErrorKind::ControlCharacter));
     }
     Ok((key, value))
@@ -1573,6 +1683,92 @@ mod tests {
             refuse(&[CHANGE, "author Ad\u{7}am", WHEN], Some("m")),
             ParseErrorKind::ControlCharacter
         );
+        // One of the controls that is two bytes long, and the character that
+        // shares its first byte without being one.
+        assert_eq!(
+            refuse(&[CHANGE, "author Ad\u{85}am", WHEN], Some("m")),
+            ParseErrorKind::ControlCharacter
+        );
+        accept(&[CHANGE, "author Ad\u{a0}am", WHEN], Some("m"));
+    }
+
+    /// The reading by bytes says of every character what `char` says of it,
+    /// alone and after each character that could be mistaken for its start.
+    #[test]
+    fn a_control_character_is_found_by_its_bytes() {
+        let mut value = String::new();
+        for character in (0..=0x10_ffff_u32).filter_map(char::from_u32) {
+            for before in [
+                "",
+                "a",
+                "\u{c2}",
+                "\u{a0}",
+                "\u{2c2}",
+                "seven a",
+                "eight ab",
+                "a long plain value ",
+            ] {
+                value.clear();
+                value.push_str(before);
+                value.push(character);
+                assert_eq!(
+                    holds_control(&value),
+                    character.is_control(),
+                    "U+{:04X} after {before:?}",
+                    u32::from(character)
+                );
+            }
+        }
+    }
+
+    /// The search by words finds what the search by bytes finds, wherever the
+    /// line feed falls in a word and whatever stands around it.
+    #[test]
+    fn a_line_feed_is_found_a_word_at_a_time() {
+        let fill = [0u8, 0x09, 0x0b, 0x8a, 0x0a ^ 0x80, 0xff, b'a'];
+        for length in 0..40 {
+            for at in 0..=length {
+                for byte in fill {
+                    let mut bytes = vec![byte; length];
+                    assert_eq!(line_feed(&bytes), None, "{length} of {byte:#x}");
+                    if at < length {
+                        bytes[at] = b'\n';
+                        assert_eq!(line_feed(&bytes), Some(at));
+                        // A second one later changes nothing.
+                        if let Some(last) = bytes.last_mut() {
+                            *last = b'\n';
+                        }
+                        assert_eq!(line_feed(&bytes), Some(at));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same for a key, against the rule spelled the long way.
+    #[test]
+    fn a_key_is_shaped_as_its_rule_says() {
+        let rule = |key: &str| {
+            !key.is_empty()
+                && key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'-' || byte == b'.')
+                && !key.split('.').any(str::is_empty)
+        };
+        let letters = ['a', '-', '.', 'A', ' '];
+        let mut keys = vec![String::new()];
+        for _ in 0..5 {
+            for key in keys.clone() {
+                for letter in letters {
+                    keys.push(format!("{key}{letter}"));
+                }
+            }
+            keys.sort();
+            keys.dedup();
+        }
+        for key in &keys {
+            assert_eq!(shaped_key(key), rule(key), "{key:?}");
+        }
     }
 
     #[test]
