@@ -367,5 +367,7 @@ workers with `--dry-run` and uploads nothing.
   Durable Object has 128 MB; bytes the pages never read could stay in R2.
   Historica's own history, 691 revisions in 4,542 files and 16 MB, takes
   29 MB open and 87 MB after sixty revisions' diffs, measured natively.
+  Diaryx's last 329 commits, 54 MB, take 61 MB open and 170 MB after the
+  same, so a repository that size does not fit yet.
 - **Contributions** — offers, issues and remarks, each in its writer's own
   chain, beside the forks they point to.
