@@ -837,7 +837,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         // an offer is a listing of a directory rather than a lookup.
         let mut payloads: Vec<Offered> = Vec::new();
         let mut documents: Vec<Offered> = Vec::new();
-        for (id, filed) in catalogue::read(&self.files, &self.root, self.cache.as_ref())?.filings {
+        for (id, filed) in
+            catalogue::read(&self.files, &self.root, self.cache.as_ref(), self.most)?.filings
+        {
             let entry = Offered {
                 kind: match filed.document {
                     true => OfferKind::Operation,

@@ -290,6 +290,8 @@ pub(super) struct Pass {
     pub(super) parsed: BTreeMap<RevisionId, OperationDocument>,
     /// The resolutions it parsed for the same reason, kept for the same one.
     pub(super) resolutions: BTreeMap<RevisionId, ResolutionDocument>,
+    /// How many bytes of files those were parsed out of.
+    pub(super) width: usize,
     /// One entry per **file**, in walk order.
     ///
     /// [`Catalogue::at`] is keyed by digest, so two files holding one set of
@@ -307,12 +309,17 @@ pub(super) struct Pass {
 /// and for the one caller that must not take anything:
 /// `check` exists to do the work rather than to have the answer, and a
 /// catalogue is an answer.
+///
+/// `most` is how many bytes of documents may be handed back parsed, where the
+/// store has a bound ([`super::Store::holding`]): past it they are read for
+/// what they forget and put down.
 pub(super) fn read<F: Filesystem + ?Sized, C: Cache + ?Sized>(
     files: &F,
     root: &Path,
     cache: Option<&C>,
+    most: Option<usize>,
 ) -> Result<Pass, StoreError> {
-    pass(files, root, cache, None)
+    pass(files, root, cache, None, most)
 }
 
 /// Catalogue `operations/` with nothing kept, reading the documents and
@@ -342,8 +349,15 @@ pub(super) fn read_hinted<F: Filesystem + ?Sized>(
     files: &F,
     root: &Path,
     hints: &HashMap<OsString, RevisionId>,
+    most: Option<usize>,
 ) -> Result<Pass, StoreError> {
-    pass(files, root, None::<&crate::cache::NoCache>, Some(hints))
+    pass(
+        files,
+        root,
+        None::<&crate::cache::NoCache>,
+        Some(hints),
+        most,
+    )
 }
 
 fn pass<F: Filesystem + ?Sized, C: Cache + ?Sized>(
@@ -351,6 +365,7 @@ fn pass<F: Filesystem + ?Sized, C: Cache + ?Sized>(
     root: &Path,
     cache: Option<&C>,
     hints: Option<&HashMap<OsString, RevisionId>>,
+    most: Option<usize>,
 ) -> Result<Pass, StoreError> {
     debug_assert!(
         cache.is_none() || hints.is_none(),
@@ -390,6 +405,14 @@ fn pass<F: Filesystem + ?Sized, C: Cache + ?Sized>(
     let mut catalogue = Catalogue::default();
     let mut parsed: BTreeMap<RevisionId, OperationDocument> = BTreeMap::new();
     let mut resolutions: BTreeMap<RevisionId, ResolutionDocument> = BTreeMap::new();
+    let mut width = 0usize;
+    // Whether there is room to hand back what a file of this many bytes
+    // parsed to, taking it where there is.
+    let mut room = |bytes: usize| {
+        let fits = most.is_none_or(|most| width + bytes <= most);
+        width += if fits { bytes } else { 0 };
+        fits
+    };
     let mut filings: Vec<(RevisionId, Located)> = Vec::new();
     // The digest a hint places at a path, which is believed and not read.
     let hinted = |path: &Path| {
@@ -400,7 +423,7 @@ fn pass<F: Filesystem + ?Sized, C: Cache + ?Sized>(
     // digest is the one a lookup is sent to.
     let mut unread: BTreeSet<RevisionId> = BTreeSet::new();
     // Reconciliation skips known paths. Only batch a fresh pass.
-    let mut batch = if held.is_empty() && here.len() >= 64 {
+    let mut batch = if held.is_empty() {
         let payloads: Vec<_> = here
             .iter()
             .filter(|p| !claims(p, &OPERATION_SUFFIXES) && hinted(p).is_none())
@@ -469,7 +492,9 @@ fn pass<F: Filesystem + ?Sized, C: Cache + ?Sized>(
                     match ResolutionDocument::parse(&bytes) {
                         Ok(document) => {
                             let forgets = document.forgets;
-                            resolutions.insert(id, document);
+                            if room(bytes.len()) {
+                                resolutions.insert(id, document);
+                            }
                             forgets
                         }
                         Err(_) => None,
@@ -478,7 +503,9 @@ fn pass<F: Filesystem + ?Sized, C: Cache + ?Sized>(
                     match OperationDocument::parse(&bytes) {
                         Ok(document) => {
                             let forgets = document.forgets;
-                            parsed.insert(id, document);
+                            if room(bytes.len()) {
+                                parsed.insert(id, document);
+                            }
                             forgets
                         }
                         // Unparsable here is `check`'s finding, not a reason
@@ -545,6 +572,7 @@ fn pass<F: Filesystem + ?Sized, C: Cache + ?Sized>(
         catalogue,
         parsed,
         resolutions,
+        width,
         filings,
     })
 }

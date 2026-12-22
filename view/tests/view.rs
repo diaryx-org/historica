@@ -6,12 +6,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use historica::core::RevisionId;
+use historica::format::digest;
 use historica::record::{Clock as _, Platform, Recording, Restriction, record};
-use historica::store::Store;
+use historica::store::{Extent, Forgetting, Store};
 use historica::working::Working;
 use historica_view::memory::Memory;
 use historica_view::pages::{Body, Did, FILE_LINES, Face, FilesPage, LISTED, Place};
-use historica_view::view::{ROOT, View};
+use historica_view::view::{Bytes, ROOT, View};
 
 const AUTHOR: &str = "Ada Lovelace <ada@example.com>";
 
@@ -542,4 +543,134 @@ fn the_history_comes_in_parts() {
     assert!(page.total < LISTED);
     assert_eq!(page.lanes.columns, [0, 0, 0, 0]);
     assert!(page.revisions[0].head);
+}
+
+/// The same files as [`into_memory`], as the hub holds them: text packed, and
+/// everything else left where it is.
+fn into_little_memory(directory: &Path) -> Memory {
+    fn walk(memory: &mut Memory, root: &Path, at: &Path) {
+        for entry in fs::read_dir(at).expect("a directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                walk(memory, root, &path);
+                continue;
+            }
+            let place = Path::new(ROOT).join(path.strip_prefix(root).expect("beneath the root"));
+            let bytes = fs::read(&path).expect("a file");
+            match std::str::from_utf8(&bytes) {
+                Ok(_) => memory.pack(place, &bytes, digest(&bytes)),
+                Err(_) => memory.leave(place, digest(&bytes), bytes.len() as u64),
+            }
+        }
+    }
+    let mut memory = Memory::new();
+    walk(&mut memory, directory, directory);
+    memory
+}
+
+/// Everything the pages show of every revision and every file there, as JSON.
+fn everything(view: &View) -> Vec<String> {
+    let mut shown = Vec::new();
+    let mut show = |what: Result<serde_json::Value, String>| {
+        shown.push(what.map_or_else(|why| format!("refused: {why}"), |json| json.to_string()));
+    };
+    macro_rules! ask {
+        ($answer:expr) => {
+            show(
+                $answer
+                    .map(|answer| serde_json::to_value(answer).expect("JSON"))
+                    .map_err(|failure| failure.0),
+            )
+        };
+    }
+    ask!(view.history_page(1));
+    for revision in view.graph().revisions {
+        ask!(view.revision_page(&revision.id, None));
+        ask!(view.files_page(Some(&revision.id), &Place::Path(String::new()), None));
+        for file in view.files(&revision.id).expect("the files") {
+            for face in [Face::Rendered, Face::Content, Face::Changes, Face::Blame] {
+                let place = Place::File(file.file.clone());
+                ask!(view.files_page(Some(&revision.id), &place, Some(face)));
+            }
+        }
+    }
+    shown
+}
+
+#[test]
+fn a_view_that_holds_little_shows_the_same_pages() {
+    let (base, mut store) = repository("little");
+    let photo = [0x89, b'P', b'N', b'G', 0xff, 0xfe, 0x00, 0x01];
+    let spoiled = [0xff, 0xd8, 0xff, 0x00, 0x02];
+    fs::write(base.join("poem.txt"), "one\ntwo\nthree\n").unwrap();
+    fs::write(base.join("secret.txt"), "a name\na password\n").unwrap();
+    fs::write(base.join("photo.png"), photo).unwrap();
+    fs::write(base.join("spoiled.jpg"), spoiled).unwrap();
+    let root = record_folder(&base, &mut store, vec![], "Begin");
+    fs::write(base.join("poem.txt"), "one\n2\nthree\n").unwrap();
+    fs::write(base.join("secret.txt"), "a name\na password\nmore\n").unwrap();
+    let left = record_folder(&base, &mut store, vec![root], "Left");
+    fs::write(base.join("poem.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+    fs::write(base.join("secret.txt"), "a name\na password\n").unwrap();
+    let right = record_folder(&base, &mut store, vec![root], "Right");
+    fs::write(base.join("poem.txt"), "one\n2\nthree\nfour\n").unwrap();
+    fs::write(base.join("secret.txt"), "a name\na password\nmore\n").unwrap();
+    record_folder(&base, &mut store, vec![left, right], "Both");
+
+    let history = base.join("history");
+    let compare = |when: &str| {
+        let whole = View::open(into_memory(&history)).expect("the store opens");
+        let expected = everything(&whole);
+        for holding in [0, 64, 1 << 20] {
+            let little =
+                View::open_holding(into_little_memory(&history), holding).expect("the store opens");
+            assert_eq!(everything(&little), expected, "{when}, holding {holding}");
+            // Asked again, in case what the first asking left matters.
+            assert_eq!(everything(&little), expected, "{when}, again");
+        }
+        whole
+    };
+
+    let whole = compare("before");
+    let at = root.to_string();
+    let named = |path: &str| Place::Path(path.to_owned());
+    let little = View::open_holding(into_little_memory(&history), 0).unwrap();
+    assert_eq!(
+        whole.bytes_at(&at, &named("photo.png")).unwrap(),
+        Some(("photo.png".to_owned(), Bytes::Here(photo.to_vec())))
+    );
+    assert_eq!(
+        little.bytes_at(&at, &named("photo.png")).unwrap(),
+        Some((
+            "photo.png".to_owned(),
+            Bytes::Left(digest(&photo).to_string())
+        ))
+    );
+    assert_eq!(
+        little.bytes_at(&at, &named("poem.txt")).unwrap(),
+        whole.bytes_at(&at, &named("poem.txt")).unwrap()
+    );
+
+    // Some of a file of lines destroyed, and all of a file of bytes.
+    let files = store.tree(&root).expect("a tree");
+    for (path, extent) in [
+        ("secret.txt", Extent::Lines { first: 2, last: 2 }),
+        ("spoiled.jpg", Extent::Whole),
+    ] {
+        let file = *files
+            .entries()
+            .find(|(_, entry)| entry.path == path)
+            .expect("the file")
+            .0;
+        store
+            .forget(&Forgetting {
+                revision: root,
+                file,
+                extent,
+            })
+            .expect("forgotten");
+    }
+    compare("after forgetting");
+    let little = View::open_holding(into_little_memory(&history), 0).unwrap();
+    assert_eq!(little.bytes_at(&at, &named("spoiled.jpg")).unwrap(), None);
 }

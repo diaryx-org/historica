@@ -207,10 +207,31 @@ fn failed(error: impl std::fmt::Display) -> Failure {
     Failure(error.to_string())
 }
 
+/// A file's bytes, as [`View::file_held`] answers with them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bytes {
+    /// The bytes.
+    Here(Vec<u8>),
+    /// What they hash to: the host left them where they are.
+    Left(String),
+}
+
 impl View {
     /// Open the store whose files `memory` holds under [`ROOT`].
     pub fn open(memory: Memory) -> Result<Self, Failure> {
+        Self::over(Store::open_on(memory, Path::new(ROOT)).map_err(failed)?)
+    }
+
+    /// The same, for a host that keeps it open and asks it one page after
+    /// another: it holds at most `bytes` of the documents it has read, and as
+    /// many of the files it has replayed, between one question and the next
+    /// ([`Store::holding`]).
+    pub fn open_holding(memory: Memory, bytes: usize) -> Result<Self, Failure> {
         let store = Store::open_on(memory, Path::new(ROOT)).map_err(failed)?;
+        Self::over(store.holding(bytes))
+    }
+
+    fn over(store: Store<Memory>) -> Result<Self, Failure> {
         let mut view = Self {
             store,
             order: Vec::new(),
@@ -300,6 +321,19 @@ impl View {
     /// Against one parent of a merge, this is what the merge brought in from
     /// the others; [`View::merge`] is how the sides met.
     pub fn revision(&self, id: &str, against: Option<&str>) -> Result<RevisionDetail, Failure> {
+        self.revision_showing(id, against, |_| {})
+    }
+
+    /// [`View::revision`], with each file handed to `each` as soon as it is
+    /// compared, in the order they come back in. A page has room for so many
+    /// lines, and a first revision may add a thousand files: what the page
+    /// will not show is let go of before the next file is read.
+    pub(crate) fn revision_showing(
+        &self,
+        id: &str,
+        against: Option<&str>,
+        mut each: impl FnMut(&mut FileChange),
+    ) -> Result<RevisionDetail, Failure> {
         let id: RevisionId = id.parse().map_err(failed)?;
         let document = self.document(&id)?;
         let against = match against {
@@ -318,6 +352,12 @@ impl View {
             .map(|(file, _)| *file)
             .chain(after.files().map(|(file, _)| *file))
             .collect();
+        // By where the file ends up, so a revision reads like a folder.
+        let mut files: Vec<FileId> = files.into_iter().collect();
+        files.sort_by_key(|file| {
+            let entry = after.entry(file).or_else(|| before.entry(file));
+            entry.map(|entry| entry.path.clone())
+        });
 
         let mut changes = Vec::new();
         for file in files {
@@ -365,20 +405,17 @@ impl View {
                 (Side::Other(_) | Side::Link(_), _) | (_, Side::Other(_) | Side::Link(_)) => None,
                 _ => hunks(text_or_empty(&old), text_or_empty(&new)),
             };
-            changes.push(FileChange {
+            let mut change = FileChange {
                 file: file.to_string(),
                 from: was.map(|entry| entry.path.clone()),
                 to: now.map(|entry| entry.path.clone()),
                 kind: kind.into(),
                 hunks,
                 mode: mode.map(|(was, now)| (was.into(), now.into())),
-            });
+            };
+            each(&mut change);
+            changes.push(change);
         }
-        // By where the file ends up, so a revision reads like a folder.
-        changes.sort_by(|a, b| {
-            let path = |change: &FileChange| change.to.clone().or_else(|| change.from.clone());
-            path(a).cmp(&path(b))
-        });
         Ok(RevisionDetail {
             id: id.to_string(),
             against: against.map(|parent| parent.to_string()),
@@ -395,6 +432,16 @@ impl View {
     /// took that side whole, and the comparison against the other parent
     /// shows it.
     pub fn merge(&self, id: &str) -> Result<MergeDetail, Failure> {
+        self.merge_showing(id, |_| {})
+    }
+
+    /// [`View::merge`], with each file handed to `each` as it is merged, as
+    /// [`View::revision_showing`] hands them.
+    pub(crate) fn merge_showing(
+        &self,
+        id: &str,
+        mut each: impl FnMut(&mut MergeFile),
+    ) -> Result<MergeDetail, Failure> {
         let id: RevisionId = id.parse().map_err(failed)?;
         let parents: Vec<RevisionId> = self.document(&id)?.parents.iter().copied().collect();
         let sides: Vec<BTreeSet<RevisionId>> = parents
@@ -408,8 +455,18 @@ impl View {
         let after = self.store.tree(&id).map_err(failed)?;
 
         let mut files = Vec::new();
-        for (file, entry) in after.entries() {
+        let mut entries: Vec<_> = after.entries().collect();
+        entries.sort_by(|(_, a), (_, b)| a.path.cmp(&b.path));
+        for (file, entry) in entries {
             if entry.kind != Kind::Lines {
+                continue;
+            }
+            // Stated once for every side, it is one file on all of them, and
+            // nothing has to be replayed to say so.
+            if parents
+                .windows(2)
+                .all(|pair| self.store.stated_alike(&pair[0], &pair[1], file))
+            {
                 continue;
             }
             // A side that never had the file did not disagree about it.
@@ -452,7 +509,7 @@ impl View {
                     }
                 })
                 .collect();
-            files.push(MergeFile {
+            let mut merged = MergeFile {
                 file: file.to_string(),
                 path: entry.path.clone(),
                 lines,
@@ -472,9 +529,10 @@ impl View {
                     })
                     .collect(),
                 hand: hunks(&automatic, &recorded),
-            });
+            };
+            each(&mut merged);
+            files.push(merged);
         }
-        files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(MergeDetail {
             id: id.to_string(),
             parents: parents.iter().map(ToString::to_string).collect(),
@@ -599,11 +657,16 @@ impl View {
             _ => match self.store.content_in(&tree, &[at], &file).map_err(failed)? {
                 Content::Lines(state) => shown.text = Some(state.text()),
                 Content::Whole(payload) => {
-                    let bytes = self.store.payload(&payload).map_err(failed)?;
-                    shown.held = bytes.is_some();
-                    if shown.size.is_none() {
-                        shown.size = bytes.map(|bytes| bytes.len() as u64);
-                    }
+                    let size = match self.left(&payload)? {
+                        Some(size) => Some(size),
+                        None => self
+                            .store
+                            .payload(&payload)
+                            .map_err(failed)?
+                            .map(|bytes| bytes.len() as u64),
+                    };
+                    shown.held = size.is_some();
+                    shown.size = shown.size.or(size);
                 }
             },
         }
@@ -620,6 +683,31 @@ impl View {
             Content::Whole(payload) => self.store.payload(&payload).map_err(failed),
             Content::Lines(state) => Ok(Some(state.text().into_bytes())),
         }
+    }
+
+    /// [`View::file_bytes`], or the digest and size of a file whose bytes the
+    /// host [left](Memory::leave) where they are.
+    pub fn file_held(&self, at: &str, file: &str) -> Result<Option<Bytes>, Failure> {
+        let at: RevisionId = at.parse().map_err(failed)?;
+        let id: FileId = file.parse().map_err(failed)?;
+        let tree = self.store.tree(&at).map_err(failed)?;
+        if let Content::Whole(payload) = self.store.content_in(&tree, &[at], &id).map_err(failed)?
+            && self.left(&payload)?.is_some()
+        {
+            return Ok(Some(Bytes::Left(payload.to_string())));
+        }
+        Ok(self.file_bytes(&at.to_string(), file)?.map(Bytes::Here))
+    }
+
+    /// How big a payload the host left where it is, is. `None` where it is
+    /// held here, or not at all, or something here forgets it: a store does
+    /// not answer with bytes it was told to destroy, wherever they are.
+    fn left(&self, payload: &RevisionId) -> Result<Option<u64>, Failure> {
+        let Some(size) = self.store.filesystem().left(payload) else {
+            return Ok(None);
+        };
+        let forgotten = self.store.forgotten_payload(payload).map_err(failed)?;
+        Ok(forgotten.is_none().then_some(size))
     }
 
     /// The lines that changed in `file` between `from` and `to`.

@@ -20,6 +20,12 @@
 //! with the manifest is refused rather than half-believed — the same check
 //! `historica fetch` makes, and the page makes, of a copy anywhere.
 //!
+//! A Durable Object has 128 MB, and a store open in it is the whole history,
+//! so little of that is kept as it is. The archive is read a window at a time
+//! ([`crate::archive`]); its files are kept deflated, and the ones no page
+//! reads, files of bytes, are left in R2; and between pages the store holds
+//! no more of what it has read than [`HOLDING`].
+//!
 //! Nothing reaches this but the hub's worker, and the worker reaches it only
 //! through a [`Granted`](crate::gate::Granted), which only the read gate
 //! makes: a private repository's object answers only for a reader the gate
@@ -29,22 +35,38 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
 use std::path::Path;
 use std::rc::Rc;
 
+use futures_util::lock::Mutex;
+use historica::format::digest;
 use historica_hub_app::address::{Ask, bytes_href};
 use historica_hub_app::{Answer, Content};
 use historica_view::memory::Memory;
 use historica_view::pages::{Body, FilesPage, Place};
-use historica_view::published::{Listing, Published, verified};
-use historica_view::view::{Failure, ROOT, View};
-use worker::{Bucket, DurableObject, Env, Request, Response, State, durable_object};
+use historica_view::published::{Listed, Listing, Published};
+use historica_view::view::{Bytes, Failure, ROOT, View};
+use worker::{Bucket, DurableObject, Env, Range, Request, Response, State, durable_object};
 
 use crate::gate::prefix;
 use crate::route::Within;
 use crate::site::{MANIFEST, Site, blob, site_of};
-use crate::{BUCKET, content_type};
+use crate::{BUCKET, archive, content_type};
+
+/// The status `/bytes` answers with a digest under, rather than with bytes.
+pub const LEFT: u16 = 202;
+
+/// How many bytes of documents a store holds between one page and the next,
+/// and of files it has replayed. What it holds of either is several times
+/// wider than the bytes, so this is a small part of the 128 MB there are.
+const HOLDING: usize = 2 << 20;
+
+/// The most a store's files may take, packed, for the hub to open it.
+///
+/// A store of 15 MB packed, 51 MB as pushed, came to 80 MB of the object's
+/// memory and stayed there. An object that passes its 128 MB is ended, and any
+/// other sharing its isolate with it, so one that would is not begun.
+const LARGEST: usize = 24 << 20;
 
 /// What a call to the bucket or the runtime answers. Bare `Result` is the
 /// standard one, for what the store answers.
@@ -71,6 +93,8 @@ pub struct Repository {
     env: Env,
     opened: RefCell<Option<Rc<Opened>>>,
     loaded: RefCell<Option<Rc<Loaded>>>,
+    /// Held while a store is being opened.
+    opening: Mutex<()>,
 }
 
 impl DurableObject for Repository {
@@ -79,6 +103,7 @@ impl DurableObject for Repository {
             env,
             opened: RefCell::new(None),
             loaded: RefCell::new(None),
+            opening: Mutex::new(()),
         }
     }
 
@@ -89,7 +114,9 @@ impl DurableObject for Repository {
     ///   `200`; a page that is not there is [`Answer::Missing`], and the
     ///   worker answers it with a `404`.
     /// - `GET /bytes?id=…&at=…&place=…`: the file at `place`, a [`Place`] in
-    ///   JSON, as the revision `at` has it, or `404`.
+    ///   JSON, as the revision `at` has it, or `404`. A file of bytes, which
+    ///   this does not hold, is `202` and the digest it is kept in R2 under,
+    ///   for the worker to read.
     /// - `GET /file?id=…&kind=site|raw|git&path=…`: which blob that path is,
     ///   as a [`Found`](crate::site::Found) in JSON, or `404` where the
     ///   repository's listings do not name it.
@@ -144,7 +171,10 @@ impl DurableObject for Repository {
                 let Ok(Some((path, bytes))) = loaded.view.bytes_at(at, &place) else {
                     return Response::error("not here", 404);
                 };
-                let mut response = Response::from_bytes(bytes)?;
+                let mut response = match bytes {
+                    Bytes::Here(bytes) => Response::from_bytes(bytes)?,
+                    Bytes::Left(digest) => Response::ok(digest)?.with_status(LEFT),
+                };
                 response
                     .headers_mut()
                     .set("content-type", content_type(&path))?;
@@ -210,49 +240,110 @@ impl Repository {
         {
             return Ok(Some(loaded.clone()));
         }
+        // One at a time: requests that arrive together wait for the first
+        // one's store rather than each gather their own.
+        let _opening = self.opening.lock().await;
+        if let Some(loaded) = self.loaded.borrow().as_ref()
+            && loaded.etag == opened.etag
+        {
+            return Ok(Some(loaded.clone()));
+        }
+        // What the last push left goes before what this one brought comes.
+        *self.loaded.borrow_mut() = None;
         let bucket = self.env.bucket(BUCKET)?;
         let listing = &opened.listing;
         let archive = opened.site.archive().ok_or_else(|| {
             worker::Error::RustError("the site listing names no history.tar".into())
         })?;
-        let archive = read(&bucket, blob(archive)).await?;
-        let mut archived: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-        let mut entries = tar::Archive::new(archive.as_slice());
-        for entry in entries.entries().map_err(io)? {
-            let mut entry = entry.map_err(io)?;
-            if !entry.header().entry_type().is_file() {
-                continue;
-            }
-            let path = entry.path().map_err(io)?.to_string_lossy().into_owned();
-            let mut bytes = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut bytes).map_err(io)?;
-            archived.insert(path.trim_start_matches("./").to_owned(), bytes);
-        }
-
-        let mut memory = Memory::new();
-        let header = archived.remove(&listing.header).ok_or_else(|| {
-            worker::Error::RustError(format!("the archive has no {}", listing.header))
-        })?;
-        memory.insert(Path::new(ROOT).join("historica.txt"), header);
-        for file in &listing.files {
-            let bytes = archived.remove(&file.path).ok_or_else(|| {
-                worker::Error::RustError(format!("the archive has no {}", file.path))
-            })?;
-            if !verified(&bytes, &file.digest) {
-                return Err(worker::Error::RustError(format!(
-                    "{} in the archive is not the file the manifest names",
-                    file.path
-                )));
-            }
-            memory.insert(Path::new(ROOT).join(&file.store), bytes);
-        }
-        let view = View::open(memory).map_err(failed)?;
+        let memory = gather(&bucket, &blob(archive), listing).await?;
+        let view = View::open_holding(memory, HOLDING).map_err(failed)?;
         let loaded = Rc::new(Loaded {
             etag: opened.etag.clone(),
             view,
         });
         *self.loaded.borrow_mut() = Some(loaded.clone());
         Ok(Some(loaded))
+    }
+}
+
+/// A store's files, out of the archive at `key`: each one `listing` names,
+/// hashed against the digest it is named by.
+///
+/// Every file of lines is packed, since a page may replay any of them. A file
+/// that is not text is one no page reads the inside of, and it is left in
+/// R2, where a push put it under its digest.
+async fn gather(bucket: &Bucket, key: &str, listing: &Listing) -> Result<Memory> {
+    let mut memory = Memory::new();
+    let mut header = false;
+    let mut wanted: BTreeMap<&str, &Listed> = listing
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file))
+        .collect();
+
+    let (mut at, mut width) = (0, archive::WINDOW);
+    loop {
+        let range = Range::OffsetWithLength {
+            offset: at,
+            length: width,
+        };
+        let object = bucket.get(key).range(range).execute().await?;
+        let Some((size, body)) = object
+            .as_ref()
+            .and_then(|object| Some((object.size(), object.body()?)))
+        else {
+            return Err(missing(key));
+        };
+        let window = body.bytes().await?;
+        let last = at + window.len() as u64 >= size;
+        let through = archive::files(&window, last, |path, bytes| {
+            if path == listing.header {
+                memory.insert(Path::new(ROOT).join("historica.txt"), bytes.to_vec());
+                header = true;
+                return Ok(());
+            }
+            let Some(file) = wanted.remove(path) else {
+                return Ok(());
+            };
+            let digest = digest(bytes);
+            if digest.to_string() != file.digest {
+                return Err(worker::Error::RustError(format!(
+                    "{path} in the archive is not the file the manifest names"
+                )));
+            }
+            let place = Path::new(ROOT).join(&file.store);
+            match std::str::from_utf8(bytes) {
+                Ok(_) => memory.pack(place, bytes, digest),
+                Err(_) => memory.leave(place, digest, bytes.len() as u64),
+            }
+            Ok(())
+        })?;
+        if memory.width() > LARGEST {
+            return Err(worker::Error::RustError(
+                "its history is larger than the hub can show yet. `historica fetch` and `git \
+                 clone` still take a copy"
+                    .to_owned(),
+            ));
+        }
+        if last {
+            break;
+        }
+        at += through as u64;
+        width = match through {
+            0 => width * 2,
+            _ => archive::WINDOW,
+        };
+    }
+
+    let absent = match header {
+        true => wanted.keys().next().copied(),
+        false => Some(listing.header.as_str()),
+    };
+    match absent {
+        Some(path) => Err(worker::Error::RustError(format!(
+            "the archive has no {path}"
+        ))),
+        None => Ok(memory),
     }
 }
 
@@ -329,15 +420,13 @@ fn failed(failure: historica_view::view::Failure) -> worker::Error {
 async fn read(bucket: &Bucket, key: String) -> Result<Vec<u8>> {
     let object = bucket.get(&key).execute().await?;
     let Some(body) = object.as_ref().and_then(|object| object.body()) else {
-        return Err(worker::Error::RustError(format!(
-            "{key} is not in the bucket"
-        )));
+        return Err(missing(&key));
     };
     body.bytes().await
 }
 
-fn io(error: std::io::Error) -> worker::Error {
-    worker::Error::RustError(format!("the archive: {error}"))
+fn missing(key: &str) -> worker::Error {
+    worker::Error::RustError(format!("{key} is not in the bucket"))
 }
 
 /// `html` made safe to show, with its relative references read against the

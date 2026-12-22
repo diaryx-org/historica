@@ -167,6 +167,47 @@ fn the_corpus_answers_alike_with_the_index_and_without() {
     }
 }
 
+/// Every file at every revision, asked of a store that may hold next to
+/// nothing between one question and the next, against one that holds all it
+/// reads. What a bound lets go of is read again, and never missed.
+fn bounded_alike(name: &str, root: &Path) {
+    let whole = Store::open(root).expect("a store");
+    let revisions: Vec<RevisionId> = whole.revisions().map(|(id, _)| *id).collect();
+    for most in [0, 200, 4096] {
+        let bounded = Store::open(root).expect("a store").holding(most);
+        for revision in &revisions {
+            for file in &files(&whole) {
+                let told = |store: &Store| {
+                    store
+                        .content_of_with(revision, file, Caching::Take)
+                        .map(|state| state.map(|state| state.text()))
+                        .map_err(|error| error.to_string())
+                };
+                assert_eq!(
+                    told(&bounded),
+                    told(&whole),
+                    "{name}: {file} at {revision}, holding {most}"
+                );
+                assert!(bounded.states.borrow().width <= most);
+            }
+        }
+        let read = bounded.read.borrow();
+        assert!(
+            read.operations.len() + read.resolutions.len() <= 1 || read.width <= most,
+            "{name}: {} bytes of documents held, of {most}",
+            read.width
+        );
+    }
+}
+
+#[test]
+fn the_corpus_answers_alike_however_little_is_held() {
+    for name in ["merged", "tree", "links", "modes", "whole"] {
+        let (_scratch, store) = from_corpus(name, &[(name, "")]);
+        bounded_alike(name, store.root());
+    }
+}
+
 /// One revision recorded from the folder as it stands.
 fn recorded(
     store: &mut Store,
@@ -238,6 +279,7 @@ fn a_history_with_branches_and_merges_answers_alike() {
 
     let store = Store::open(store.root()).expect("reopened");
     answers_alike("branches", &store);
+    bounded_alike("branches", store.root());
 }
 
 /// A `keep` counts into a payload's lines as readily as into a document's,

@@ -19,6 +19,8 @@ ammonia = "4.1"
 console_error_panic_hook = "0.1"
 dioxus.workspace = true
 dioxus-ssr.workspace = true
+# One opening of a store at a time.
+futures-util = "0.3"
 # By path, as historica-view takes it: one historica under both.
 historica = { version = "1.0.0-rc.8", path = "../../..", default-features = false }
 historica-hub-app.workspace = true

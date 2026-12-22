@@ -363,11 +363,14 @@ workers with `--dry-run` and uploads nothing.
   ones.
 - **Hydration**, once Dioxus's server half builds for a worker, or by writing
   the hydration context the client reads.
-- **Large repositories.** The Durable Object holds the whole history, and a
-  Durable Object has 128 MB; bytes the pages never read could stay in R2.
-  Historica's own history, 691 revisions in 4,542 files and 16 MB, takes
-  29 MB open and 87 MB after sixty revisions' diffs, measured natively.
-  Diaryx's last 329 commits, 54 MB, take 61 MB open and 170 MB after the
-  same, so a repository that size does not fit yet.
+- **Large repositories.** A Durable Object has 128 MB, and holds a whole
+  history. It keeps the files deflated, leaves files of bytes in R2, and holds
+  2 MB of what it has read between pages. The last 329 commits of Diaryx, 51
+  MB as pushed, come to 80 MB of its memory and stay there. A history of more
+  than 24 MB deflated is not opened: its pages say so, and `historica fetch`
+  and `git clone` still work. All of Diaryx, 3,800 commits and 243 MB, is
+  54 MB deflated. Opening one that size means leaving its operation documents
+  in R2 as well and asking for a page's worth at a time, and making a merge
+  of its largest files quicker to replay: the slowest took a minute.
 - **Contributions** — offers, issues and remarks, each in its writer's own
   chain, beside the forks they point to.

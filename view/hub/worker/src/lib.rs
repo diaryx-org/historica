@@ -47,6 +47,7 @@
 #![forbid(unsafe_code)]
 
 mod account;
+mod archive;
 mod db;
 mod gate;
 mod push;
@@ -404,12 +405,24 @@ async fn bytes(
         encode(&serde_json::to_string(place)?),
     );
     let mut answered = granted.stub(env)?.fetch_with_str(&asked).await?;
-    if answered.status_code() != 200 {
-        return Response::error("not here", 404);
-    }
     let kind = answered.headers().get("content-type")?;
     let kind = kind.as_deref().unwrap_or("application/octet-stream");
-    pushed(answered.bytes().await?, kind, granted.private())
+    let bytes = match answered.status_code() {
+        200 => answered.bytes().await?,
+        // The object keeps no file of bytes, and says which blob it is. The
+        // digest is one this repository's history names, and the reader was
+        // let through to that history above.
+        repository::LEFT => {
+            let digest = answered.text().await?;
+            let object = env.bucket(BUCKET)?.get(blob(&digest)).execute().await?;
+            match object.as_ref().and_then(|object| object.body()) {
+                Some(body) => body.bytes().await?,
+                None => return Response::error("not here", 404),
+            }
+        }
+        _ => return Response::error("not here", 404),
+    };
+    pushed(bytes, kind, granted.private())
 }
 
 /// Bytes somebody pushed, under [`SANDBOX`].

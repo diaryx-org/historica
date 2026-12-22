@@ -29,6 +29,8 @@ historica = { version = "1.0.0-rc.8", path = "..", default-features = false }
 # through it, unused: the page still never touches a disk.
 historica-minisign = { version = "0.2.0", path = "../minisign", default-features = false }
 jiff = "0.2"
+# Files a host packs in memory: `memory.rs`.
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 # READMEs, rendered for the page; the page sanitises what comes out.
 pulldown-cmark = { version = "0.13.4", default-features = false, features = ["html"] }
 serde = { version = "1", features = ["derive"] }

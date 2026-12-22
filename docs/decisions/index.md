@@ -1131,6 +1131,13 @@ depend on each other in.
   for a new travel class. Nothing is declared in a store, so 0053's argument
   against a manifest stands. The first is `claims/git/`.
 
+- [0105 — A store kept open holds what its host allows](0105-a-store-kept-open-holds-what-its-host-allows.md)
+  A command holds every document it reads, since it is about to end. The
+  hub keeps a store open, which came to hold this history parsed: 139 MB of
+  the 128 a Durable Object has. `Store::holding(bytes)` bounds the documents
+  and the file states held between questions. What goes is read and hashed
+  again, so no answer changes, and a host that says nothing gets what it had.
+
 Not a decision, but the evaluation one of them rests on:
 [`docs/loro.md`](../loro.md) — the initial Loro evaluation, and the conditions
 that would reverse it.

@@ -19,7 +19,8 @@ use crate::document::Document;
 use crate::lanes::Lanes;
 use crate::proposals::Proposal;
 use crate::view::{
-    Failure, FileAt, FileChange, Graph, Hunk, MergeDetail, RevisionSummary, TreeFile, View, Word,
+    Bytes, Failure, FileAt, FileChange, Graph, Hunk, MergeDetail, RevisionSummary, TreeFile, View,
+    Word,
 };
 use crate::workspace::is_markdown;
 
@@ -417,32 +418,29 @@ impl View {
         if let Some(against) = against {
             index.summary(against)?;
         }
-        let detail = self.revision(id, against)?;
-        let mut files = detail.files;
         let mut left = DIFF_LINES;
         let mut cut = BTreeSet::new();
-        for file in &mut files {
+        let detail = self.revision_showing(id, against, |file| {
             if !fits(&mut left, lines_of(file.hunks.as_deref())) {
                 file.hunks = Some(Vec::new());
                 cut.insert(file.file.clone());
             }
-        }
+        })?;
         Ok(Changes {
             against: match &detail.against {
                 Some(against) => Some(index.entry(against)?),
                 None => None,
             },
-            files,
+            files: detail.files,
             cut,
         })
     }
 
     fn merge_of(&self, index: &Index, id: &str) -> Result<Merge, Failure> {
-        let mut detail = self.merge(id)?;
         let mut left = DIFF_LINES;
         let mut cut = BTreeSet::new();
         let mut titles = BTreeMap::new();
-        for file in &mut detail.files {
+        let detail = self.merge_showing(id, |file| {
             if !fits(&mut left, file.lines.len() + lines_of(file.hand.as_deref())) {
                 file.lines.clear();
                 file.contests.clear();
@@ -456,7 +454,7 @@ impl View {
                     titles.insert(line.origin.clone(), title(&origin.message));
                 }
             }
-        }
+        })?;
         Ok(Merge {
             detail,
             titles,
@@ -516,7 +514,7 @@ impl View {
     /// The bytes of the file at `place` as `at` has it, and its path there.
     /// `None` where that moment has no file there, or this copy has the
     /// file's history and not its bytes.
-    pub fn bytes_at(&self, at: &str, place: &Place) -> Result<Option<(String, Vec<u8>)>, Failure> {
+    pub fn bytes_at(&self, at: &str, place: &Place) -> Result<Option<(String, Bytes)>, Failure> {
         let found = self.files(at)?.into_iter().find(|file| match place {
             Place::Path(path) => file.path == *path,
             Place::File(id) => file.file == *id,
@@ -525,7 +523,7 @@ impl View {
         let Some(found) = found.filter(|file| file.kind != "link") else {
             return Ok(None);
         };
-        let bytes = self.file_bytes(at, &found.file)?;
+        let bytes = self.file_held(at, &found.file)?;
         Ok(bytes.map(|bytes| (found.path, bytes)))
     }
 

@@ -1427,6 +1427,10 @@ pub struct Store<F = Disk, C = NoCache> {
     /// not name yet. Decision 0077: set by the writers, cleared by
     /// [`Store::keep_catalogue`].
     unkept: Cell<bool>,
+    /// The most this store holds of what it has read, where the host said
+    /// ([`Store::holding`]). `None` for a command, which is over before it
+    /// matters.
+    most: Option<usize>,
     names: BTreeMap<String, Bookmark>,
     skipped: Skipped,
 }
@@ -1586,6 +1590,9 @@ impl Document {
 /// that at one read rather than one per question.
 #[derive(Debug, Clone, Default)]
 struct Read {
+    /// How many bytes of files `operations` and `resolutions` were read out
+    /// of, counted only where the host set a bound ([`Store::holding`]).
+    width: usize,
     operations: BTreeMap<RevisionId, OperationDocument>,
     resolutions: BTreeMap<RevisionId, ResolutionDocument>,
     /// The stand-ins for payloads whose bytes were destroyed (decision 0066).
@@ -1664,12 +1671,13 @@ impl States {
             .map(|state| Rc::new(State::clone(state)))
     }
 
-    fn hold(&mut self, digest: RevisionId, state: std::sync::Arc<State>) {
+    fn hold(&mut self, digest: RevisionId, state: std::sync::Arc<State>, most: Option<usize>) {
+        let most = most.unwrap_or(STATES_HELD);
         let width = state.width();
-        if width > STATES_HELD {
+        if width > most {
             return;
         }
-        if self.width + width > STATES_HELD {
+        if self.width + width > most {
             self.clear();
         }
         if self.by_digest.insert(digest, state).is_none() {
@@ -1684,8 +1692,37 @@ impl States {
 }
 
 impl Read {
+    /// Make room for a document read out of `width` bytes: where it would
+    /// pass `most`, every document held goes first. Each is read again by
+    /// whoever next asks, and nothing that was learned about a digest goes
+    /// with them.
+    fn make_room(&mut self, width: usize, most: Option<usize>) {
+        let Some(most) = most else {
+            return;
+        };
+        if self.width + width > most {
+            self.let_go();
+        }
+        self.width += width;
+    }
+
+    /// Let go of the documents, and of nothing learned about them.
+    fn let_go(&mut self) {
+        self.operations.clear();
+        self.resolutions.clear();
+        self.width = 0;
+    }
+
+    /// Hold what a pass parsed on its way.
+    fn take(&mut self, pass: &mut catalogue::Pass) {
+        self.operations.append(&mut pass.parsed);
+        self.resolutions.append(&mut pass.resolutions);
+        self.width += pass.width;
+    }
+
     /// Let go of everything, because the directory beneath it has moved.
     fn clear(&mut self) {
+        self.width = 0;
         self.operations.clear();
         self.resolutions.clear();
         self.forgotten.clear();
@@ -1965,8 +2002,29 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             everything: false,
             unkept: Cell::new(false),
             names,
+            most: None,
             skipped,
         })
+    }
+
+    /// The same store, holding at most `bytes` of the documents it has read
+    /// out of `operations/`, and as many again of the file states it has
+    /// replayed, letting go of all of either when it would pass that.
+    ///
+    /// For a host that keeps one store open and asks it one question after
+    /// another. A command holds every document it reads because it is about
+    /// to end; a store that stays open would come to hold its whole history,
+    /// parsed. What is let go of is read, hashed and replayed again by the
+    /// next question that wants it: this is a bound on memory, and never
+    /// changes an answer.
+    ///
+    /// It is counted in the files' own bytes, and what they parse to is
+    /// several times wider. The revision documents, the graph, and where each
+    /// digest is are held whatever this says, and so is what one question
+    /// needs at once. Decision 0105.
+    pub fn holding(mut self, bytes: usize) -> Self {
+        self.most = Some(bytes);
+        self
     }
 
     /// The same store, reading `operations/` itself rather than the cache.
@@ -2290,18 +2348,15 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         // and not read to be found. `check` reads every one, and so does a
         // store with somewhere to keep the catalogue, since what is kept is
         // believed by the next pass about every path it names.
-        let pass = if self.cache.is_none() && !self.everything {
-            catalogue::read_hinted(&self.files, &self.root, &self.payload_hints())?
+        let mut pass = if self.cache.is_none() && !self.everything {
+            catalogue::read_hinted(&self.files, &self.root, &self.payload_hints(), self.most)?
         } else {
-            catalogue::read(&self.files, &self.root, self.cache.as_ref())?
+            catalogue::read(&self.files, &self.root, self.cache.as_ref(), self.most)?
         };
         // Whatever cataloguing had to parse is already the answer to a
         // question this store is about to be asked, so it is kept rather than
         // dropped and read again.
-        let mut read = self.read.borrow_mut();
-        read.operations.extend(pass.parsed);
-        read.resolutions.extend(pass.resolutions);
-        drop(read);
+        self.read.borrow_mut().take(&mut pass);
         // Empty, because nothing above could have filled it: `read` takes
         // `&self.files` and cannot re-enter.
         Ok(self.catalogue.get_or_init(|| pass.catalogue))
@@ -2430,6 +2485,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             learned = true;
             arrived |= forgets.is_some();
             let mut read = self.read.borrow_mut();
+            read.make_room(bytes.len(), self.most);
             match body {
                 Body::Operation(document) => {
                     read.operations.insert(id, document);
@@ -2465,11 +2521,13 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         if self.walked.get().is_some() {
             return Ok(());
         }
-        let pass = catalogue::read(&self.files, &self.root, self.cache.as_ref())?;
-        let mut read = self.read.borrow_mut();
-        read.operations.extend(pass.parsed);
-        read.resolutions.extend(pass.resolutions);
-        drop(read);
+        // Under a bound, what was held makes way for what this parses, which
+        // is itself no more than the bound.
+        if self.most.is_some() {
+            self.read.borrow_mut().let_go();
+        }
+        let mut pass = catalogue::read(&self.files, &self.root, self.cache.as_ref(), self.most)?;
+        self.read.borrow_mut().take(&mut pass);
         let _ = self.walked.set(pass.catalogue);
         Ok(())
     }
@@ -2530,7 +2588,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// rather than an authority. A path whose bytes do not hash to the digest
     /// asked for is not the file wanted, whoever renamed or edited it, and it
     /// is refused exactly where decision 0035 refuses a stale cached state.
-    fn filed_body(&self, id: &RevisionId) -> Result<Option<Body>, StoreError> {
+    ///
+    /// The file's length comes back with it, for [`Read::make_room`].
+    fn filed_body(&self, id: &RevisionId) -> Result<Option<(Body, usize)>, StoreError> {
         let catalogue = self.catalogue()?;
         let Some(filed) = catalogue.at(id) else {
             return Ok(None);
@@ -2550,7 +2610,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         if digest(&bytes) != *id {
             return Ok(None);
         }
-        Ok(Some(parsed(&bytes, &path)?))
+        Ok(Some((parsed(&bytes, &path)?, bytes.len())))
     }
 
     /// Read one digest, holding what came back for the rest of this command.
@@ -2603,7 +2663,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             return Ok(());
         }
         if body.is_none() {
-            self.scan()?;
+            self.scan(id)?;
             let read = self.read.borrow();
             if read.operations.contains_key(id)
                 || read.resolutions.contains_key(id)
@@ -2615,7 +2675,10 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             body = self.filed_body(id)?;
         }
         let mut read = self.read.borrow_mut();
-        match body {
+        if let Some((_, width)) = &body {
+            read.make_room(*width, self.most);
+        }
+        match body.map(|(body, _)| body) {
             Some(Body::Operation(document)) => {
                 read.operations.insert(*id, document);
             }
@@ -2657,8 +2720,13 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// and what `check` reports by name. What this restores is decision
     /// 0003's promise — a catalogue that is missing, stale or wrong costs
     /// time, never an answer.
-    fn scan(&self) -> Result<(), StoreError> {
-        if self.scanned.replace(true) {
+    ///
+    /// `wanted` is the digest it is for. A store with a bound on what it holds
+    /// ([`Store::holding`]) keeps that document alone, so it scans again for
+    /// the next digest nothing places. Either way what forgets what is learned
+    /// whole.
+    fn scan(&self, wanted: &RevisionId) -> Result<(), StoreError> {
+        if self.scanned.replace(true) && self.most.is_none() {
             return Ok(());
         }
         for path in files_claiming(&self.files, &self.root, OPERATIONS_DIR, &OPERATION_SUFFIXES)? {
@@ -2666,6 +2734,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
                 continue;
             };
             let id = digest(&bytes);
+            let keep = self.most.is_none() || id == *wanted;
             let mut read = self.read.borrow_mut();
             if format::is_forgotten_payload(&bytes) {
                 if let Ok(document) = ForgottenPayload::parse(&bytes) {
@@ -2684,7 +2753,10 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
                             standing.push(id);
                         }
                     }
-                    read.resolutions.insert(id, document);
+                    if keep {
+                        read.make_room(bytes.len(), self.most);
+                        read.resolutions.insert(id, document);
+                    }
                     read.absent.remove(&id);
                 }
             } else if let Ok(document) = OperationDocument::parse(&bytes) {
@@ -2694,7 +2766,10 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
                         standing.push(id);
                     }
                 }
-                read.operations.insert(id, document);
+                if keep {
+                    read.make_room(bytes.len(), self.most);
+                    read.operations.insert(id, document);
+                }
                 read.absent.remove(&id);
             }
         }
@@ -5230,16 +5305,18 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         let state = State::from_text(std::str::from_utf8(&bytes).ok()?);
         self.states
             .borrow_mut()
-            .hold(*digest, std::sync::Arc::new(state.clone()));
+            .hold(*digest, std::sync::Arc::new(state.clone()), self.most);
         Some(Rc::new(state))
     }
 
     /// Hold this state in memory for the rest of the command, named by the
     /// digest of its own bytes, as [`Store::keep_state`] names it on disk.
     fn hold_state(&self, state: &Rc<State>) {
-        self.states
-            .borrow_mut()
-            .hold(state.digest(), std::sync::Arc::new(State::clone(state)));
+        self.states.borrow_mut().hold(
+            state.digest(),
+            std::sync::Arc::new(State::clone(state)),
+            self.most,
+        );
     }
 
     /// Hold a file's state that a writer already has, with the digest of its
@@ -5253,7 +5330,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     pub(crate) fn remember_state(&self, digest: RevisionId, state: State) {
         self.states
             .borrow_mut()
-            .hold(digest, std::sync::Arc::new(state));
+            .hold(digest, std::sync::Arc::new(state), self.most);
     }
 
     /// Keep this state, so the next reader does not replay the history to it.
@@ -5276,7 +5353,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         let found = format::digest(text.as_bytes());
         self.states
             .borrow_mut()
-            .hold(found, std::sync::Arc::new(State::clone(state)));
+            .hold(found, std::sync::Arc::new(State::clone(state)), self.most);
         if let Some(cache) = &self.cache {
             cache.keep_state(&found, text.as_bytes());
         }
