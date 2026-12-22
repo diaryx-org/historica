@@ -19,7 +19,7 @@ Kept apart from the page in its own workspace so it can be taken out whole.
 
  browser ──GET /<owner>/<slug>──▶ worker ──gate──▶ Repository (Durable Object, one per repository)
                                     │        reads the manifest, its pages and the site
-                                    │        listing, opens the store from history.tar,
+                                    │        listing, opens the store from history.tar.gz,
                                     │        every file checked against the manifest's
                                     │        digest, and keeps it open until the
                                     │        manifest moves
@@ -123,7 +123,7 @@ the bucket. Each repository has two listings of its own:
   copy `historica fetch` takes by the digest it is checked against;
 - **the site listing**, which names the rest of what `publish.sh` lays
   out: the static view, the git mirror, the store's `historica.txt`, the
-  exported folder, and `history.tar`. A push stages it under its own
+  exported folder, and `history.tar.gz`. A push stages it under its own
   digest, `sites/<digest>`, and the manifest names that digest in its
   metadata, so it is served only once the manifest moves. A repository not
   pushed to since the hub did this still has `site.txt`, which its
@@ -287,7 +287,9 @@ them the push says so, and `git clone` does not reach it. It keeps that copy
 between pushes, under the cache directory, and sends only the files the
 last push did not, with the manifest last. Small files go many to a request,
 as a tar archive, six requests at a time; a request the hub fails is sent
-again. The static view is not sent: the
+again. The history goes compressed, and whole each time it changes. The git
+mirror is packed well once, and after that each push adds a small pack beside
+the large one rather than sending it anew. The static view is not sent: the
 hub serves its own. `HUB_TOKEN`, where it is set, is the key in place of
 the one kept. `historica hub help` has the rest.
 
@@ -324,6 +326,10 @@ cd ~/some/repo && historica hub push --private
 
 Pushing again sends only what changed since the last push, and the
 repository's Durable Object reloads when the manifest moves.
+
+Deploy the hub before pushing to it with a newer `historica-hub`: one from
+before `history.tar.gz` takes such a push and then cannot draw its pages. A
+newer hub still reads `history.tar`.
 
 ## Deploying
 

@@ -6,7 +6,7 @@
 //! offer.txt             `historica offer --into`: the paged manifest
 //! offer-pages/          the pages it names
 //! <slug>.git/           the git mirror, where historica-git is installed
-//! history.tar           <slug>/history, archived
+//! history.tar.gz        <slug>/history, archived
 //! ```
 //!
 //! It is kept between pushes, so each step brings the last push's copy up to
@@ -20,6 +20,8 @@ use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use sha2::{Digest as _, Sha256};
 
 use crate::Failure;
@@ -28,7 +30,9 @@ use crate::config::hex;
 /// The manifest, which is sent last and is not in the listing.
 pub const MANIFEST: &str = "offer.txt";
 /// The archive the hub's Durable Object opens the store from.
-pub const ARCHIVE: &str = "history.tar";
+pub const ARCHIVE: &str = "history.tar.gz";
+/// What an earlier version archived it as, which a kept site may still hold.
+const PLAIN: &str = "history.tar";
 
 /// A site, built.
 #[derive(Debug)]
@@ -102,6 +106,12 @@ pub fn build(repository: &Path, place: &Path, slug: &str, target: &str) -> Resul
     let archive = archive(&site.join(slug).join("history"), slug)?;
     fs::write(site.join(ARCHIVE), archive)
         .map_err(|error| Failure::error(format!("{ARCHIVE}: {error}")))?;
+    match fs::remove_file(site.join(PLAIN)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(Failure::error(format!("{PLAIN}: {error}")));
+        }
+        _ => {}
+    }
 
     let listing = listing(&site)?;
     Ok(Built {
@@ -152,7 +162,8 @@ fn mirror(copy: &Path, work: &Path, bare: &Path) -> Result<Mirror, Failure> {
             .arg(work),
         "historica-git write",
     )?;
-    if !bare.exists() {
+    let fresh = !bare.exists();
+    if fresh {
         run(
             Command::new("git")
                 .args(["init", "--quiet", "--bare"])
@@ -165,9 +176,12 @@ fn mirror(copy: &Path, work: &Path, bare: &Path) -> Result<Mirror, Failure> {
             .arg("-C")
             .arg(work)
             .args(["-c", "push.negotiate=false", "push", "--quiet", "--mirror"])
+            // Or a push that crosses a threshold packs everything anew.
+            .arg("--receive-pack=git -c receive.autogc=false receive-pack")
             .arg(bare),
         "git push",
     )?;
+    pack(bare, fresh)?;
     // The default branch a clone checks out: `main` where there is one.
     let main = Command::new("git")
         .arg("-C")
@@ -196,6 +210,26 @@ fn mirror(copy: &Path, work: &Path, bare: &Path) -> Result<Mirror, Failure> {
     Ok(Mirror::Made)
 }
 
+/// Pack `bare`, so that a clone asks for few files and a push sends few
+/// bytes. A `fresh` mirror is packed whole: historica-git writes in a hurry,
+/// and what it writes packs to a fraction. After that only what is new is
+/// packed, with those packs too small to keep apart, so the large one stays
+/// the file the hub has.
+fn pack(bare: &Path, fresh: bool) -> Result<(), Failure> {
+    let how: &[&str] = if fresh { &["-a"] } else { &["--geometric=2"] };
+    run(
+        Command::new("git")
+            .arg("-C")
+            .arg(bare)
+            // Nothing a clone over plain HTTP reads, and a bitmap is of
+            // every pack, so it would change with each.
+            .args(["-c", "repack.writeBitmaps=false"])
+            .args(["repack", "-d", "-f", "-q"])
+            .args(how),
+        "git repack",
+    )
+}
+
 /// Whether `program` runs at all.
 fn found(program: &OsString) -> bool {
     !matches!(
@@ -208,12 +242,12 @@ fn found(program: &OsString) -> bool {
     )
 }
 
-/// `history` as a tar archive whose entries are `<slug>/history/…`, the
+/// `history` as a compressed tar archive whose entries are `<slug>/history/…`, the
 /// paths the manifest names. The same files make the same bytes: entries in
 /// order, and no time, owner or mode but a file's own executable bit, so a
 /// push that changed nothing sends no new archive.
 pub fn archive(history: &Path, slug: &str) -> Result<Vec<u8>, Failure> {
-    let mut builder = tar::Builder::new(Vec::new());
+    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
     let prefix = format!("{slug}/history");
     for (path, full) in files(history)? {
         let bytes = fs::read(&full)
@@ -231,6 +265,7 @@ pub fn archive(history: &Path, slug: &str) -> Result<Vec<u8>, Failure> {
     }
     builder
         .into_inner()
+        .and_then(GzEncoder::finish)
         .map_err(|error| Failure::error(format!("{ARCHIVE}: {error}")))
 }
 
@@ -336,7 +371,7 @@ mod tests {
         assert_eq!(first, second);
 
         let mut names = Vec::new();
-        let mut read = tar::Archive::new(first.as_slice());
+        let mut read = tar::Archive::new(flate2::read::GzDecoder::new(first.as_slice()));
         for entry in read.entries().unwrap() {
             let entry = entry.unwrap();
             names.push(entry.path().unwrap().to_string_lossy().into_owned());
@@ -348,6 +383,57 @@ mod tests {
                 "notes/history/revisions/2026-10/a.rev.txt"
             ]
         );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_later_pack_leaves_the_large_one_as_it_was() {
+        let root = scratch("pack");
+        let git = |args: &[&str]| {
+            let done = Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=a", "-c", "user.email=a@example.org"])
+                .args(["-c", "commit.gpgsign=false", "-c", "gc.auto=0"])
+                .args(args)
+                .stdout(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(done.success(), "{args:?}");
+        };
+        let packs = || -> Vec<String> {
+            files(&root.join(".git/objects/pack"))
+                .unwrap()
+                .into_keys()
+                .filter(|name| name.ends_with(".pack"))
+                .collect()
+        };
+        git(&["init", "--quiet"]);
+        for at in 0..20 {
+            fs::write(root.join(format!("{at}.txt")), format!("{at}\n")).unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "first"]);
+        pack(&root, true).unwrap();
+        let first = packs();
+        assert_eq!(first.len(), 1);
+
+        fs::write(root.join("0.txt"), "again\n").unwrap();
+        git(&["commit", "--quiet", "-am", "second"]);
+        pack(&root, false).unwrap();
+        let second = packs();
+        assert_eq!(second.len(), 2);
+        assert!(second.contains(&first[0]));
+        // Nothing is left outside a pack.
+        assert!(
+            files(&root.join(".git/objects"))
+                .unwrap()
+                .into_keys()
+                .all(|path| path.starts_with("pack/") || path.starts_with("info/"))
+        );
+        // And with nothing new, nothing changes.
+        pack(&root, false).unwrap();
+        assert_eq!(packs(), second);
         fs::remove_dir_all(&root).unwrap();
     }
 

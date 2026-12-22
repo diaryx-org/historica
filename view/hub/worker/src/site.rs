@@ -13,7 +13,7 @@
 //! - **The site listing**, `site.txt`, names the rest of what `publish.sh`
 //!   lays out, which the manifest does not: the static view, the git
 //!   mirror, the store's `historica.txt`, the exported folder, and
-//!   `history.tar`, which the Durable Object opens the store from.
+//!   `history.tar.gz`, which the Durable Object opens the store from.
 //!
 //! A path neither names is not there, whatever the bucket holds. A digest
 //! that some other repository serves is no answer to a path this one does
@@ -62,7 +62,10 @@ pub fn site_of(prefix: &str, manifest: &worker::Object) -> worker::Result<String
 
 /// The archive of the store that the Durable Object opens, as `push.sh`
 /// names it in the site listing.
-pub const ARCHIVE: &str = "history.tar";
+pub const ARCHIVE: &str = "history.tar.gz";
+
+/// The same, uncompressed, as a push sent it before.
+pub const PLAIN: &str = "history.tar";
 
 /// Where a file whose bytes hash to `digest` is kept.
 pub fn blob(digest: &str) -> String {
@@ -143,9 +146,12 @@ impl Site {
             .map(|digest| Found::Blob(digest.clone()))
     }
 
-    /// The digest of the store's archive, where the site listing names one.
-    pub fn archive(&self) -> Option<&str> {
-        self.listed.get(ARCHIVE).map(String::as_str)
+    /// The digest of the store's archive, where the site listing names one,
+    /// and whether it is compressed.
+    pub fn archive(&self) -> Option<(&str, bool)> {
+        [(ARCHIVE, true), (PLAIN, false)]
+            .into_iter()
+            .find_map(|(path, gzipped)| Some((self.listed.get(path)?.as_str(), gzipped)))
     }
 
     /// Every digest this repository serves.
@@ -268,7 +274,9 @@ mod tests {
             at(Within::Git("info/refs".into())),
             Some(Found::Blob(VIEW.into()))
         );
-        assert_eq!(site.archive(), Some(ARCHIVED));
+        assert_eq!(site.archive(), Some((ARCHIVED, false)));
+        let packed = format!("{VIEW} history.tar\n{ARCHIVED} history.tar.gz\n");
+        assert_eq!(self::site(&[], &packed).archive(), Some((ARCHIVED, true)));
         assert_eq!(blob(README), format!("blobs/sha256/{README}"));
     }
 

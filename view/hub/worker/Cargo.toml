@@ -19,7 +19,9 @@ ammonia = "4.1"
 console_error_panic_hook = "0.1"
 dioxus.workspace = true
 dioxus-ssr.workspace = true
-# One opening of a store at a time.
+# A history arrives compressed.
+flate2 = "1"
+# One opening of a store at a time, and its archive as it arrives.
 futures-util = "0.3"
 # By path, as historica-view takes it: one historica under both.
 historica = { version = "1.0.0-rc.8", path = "../../..", default-features = false }

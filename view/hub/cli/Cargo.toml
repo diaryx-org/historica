@@ -13,6 +13,8 @@ name = "historica-hub"
 path = "src/main.rs"
 
 [dependencies]
+# The history goes up compressed: it is text, and a quarter as wide so.
+flate2 = "1"
 # A push key is typed without being shown.
 rpassword = "7.5"
 serde.workspace = true

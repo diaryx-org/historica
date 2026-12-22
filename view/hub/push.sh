@@ -12,7 +12,7 @@
 # hub has history this copy does not; HUB_FORCE=1 replaces it.
 #
 # What goes up is what ../publish.sh makes — the static view, the export, its
-# paged manifest and the git mirror — plus `history.tar`, the export's
+# paged manifest and the git mirror — plus `history.tar.gz`, the export's
 # `history/` as one archive, which is what the hub's Durable Object opens the
 # repository from. The hub keeps every file once by its digest, so a push is
 # three steps:
@@ -57,7 +57,9 @@ touch "$sent"
 api="$hub/api/repos/$owner/$slug"
 
 SLUG=$slug "$here/../publish.sh" "$repository" "$site" >/dev/null
-tar -C "$site" -cf "$site/history.tar" "$slug/history"
+rm -f "$site/history.tar"
+# No name and no time in the header, so the same history is the same bytes.
+tar -C "$site" -cf - "$slug/history" | gzip -n > "$site/history.tar.gz"
 
 # Every file of the site with its digest, but the manifest.
 listing=$(mktemp)

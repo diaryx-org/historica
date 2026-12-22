@@ -38,6 +38,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::rc::Rc;
 
+use futures_util::StreamExt as _;
 use futures_util::lock::Mutex;
 use historica::format::digest;
 use historica_hub_app::address::{Ask, bytes_href};
@@ -46,7 +47,7 @@ use historica_view::memory::Memory;
 use historica_view::pages::{Body, FilesPage, Place};
 use historica_view::published::{Listed, Listing, Published};
 use historica_view::view::{Bytes, Failure, ROOT, View};
-use worker::{Bucket, DurableObject, Env, Range, Request, Response, State, durable_object};
+use worker::{Bucket, DurableObject, Env, Request, Response, State, durable_object};
 
 use crate::gate::prefix;
 use crate::route::Within;
@@ -263,10 +264,10 @@ impl Repository {
         *self.loaded.borrow_mut() = None;
         let bucket = self.env.bucket(BUCKET)?;
         let listing = &opened.listing;
-        let archive = opened.site.archive().ok_or_else(|| {
-            worker::Error::RustError("the site listing names no history.tar".into())
+        let (archive, gzipped) = opened.site.archive().ok_or_else(|| {
+            worker::Error::RustError("the site listing names no history.tar.gz".into())
         })?;
-        let memory = gather(&bucket, &blob(archive), listing).await?;
+        let memory = gather(&bucket, &blob(archive), gzipped, listing).await?;
         let view = View::open_holding(memory, HOLDING).map_err(failed)?;
         let loaded = Rc::new(Loaded {
             etag: opened.etag.clone(),
@@ -277,13 +278,13 @@ impl Repository {
     }
 }
 
-/// A store's files, out of the archive at `key`: each one `listing` names,
+/// A store's files, out of the archive at `key`, `gzipped` or not: each one `listing` names,
 /// hashed against the digest it is named by.
 ///
 /// Every file of lines is packed, since a page may replay any of them. A file
 /// that is not text is one no page reads the inside of, and it is left in
 /// R2, where a push put it under its digest.
-async fn gather(bucket: &Bucket, key: &str, listing: &Listing) -> Result<Memory> {
+async fn gather(bucket: &Bucket, key: &str, gzipped: bool, listing: &Listing) -> Result<Memory> {
     let mut memory = Memory::new();
     let mut header = false;
     let mut wanted: BTreeMap<&str, &Listed> = listing
@@ -292,59 +293,43 @@ async fn gather(bucket: &Bucket, key: &str, listing: &Listing) -> Result<Memory>
         .map(|file| (file.path.as_str(), file))
         .collect();
 
-    let (mut at, mut width) = (0, archive::WINDOW);
-    loop {
-        let range = Range::OffsetWithLength {
-            offset: at,
-            length: width,
+    let object = bucket.get(key).execute().await?;
+    let body = object.as_ref().and_then(|object| object.body());
+    let mut arriving = body.ok_or_else(|| missing(key))?.stream()?;
+    let mut each = |memory: &mut Memory, path: &str, bytes: &[u8]| {
+        if path == listing.header {
+            memory.insert(Path::new(ROOT).join("historica.txt"), bytes.to_vec());
+            header = true;
+            return Ok(());
+        }
+        let Some(file) = wanted.remove(path) else {
+            return Ok(());
         };
-        let object = bucket.get(key).range(range).execute().await?;
-        let Some((size, body)) = object
-            .as_ref()
-            .and_then(|object| Some((object.size(), object.body()?)))
-        else {
-            return Err(missing(key));
-        };
-        let window = body.bytes().await?;
-        let last = at + window.len() as u64 >= size;
-        let through = archive::files(&window, last, |path, bytes| {
-            if path == listing.header {
-                memory.insert(Path::new(ROOT).join("historica.txt"), bytes.to_vec());
-                header = true;
-                return Ok(());
-            }
-            let Some(file) = wanted.remove(path) else {
-                return Ok(());
-            };
-            let digest = digest(bytes);
-            if digest.to_string() != file.digest {
-                return Err(worker::Error::RustError(format!(
-                    "{path} in the archive is not the file the manifest names"
-                )));
-            }
-            let place = Path::new(ROOT).join(&file.store);
-            match std::str::from_utf8(bytes) {
-                Ok(_) => memory.pack(place, bytes, digest),
-                Err(_) => memory.leave(place, digest, bytes.len() as u64),
-            }
-            Ok(())
-        })?;
-        if memory.width() > LARGEST {
-            return Err(worker::Error::RustError(
+        let digest = digest(bytes);
+        if digest.to_string() != file.digest {
+            return Err(worker::Error::RustError(format!(
+                "{path} in the archive is not the file the manifest names"
+            )));
+        }
+        let place = Path::new(ROOT).join(&file.store);
+        match std::str::from_utf8(bytes) {
+            Ok(_) => memory.pack(place, bytes, digest),
+            Err(_) => memory.leave(place, digest, bytes.len() as u64),
+        }
+        match memory.width() > LARGEST {
+            true => Err(worker::Error::RustError(
                 "its history is larger than the hub can show yet. `historica fetch` and `git \
                  clone` still take a copy"
                     .to_owned(),
-            ));
+            )),
+            false => Ok(()),
         }
-        if last {
-            break;
-        }
-        at += through as u64;
-        width = match through {
-            0 => width * 2,
-            _ => archive::WINDOW,
-        };
+    };
+    let mut reader = archive::Reader::new(gzipped);
+    while let Some(bytes) = arriving.next().await {
+        reader.take(&bytes?, |path, bytes| each(&mut memory, path, bytes))?;
     }
+    reader.finish(|path, bytes| each(&mut memory, path, bytes))?;
 
     let absent = match header {
         true => wanted.keys().next().copied(),
