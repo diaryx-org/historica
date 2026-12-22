@@ -4,6 +4,7 @@
 //! ```text
 //! PUT    /api/repos/<owner>/<slug>                   make it, or make it private or public
 //! PUT    /api/repos/<owner>/<slug>/blobs/<digest>    the bytes of one file
+//! PUT    /api/repos/<owner>/<slug>/blobs             the bytes of many, as a tar
 //! PUT    /api/repos/<owner>/<slug>/site              the site listing, staged
 //! PUT    /api/repos/<owner>/<slug>/offer?site=<sha256>[&force=1]
 //!                                                    the manifest, last
@@ -29,6 +30,12 @@
 //! manifest names it by that digest, in its metadata. So taking the manifest
 //! is the one write that moves the repository: a push refused at the last
 //! step, or stopped halfway, leaves what is served as it was.
+//!
+//! Most of a store's files are a few hundred bytes, and what a request costs
+//! is asking whose key it carries and writing down what it brought. So small
+//! files come many to a request, as a tar archive naming each by its digest,
+//! and are asked about and written down once. They are still kept one by
+//! one: the archive is how they travel, and not how they are stored.
 //!
 //! # No push replaces history
 //!
@@ -80,6 +87,7 @@
 
 use std::collections::HashMap;
 
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use historica_view::published::{Lineage, Published};
 use serde::Deserialize;
 use worker::{Conditional, Env, Method, Request, Response, Result};
@@ -87,6 +95,7 @@ use worker::{Conditional, Env, Method, Request, Response, Result};
 use crate::BUCKET;
 use crate::account::{self, Account};
 use crate::answers;
+use crate::archive;
 use crate::db::{self, Row};
 use crate::gate::{self, Reader};
 use crate::route::{Named, handle_ok, slug_ok};
@@ -128,6 +137,21 @@ pub async fn answer(
                 (Method::Put, ["blobs", digest]) => {
                     let bytes = request.bytes().await?;
                     put_blob(env, &row, digest, bytes).await
+                }
+                (Method::Put, ["blobs"]) => {
+                    let width = request
+                        .headers()
+                        .get("content-length")?
+                        .and_then(|width| width.parse::<usize>().ok());
+                    // Asked before it is read, where the sender says.
+                    if width.is_some_and(|width| width > WIDEST) {
+                        return too_wide();
+                    }
+                    let tar = request.bytes().await?;
+                    if tar.len() > WIDEST {
+                        return too_wide();
+                    }
+                    put_blobs(env, &row, &tar).await
                 }
                 (Method::Put, ["site"]) => {
                     let text = request.text().await?;
@@ -266,24 +290,100 @@ fn described(row: &Row) -> Result<Response> {
 /// `PUT …/blobs/<digest>`: one file's bytes, checked against the digest they
 /// are sent as, and held by the repository from then on.
 async fn put_blob(env: &Env, row: &Row, digest: &str, bytes: Vec<u8>) -> Result<Response> {
-    if !digest_ok(digest) {
-        return Response::error(
-            "a blob is named by its SHA-256 digest, in lowercase hex",
-            400,
-        );
-    }
-    let hashed = historica::format::digest(&bytes).to_string();
-    if hashed != digest {
-        return Response::error(format!("these bytes hash to {hashed}, not {digest}"), 400);
+    if let Err(why) = checked(digest, &bytes) {
+        return Response::error(why, 400);
     }
     // Held first, so a withdrawal racing this one sees a holder and leaves
     // the blob alone; then written, whether or not the bucket had it.
-    db::hold(env, row.id, digest).await?;
+    db::hold(env, row.id, &[digest]).await?;
     env.bucket(BUCKET)?
         .put(blob(digest), bytes)
         .execute()
         .await?;
     Response::empty().map(|response| response.with_status(204))
+}
+
+/// The widest archive of files taken at once. It is held whole while its
+/// files are hashed, in the 128 MB every request to this worker shares.
+const WIDEST: usize = 8 << 20;
+
+/// The most files one archive may hold, each being a write of its own to the
+/// bucket, and a worker being allowed only so many.
+const MOST: usize = 500;
+
+/// How many files of an archive are written at once: as many connections as
+/// Cloudflare lets one request wait on.
+const AT_ONCE: usize = 6;
+
+fn too_wide() -> Result<Response> {
+    Response::error(
+        format!("an archive of files is at most {WIDEST} bytes: send fewer in each"),
+        413,
+    )
+}
+
+/// `PUT …/blobs`: many files' bytes, as a tar archive naming each by its
+/// digest. All of them are checked before any is held, so an archive with one
+/// wrong file in it changes nothing.
+async fn put_blobs(env: &Env, row: &Row, tar: &[u8]) -> Result<Response> {
+    let files = match unpacked(tar) {
+        Ok(files) => files,
+        Err(why) => return Response::error(why, 400),
+    };
+    let digests: Vec<&str> = files.iter().map(|(digest, _)| digest.as_str()).collect();
+    // Held first, as `put_blob` does and for its reason.
+    db::hold(env, row.id, &digests).await?;
+    let bucket = env.bucket(BUCKET)?;
+    stream::iter(files)
+        .map(|(digest, bytes)| {
+            let written = bucket.put(blob(&digest), bytes).execute();
+            async move { written.await.map(|_| ()) }
+        })
+        .buffer_unordered(AT_ONCE)
+        .try_collect::<()>()
+        .await?;
+    Response::empty().map(|response| response.with_status(204))
+}
+
+/// The files of `tar`, each by the digest it is named by, which its bytes
+/// hash to; or why it is not taken.
+fn unpacked(tar: &[u8]) -> std::result::Result<Vec<(String, Vec<u8>)>, String> {
+    let mut files = Vec::new();
+    let read = archive::files(tar, true, |digest, bytes| {
+        if files.len() == MOST {
+            return Err(Unread(format!(
+                "an archive holds at most {MOST} files: send fewer in each"
+            )));
+        }
+        checked(digest, bytes).map_err(Unread)?;
+        files.push((digest.to_owned(), bytes.to_vec()));
+        Ok(())
+    });
+    match read {
+        Ok(_) => Ok(files),
+        Err(Unread(why)) => Err(why),
+    }
+}
+
+/// Why an archive was not taken.
+struct Unread(String);
+
+impl From<std::io::Error> for Unread {
+    fn from(error: std::io::Error) -> Self {
+        Unread(format!("that is not a tar archive: {error}"))
+    }
+}
+
+/// Whether `bytes` are what `digest` names, or why not.
+fn checked(digest: &str, bytes: &[u8]) -> std::result::Result<(), String> {
+    if !digest_ok(digest) {
+        return Err("a blob is named by its SHA-256 digest, in lowercase hex".to_owned());
+    }
+    let hashed = historica::format::digest(bytes).to_string();
+    if hashed != digest {
+        return Err(format!("these bytes hash to {hashed}, not {digest}"));
+    }
+    Ok(())
 }
 
 /// `PUT …/site`: the site listing, naming only what the repository holds,
@@ -607,4 +707,57 @@ async fn read(bucket: &worker::Bucket, key: &str) -> Result<Vec<u8>> {
         )));
     };
     body.bytes().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (name, bytes) in files {
+            let mut header = tar::Header::new_ustar();
+            header.set_size(bytes.len() as u64);
+            header.set_entry_type(tar::EntryType::Regular);
+            builder.append_data(&mut header, name, *bytes).unwrap();
+        }
+        builder.into_inner().unwrap()
+    }
+
+    fn named(bytes: &[u8]) -> String {
+        historica::format::digest(bytes).to_string()
+    }
+
+    #[test]
+    fn an_archive_is_each_file_by_its_digest() {
+        let (one, two) = (named(b"one"), named(b""));
+        let files = unpacked(&tar(&[(&one, b"one"), (&two, b"")])).unwrap();
+        assert_eq!(files, [(one, b"one".to_vec()), (two, Vec::new())]);
+    }
+
+    #[test]
+    fn an_archive_with_one_wrong_file_is_refused_whole() {
+        let one = named(b"one");
+        let wrong = unpacked(&tar(&[(&one, b"one"), (&named(b"two"), b"three")]));
+        assert!(wrong.unwrap_err().contains("hash to"));
+        let unnamed = unpacked(&tar(&[(&one, b"one"), ("offer.txt", b"two")]));
+        assert!(unnamed.unwrap_err().contains("named by"));
+    }
+
+    #[test]
+    fn what_is_not_an_archive_or_is_cut_short_is_refused() {
+        assert!(unpacked(&[7; 2000]).is_err());
+        let bytes = vec![7; 2000];
+        let whole = tar(&[(&named(&bytes), &bytes)]);
+        assert!(unpacked(&whole[..1500]).is_err());
+    }
+
+    #[test]
+    fn an_archive_of_too_many_files_is_refused() {
+        let one = named(b"one");
+        let most: Vec<(&str, &[u8])> = vec![(&one, b"one"); MOST];
+        assert_eq!(unpacked(&tar(&most)).unwrap().len(), MOST);
+        let over: Vec<(&str, &[u8])> = vec![(&one, b"one"); MOST + 1];
+        assert!(unpacked(&tar(&over)).unwrap_err().contains("at most"));
+    }
 }

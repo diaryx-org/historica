@@ -103,7 +103,7 @@ contribution is a fork, which is the contributor's own.
 | `/<owner>/<slug>/raw/<path>` | a file of the exported folder, as a README links to it |
 | `/<owner>/<slug>.git` | the git mirror: `git clone` it |
 | `/api/repos/<owner>/<slug>` | `PUT`: make it, or make it private or public |
-| `…/blobs/<digest>`, `…/site`, `…/offer?site=<digest>` | `PUT`: a push, in that order; `&force=1` replaces history |
+| `…/blobs`, `…/blobs/<digest>`, `…/site`, `…/offer?site=<digest>` | `PUT`: a push, in that order; `&force=1` replaces history. `…/blobs` takes a tar of files named by digest, at most 500 and 8 MB |
 | `…/fork` | `POST`: fork it, as `{"slug": …}` or by the same name |
 | `…/members`, `…/members/<handle>` | `GET`, and `PUT` or `DELETE` one |
 
@@ -285,7 +285,9 @@ sends anything.
 git mirror with `historica-git` and `git` where they are installed; without
 them the push says so, and `git clone` does not reach it. It keeps that copy
 between pushes, under the cache directory, and sends only the files the
-last push did not, eight at a time, with the manifest last. The static view is not sent: the
+last push did not, with the manifest last. Small files go many to a request,
+as a tar archive, six requests at a time; a request the hub fails is sent
+again. The static view is not sent: the
 hub serves its own. `HUB_TOKEN`, where it is set, is the key in place of
 the one kept. `historica hub help` has the rest.
 

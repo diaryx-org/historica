@@ -235,14 +235,17 @@ pub async fn set_member(env: &Env, id: i64, user: &str, member: bool) -> Result<
     Ok(())
 }
 
-/// Record that repository `id` holds `digest`: its bytes were pushed to it.
-pub async fn hold(env: &Env, id: i64, digest: &str) -> Result<()> {
+/// Record that repository `id` holds each of `digests`: their bytes were
+/// pushed to it.
+pub async fn hold(env: &Env, id: i64, digests: &[&str]) -> Result<()> {
+    let json = serde_json::to_string(digests)?;
     db(env)?
         .prepare(
-            r#"insert into "held" ("repository", "digest", "listed") values (?1, ?2, 0)
+            r#"insert into "held" ("repository", "digest", "listed")
+               select ?1, "value", 0 from json_each(?2) where true
                on conflict do nothing"#,
         )
-        .bind(&[(id as f64).into(), digest.into()])?
+        .bind(&[(id as f64).into(), json.into()])?
         .run()
         .await?;
     Ok(())
