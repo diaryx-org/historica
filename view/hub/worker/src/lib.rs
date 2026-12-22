@@ -13,7 +13,9 @@
 //!   `dioxus-ssr` from what the repository's [`Repository`] Durable Object
 //!   answers, with the data they were rendered from in the document for the
 //!   browser to take over from. `/api/page?path=…` is the same data alone,
-//!   which is what the browser fetches to move between pages.
+//!   which is what the browser fetches to move between pages. An answer is
+//!   kept until the next push ([`answers`]), so the object works each page
+//!   out once.
 //! - **Files** — everything else under `/<owner>/<slug>/`, and
 //!   `/<owner>/<slug>.git/…` — each the blob that repository's listings name
 //!   at that path. So `historica fetch <hub>/<owner>/<slug>/offer.txt` and
@@ -47,6 +49,7 @@
 #![forbid(unsafe_code)]
 
 mod account;
+mod answers;
 mod archive;
 mod db;
 mod gate;
@@ -62,7 +65,7 @@ use historica_hub_app::{
     stylesheet, stylesheet_version,
 };
 use historica_view::pages::Place;
-use worker::{Env, Method, Request, Response, Result, Url, event};
+use worker::{Context, Env, Method, Request, Response, ResponseBody, Result, Url, event};
 
 use crate::gate::Reader;
 use crate::route::{Named, Route, Within};
@@ -80,7 +83,7 @@ pub(crate) const AUTH: &str = "AUTH";
 pub(crate) const ASSETS: &str = "ASSETS";
 
 #[event(fetch)]
-async fn fetch(request: Request, env: Env, _context: worker::Context) -> Result<Response> {
+async fn fetch(request: Request, env: Env, context: Context) -> Result<Response> {
     console_error_panic_hook::set_once();
     let url = request.url()?;
     let origin = url.origin().ascii_serialization();
@@ -113,7 +116,7 @@ async fn fetch(request: Request, env: Env, _context: worker::Context) -> Result<
             else {
                 return Response::error("path is wanted", 400);
             };
-            let (page, private) = resolve(&env, &request, &wanted, &origin).await?;
+            let (page, private) = resolve(&env, &context, &request, &wanted, &origin).await?;
             let mut response = Response::from_json(&page)?.with_status(status(&page));
             response
                 .headers_mut()
@@ -169,7 +172,7 @@ async fn fetch(request: Request, env: Env, _context: worker::Context) -> Result<
             Ok(response)
         }
         Route::Home | Route::Page { .. } | Route::NotHere => {
-            let (page, private) = resolve(&env, &request, &address, &origin).await?;
+            let (page, private) = resolve(&env, &context, &request, &address, &origin).await?;
             let mut response = Response::from_html(document(&page))?.with_status(status(&page));
             response
                 .headers_mut()
@@ -194,6 +197,7 @@ fn cache(private: bool) -> &'static str {
 /// their own account.
 async fn resolve(
     env: &Env,
+    context: &Context,
     request: &Request,
     address: &str,
     origin: &str,
@@ -230,16 +234,7 @@ async fn resolve(
                 .await?
                 .is_some_and(|chain| chain.may_be_public()),
         }),
-        ask => {
-            let asked = format!(
-                "https://repository/page?id={}&base={}&ask={}",
-                granted.id(),
-                encode(&format!("/{}", row.named.spelled())),
-                encode(&serde_json::to_string(&ask)?),
-            );
-            let mut answered = granted.stub(env)?.fetch_with_str(&asked).await?;
-            answered.json().await?
-        }
+        ask => answers::answer(env, context, &granted, &ask).await?,
     };
     let page = match answer {
         Answer::Shown(shown) => Page::Repository {
@@ -379,7 +374,7 @@ async fn file(env: &Env, request: &Request, repo: &Named, within: &Within) -> Re
     let Some(body) = object.body() else {
         return Response::error("not here", 404);
     };
-    let mut response = pushed(body.bytes().await?, content_type(path), granted.private())?;
+    let mut response = pushed(body.response_body()?, content_type(path), granted.private())?;
     response
         .headers_mut()
         .set("etag", &etag.unwrap_or_else(|| object.http_etag()))?;
@@ -407,8 +402,8 @@ async fn bytes(
     let mut answered = granted.stub(env)?.fetch_with_str(&asked).await?;
     let kind = answered.headers().get("content-type")?;
     let kind = kind.as_deref().unwrap_or("application/octet-stream");
-    let bytes = match answered.status_code() {
-        200 => answered.bytes().await?,
+    let body = match answered.status_code() {
+        200 => return pushed(answered.into_parts().1, kind, granted.private()),
         // The object keeps no file of bytes, and says which blob it is. The
         // digest is one this repository's history names, and the reader was
         // let through to that history above.
@@ -416,18 +411,22 @@ async fn bytes(
             let digest = answered.text().await?;
             let object = env.bucket(BUCKET)?.get(blob(&digest)).execute().await?;
             match object.as_ref().and_then(|object| object.body()) {
-                Some(body) => body.bytes().await?,
+                Some(body) => body.response_body()?,
                 None => return Response::error("not here", 404),
             }
         }
         _ => return Response::error("not here", 404),
     };
-    pushed(bytes, kind, granted.private())
+    pushed(body, kind, granted.private())
 }
 
 /// Bytes somebody pushed, under [`SANDBOX`].
-fn pushed(bytes: Vec<u8>, kind: &str, private: bool) -> Result<Response> {
-    let mut response = Response::from_bytes(bytes)?;
+///
+/// `body` is passed on as it arrives and never held here: a git pack is tens
+/// of megabytes, and everyone taking one at once shares the 128 MB this
+/// worker has.
+fn pushed(body: ResponseBody, kind: &str, private: bool) -> Result<Response> {
+    let mut response = Response::from_body(body)?;
     let headers = response.headers_mut();
     headers.set("content-type", kind)?;
     // Every byte here was pushed by someone, and is served from the hub's
@@ -463,12 +462,11 @@ async fn view(env: &Env, path: &str, private: bool) -> Result<Response> {
         "index.html" => "https://assets/client/view/".to_owned(),
         path => format!("https://assets/client/view/{path}"),
     };
-    let mut served = env.assets(ASSETS)?.fetch(asked, None).await?;
+    let served = env.assets(ASSETS)?.fetch(asked, None).await?;
     if served.status_code() != 200 {
         return Response::error("not here", 404);
     }
-    let bytes = served.bytes().await?;
-    let mut response = Response::from_bytes(bytes)?;
+    let mut response = Response::from_body(served.into_parts().1)?;
     let headers = response.headers_mut();
     headers.set("content-type", content_type(path))?;
     headers.set("content-security-policy", SANDBOX)?;

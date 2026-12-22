@@ -23,6 +23,8 @@ Kept apart from the page in its own workspace so it can be taken out whole.
                                     │        every file checked against the manifest's
                                     │        digest, and keeps it open until the
                                     │        manifest moves
+                                    ├──▶ R2  answers/<id>/…   a page already worked out, until the
+                                    │                          next push
                                     ▼
                  dioxus-ssr renders the page, with its data as JSON beside it;
                  the client renders the same components from that data, and
@@ -171,6 +173,21 @@ which its page shows. Nothing else is copied. The fork shares the
 repository's root revision, which is what a remark names a repository by
 (`../src/target.rs`), and its owner pushes to it as to any repository of
 theirs.
+
+## Many readers
+
+A repository's Durable Object holds one copy of its history whoever is
+reading, and works out one page at a time. So readers cost it time and not
+memory, and a slow page keeps the others waiting. Each page is therefore
+worked out once: the worker keeps the answer in R2, under `answers/<id>/`, by
+the deployed version, the push, and the page's address, and reads it from
+there until the next push, which deletes them all. A private repository's are
+kept too, behind the same gate as the rest of it. A bucket lifecycle rule
+clears what a deploy leaves behind (Deploying, below).
+
+Files, the git mirror's packs among them, are passed from R2 to the reader as
+they arrive, so what a download takes of the worker's memory does not grow
+with the file or with how many are taking it.
 
 ## Private repositories
 
@@ -328,7 +345,12 @@ In `auth/`:
 6. `npm run deploy`.
 
 Then in `worker/`, after `../build.sh`: `npx wrangler r2 bucket create
-historica-hub` the first time, then `npm run deploy`.
+historica-hub` the first time, with the rule that clears kept pages, then
+`npm run deploy`:
+
+```console
+npx wrangler r2 bucket lifecycle add historica-hub answers answers/ --expire-days 7
+```
 
 To update a deployed hub, in the same order: the migrations first, since
 both workers read the tables they make, then the auth worker, then the hub's

@@ -56,6 +56,9 @@ use crate::{BUCKET, archive, content_type};
 /// The status `/bytes` answers with a digest under, rather than with bytes.
 pub const LEFT: u16 = 202;
 
+/// The header a page's answer names the push it was drawn from in.
+pub const PUSH: &str = "x-historica-push";
+
 /// How many bytes of documents a store holds between one page and the next,
 /// and of files it has replayed. What it holds of either is several times
 /// wider than the bytes, so this is a small part of the 128 MB there are.
@@ -112,7 +115,7 @@ impl DurableObject for Repository {
     /// - `GET /page?id=…&base=…&ask=…`: the page `ask`, an [`Ask`] in JSON,
     ///   names, as an [`Answer`] in JSON, its links under `base`. Always
     ///   `200`; a page that is not there is [`Answer::Missing`], and the
-    ///   worker answers it with a `404`.
+    ///   worker answers it with a `404`. [`PUSH`] names the push it is of.
     /// - `GET /bytes?id=…&at=…&place=…`: the file at `place`, a [`Place`] in
     ///   JSON, as the revision `at` has it, or `404`. A file of bytes, which
     ///   this does not hold, is `202` and the digest it is kept in R2 under,
@@ -150,14 +153,22 @@ impl DurableObject for Repository {
                 };
                 let ask: Ask = serde_json::from_str(ask)?;
                 let spelled = base.trim_start_matches('/');
+                let mut push = None;
                 let answer = match self.load(id).await {
-                    Ok(Some(loaded)) => answer(&loaded.view, base, ask),
+                    Ok(Some(loaded)) => {
+                        push = Some(loaded.etag.clone());
+                        answer(&loaded.view, base, ask)
+                    }
                     Ok(None) => Answer::Missing(format!("Nothing is published as {spelled}.")),
                     Err(failure) => {
                         Answer::Missing(format!("{spelled} could not be read: {failure}"))
                     }
                 };
-                Response::from_json(&answer)
+                let mut response = Response::from_json(&answer)?;
+                if let Some(push) = push {
+                    response.headers_mut().set(PUSH, &push)?;
+                }
+                Ok(response)
             }
             "/bytes" => {
                 let (Some(at), Some(place)) = (query.get("at"), query.get("place")) else {
@@ -350,7 +361,7 @@ async fn gather(bucket: &Bucket, key: &str, listing: &Listing) -> Result<Memory>
 /// Which push `manifest`, repository `prefix`'s manifest object, is: its
 /// etag, and the site listing it names. R2's etag is the hash of the bytes,
 /// so a push that changes only the site listing leaves it as it was.
-fn pushed(prefix: &str, manifest: &worker::Object) -> Result<String> {
+pub fn pushed(prefix: &str, manifest: &worker::Object) -> Result<String> {
     Ok(format!(
         "{} {}",
         manifest.http_etag(),

@@ -25,6 +25,9 @@
 			"bucket_name": "historica-hub"
 		}
 	],
+	// Which deployed version this is. A page kept in R2 is kept for the
+	// version that drew it, so a deploy never shows an older one's.
+	"version_metadata": { "binding": "VERSION" },
 	"durable_objects": {
 		"bindings": [
 			{

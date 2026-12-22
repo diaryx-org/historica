@@ -86,6 +86,7 @@ use worker::{Conditional, Env, Method, Request, Response, Result};
 
 use crate::BUCKET;
 use crate::account::{self, Account};
+use crate::answers;
 use crate::db::{self, Row};
 use crate::gate::{self, Reader};
 use crate::route::{Named, handle_ok, slug_ok};
@@ -440,6 +441,7 @@ async fn put_offer(
     {
         bucket.delete(previous).await?;
     }
+    answers::forget(&bucket, row.id).await?;
     let orphans = db::settle(env, row.id, &named).await?;
     for chunk in orphans.chunks(1000) {
         let keys: Vec<String> = chunk.iter().map(|digest| blob(digest)).collect();
