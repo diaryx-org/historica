@@ -77,7 +77,9 @@ export function hubAuth({ database, secret, baseURL, github, mail }: Settings) {
     // session cookie is unreadable to script, and is not sent with a
     // request from another site. A pushed page runs sandboxed in an origin
     // of its own (the worker's `SANDBOX`), so what it asks of the hub is
-    // such a request, and carries no session.
+    // such a request, and carries no session. A neighbouring subdomain is the
+    // same site, so the worker also asks where a change came from (`foreign`
+    // in ../worker/src/lib.rs), as better-auth does itself.
     advanced: {
       defaultCookieAttributes: { httpOnly: true, sameSite: "lax" },
     },

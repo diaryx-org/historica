@@ -95,8 +95,16 @@ async fn fetch(request: Request, env: Env, context: Context) -> Result<Response>
         None => url.path().to_owned(),
     };
 
-    match Route::of(url.path()) {
+    let route = Route::of(url.path());
+    if let Some(elsewhere) = moved(&env, &url, &route) {
+        return Response::redirect_with_status(elsewhere, 302);
+    }
+
+    match route {
         Route::Auth => env.service(AUTH)?.fetch_request(request).await,
+        Route::Api { .. } if !reading && foreign(&request, &origin)? => {
+            Response::error("that change was asked for from another site", 403)
+        }
         Route::Api { repo, rest } => push::answer(request, &env, &repo, &rest).await,
         _ if !reading => Response::error("not a method the hub answers", 405),
         Route::AccountApi => match account::of(&env, &request).await? {
@@ -167,19 +175,56 @@ async fn fetch(request: Request, env: Env, context: Context) -> Result<Response>
                     }
                 }
             }
-            let mut response = Response::from_html(document(&page))?;
-            response.headers_mut().set("cache-control", cache(true))?;
-            Ok(response)
+            drawn(&page, true)
         }
         Route::Home | Route::Page { .. } | Route::NotHere => {
             let (page, private) = resolve(&env, &context, &request, &address, &origin).await?;
-            let mut response = Response::from_html(document(&page))?.with_status(status(&page));
-            response
-                .headers_mut()
-                .set("cache-control", cache(private))?;
-            Ok(response)
+            drawn(&page, private)
         }
     }
+}
+
+/// `page` as a document, framed by no page but the hub's own: one elsewhere
+/// that could frame it could have its reader press what they cannot see.
+fn drawn(page: &Page, private: bool) -> Result<Response> {
+    let mut response = Response::from_html(document(page))?.with_status(status(page));
+    let headers = response.headers_mut();
+    headers.set("cache-control", cache(private))?;
+    headers.set("content-security-policy", "frame-ancestors 'self'")?;
+    Ok(response)
+}
+
+/// Where a page asked for at the worker's `workers.dev` address is instead:
+/// at the hub's own, `ADDRESS`, where its sessions are. Files, pushes and
+/// `git clone` are answered at either, so what was given the old address
+/// still works.
+fn moved(env: &Env, url: &Url, route: &Route) -> Option<Url> {
+    let page = matches!(
+        route,
+        Route::Home | Route::Account | Route::Page { .. } | Route::NotHere
+    );
+    if !page || !url.host_str()?.ends_with(".workers.dev") {
+        return None;
+    }
+    let mut elsewhere = Url::parse(&env.var("ADDRESS").ok()?.to_string()).ok()?;
+    elsewhere.set_path(url.path());
+    elsewhere.set_query(url.query());
+    Some(elsewhere)
+}
+
+/// Whether a page that is not the hub's asked for `request`, with the
+/// reader's session on it rather than a push key.
+///
+/// `SameSite=Lax` keeps the session off what another *site* asks, and a
+/// neighbouring subdomain, which may be anybody's, is the same site. A
+/// browser names the page's origin on every change it sends, so that is what
+/// is asked. A push key is never the browser's to add.
+fn foreign(request: &Request, origin: &str) -> Result<bool> {
+    let headers = request.headers();
+    let keyed = headers
+        .get("authorization")?
+        .is_some_and(|value| value.starts_with("Bearer "));
+    Ok(!keyed && headers.get("origin")?.is_some_and(|from| from != origin))
 }
 
 /// What a page may be kept as: by nobody between the hub and the reader for
@@ -445,6 +490,10 @@ fn pushed(body: ResponseBody, kind: &str, private: bool) -> Result<Response> {
         // static view pointed at it with `?offer=` from another host. A
         // private one is read here, by a member, and nowhere else.
         headers.set("access-control-allow-origin", "*")?;
+    } else {
+        // Nor may a neighbouring subdomain, which the session is sent from,
+        // load it as a script or an image.
+        headers.set("cross-origin-resource-policy", "same-origin")?;
     }
     Ok(response)
 }

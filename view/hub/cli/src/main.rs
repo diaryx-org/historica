@@ -26,7 +26,7 @@ use crate::config::Config;
 use crate::hub::{Hub, Refused};
 
 /// The hub a login goes to when none is named.
-const DEFAULT_HUB: &str = "https://historica-hub.harrisadam42103.workers.dev";
+const DEFAULT_HUB: &str = "https://historica.diaryx.org";
 
 const HELP: &str = "\
 usage: historica hub <command> [<arguments>]

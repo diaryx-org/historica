@@ -17,6 +17,18 @@
 		// /client/view/, to serve it as each repository's /browse/.
 		"binding": "ASSETS"
 	},
+	// The hub's address. Diaryx's `*.diaryx.org/*` route covers every other
+	// name there, and this one wins by being more specific. The DNS record and
+	// the certificate are the wildcard's.
+	"routes": [
+		{ "pattern": "historica.diaryx.org/*", "zone_name": "diaryx.org" }
+	],
+	// The address it had first, which remotes and older CLIs still name. Its
+	// pages redirect to ADDRESS; its files and its API do not.
+	"workers_dev": true,
+	"vars": { "ADDRESS": "https://historica.diaryx.org" },
+	// Or `wrangler dev` tells the worker it is at the route's address.
+	"dev": { "host": "localhost:8787" },
 	"r2_buckets": [
 		{
 			// Every file pushed, once, under `blobs/sha256/<digest>`; and each

@@ -215,7 +215,15 @@ cookies, and what it asks of the hub is a cross-site request, which the
 session cookie (`HttpOnly`, `SameSite=Lax`, set in `auth/src/auth.ts`) is
 not sent with. So a repository's HTML cannot act as its reader. The static
 view reads a public repository's files as any other origin does, by
-`access-control-allow-origin: *`. The hub's own pages, `/client/`,
+`access-control-allow-origin: *`.
+
+A neighbouring subdomain is not another site to `SameSite`, and at
+`historica.diaryx.org` the neighbours are other people's pages. So a change
+that comes with a session is refused unless its `Origin` is the hub's own, the
+hub's pages can be framed only by the hub, and a private file is served
+`cross-origin-resource-policy: same-origin`.
+
+The hub's own pages, `/client/`,
 `/account/` and `/api/auth/` are not sandboxed. What they show of a
 repository is text, or a document's HTML sanitised by the Durable Object.
 
@@ -339,7 +347,10 @@ In `auth/`:
 
 1. `npx wrangler d1 create historica-hub-auth`, and put the `database_id` it
    prints into `wrangler.jsonc`.
-2. Set `BETTER_AUTH_URL` in `wrangler.jsonc` to the hub's address.
+2. Set `BETTER_AUTH_URL` in `wrangler.jsonc` to the hub's address, and in
+   `worker/wrangler.jsonc` the route and `ADDRESS`. Pages at the worker's
+   `workers.dev` address redirect there, where sessions are; files, pushes and
+   `git clone` are answered at both.
 3. `npx wrangler secret put BETTER_AUTH_SECRET`, a long random string. For
    GitHub sign-in, also `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` from an
    OAuth app whose callback is `<hub>/api/auth/callback/github`.
