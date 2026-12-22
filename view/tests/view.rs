@@ -10,6 +10,7 @@ use historica::record::{Clock as _, Platform, Recording, Restriction, record};
 use historica::store::Store;
 use historica::working::Working;
 use historica_view::memory::Memory;
+use historica_view::pages::{Body, Did, FILE_LINES, Face, FilesPage, LISTED, Place};
 use historica_view::view::{ROOT, View};
 
 const AUTHOR: &str = "Ada Lovelace <ada@example.com>";
@@ -393,4 +394,152 @@ fn a_retargeted_link_is_a_change_of_its_revision() {
         added,
         [(Some("current".to_owned()), "added".to_owned(), true)]
     );
+}
+
+fn file_page(
+    view: &View,
+    at: Option<&str>,
+    path: &str,
+    face: Option<Face>,
+) -> historica_view::pages::FilePage {
+    match view
+        .files_page(at, &Place::Path(path.into()), face)
+        .unwrap()
+    {
+        Some(FilesPage::File(page)) => page,
+        other => panic!("{path} is a file: {other:?}"),
+    }
+}
+
+#[test]
+fn a_file_s_page_says_who_wrote_each_line_through_a_move() {
+    let (base, [added, edited, moved, again]) = travelling("file-page");
+    let view = View::open(into_memory(&base.join("history"))).expect("the store opens");
+
+    let page = file_page(&view, None, "docs/notes.txt", Some(Face::Blame));
+    assert!(page.latest);
+    assert_eq!(page.faces, [Face::Content, Face::Changes, Face::Blame]);
+    let Body::Blame { lines, by, cut } = page.body else {
+        panic!("blame was asked for");
+    };
+    assert_eq!(
+        lines,
+        [
+            (added.to_string(), "first".to_owned()),
+            (edited.to_string(), "second".to_owned()),
+            (again.to_string(), "third".to_owned()),
+        ]
+    );
+    assert_eq!(by[&edited.to_string()].title, "Add a line");
+    assert_eq!(by[&edited.to_string()].author, "Ada Lovelace");
+    assert_eq!(cut, None);
+
+    // The same file by its identifier, at a moment before it moved.
+    let place = Place::File(page.file.clone());
+    let Some(FilesPage::File(before)) = view
+        .files_page(Some(&edited.to_string()), &place, None)
+        .unwrap()
+    else {
+        panic!("a file");
+    };
+    assert_eq!(before.path, "notes.txt");
+    assert!(!before.latest);
+    assert_eq!(before.older, Some(added.to_string()));
+    assert_eq!(before.newer, Some(moved.to_string()));
+    let current: Vec<_> = before
+        .timeline
+        .versions
+        .iter()
+        .map(|v| (v.current, v.elsewhere))
+        .collect();
+    assert_eq!(
+        current,
+        [(false, true), (false, true), (true, false), (false, false)]
+    );
+
+    // A path names what is at it, so the old one is nothing now.
+    let gone = view.files_page(None, &Place::Path("notes.txt".into()), None);
+    assert!(gone.unwrap().is_none());
+}
+
+#[test]
+fn a_folder_s_page_lists_only_what_is_directly_in_it() {
+    let (base, _) = travelling("folder-page");
+    let view = View::open(into_memory(&base.join("history"))).expect("the store opens");
+    let folder = |path: &str| match view
+        .files_page(None, &Place::Path(path.into()), None)
+        .unwrap()
+    {
+        Some(FilesPage::Folder(page)) => page,
+        other => panic!("{path} is a folder: {other:?}"),
+    };
+    let top = folder("");
+    assert_eq!(top.folders, ["docs"]);
+    assert_eq!(top.files.len(), 1);
+    assert_eq!(top.files[0].path, "other.txt");
+    assert_eq!(top.timeline.total, 4);
+    let docs = folder("docs/");
+    assert_eq!(docs.path, "docs");
+    assert_eq!(docs.files[0].path, "docs/notes.txt");
+}
+
+#[test]
+fn a_document_is_rendered_first_and_a_long_file_is_cut() {
+    let (base, mut store) = repository("bodies");
+    fs::write(base.join("GUIDE.md"), "---\ntitle: x\n---\n# Guide\n").unwrap();
+    let long: String = (0..FILE_LINES + 7).map(|n| format!("{n}\n")).collect();
+    fs::write(base.join("long.txt"), long).unwrap();
+    fs::write(base.join("dot.png"), [0x89, b'P', 0, 1]).unwrap();
+    fs::write(base.join("data.bin"), [0, 1, 2]).unwrap();
+    record_folder(&base, &mut store, vec![], "Begin");
+    let view = View::open(into_memory(&base.join("history"))).expect("the store opens");
+
+    let guide = file_page(&view, None, "GUIDE.md", None);
+    assert_eq!(guide.face, Face::Rendered);
+    assert_eq!(guide.body, Body::Document("<h1>Guide</h1>\n".into()));
+
+    let Body::Lines { lines, cut } = file_page(&view, None, "long.txt", None).body else {
+        panic!("lines");
+    };
+    assert_eq!((lines.len(), cut), (FILE_LINES, Some(FILE_LINES + 7)));
+
+    assert_eq!(file_page(&view, None, "dot.png", None).body, Body::Image);
+    // A face a file does not have is answered with one it does.
+    let data = file_page(&view, None, "data.bin", Some(Face::Blame));
+    assert_eq!((data.face, data.body), (Face::Content, Body::Opaque));
+}
+
+#[test]
+fn a_revision_s_page_compares_with_whatever_is_named() {
+    let (base, [added, _, _, again]) = travelling("compare");
+    let view = View::open(into_memory(&base.join("history"))).expect("the store opens");
+    let page = view
+        .revision_page(&again.to_string(), Some(&added.to_string()))
+        .unwrap();
+    let Did::Changes(changes) = page.did else {
+        panic!("a comparison");
+    };
+    assert_eq!(changes.against.unwrap().id, added.to_string());
+    assert_eq!(changes.files.len(), 1);
+    assert_eq!(changes.files[0].from.as_deref(), Some("notes.txt"));
+    assert_eq!(changes.files[0].to.as_deref(), Some("docs/notes.txt"));
+    assert_eq!(page.entry.title, "Add another line");
+
+    let nowhere = "0".repeat(64);
+    assert!(view.revision_page(&nowhere, None).is_err());
+    assert!(
+        view.revision_page(&again.to_string(), Some(&nowhere))
+            .is_err()
+    );
+}
+
+#[test]
+fn the_history_comes_in_parts() {
+    let (base, _) = travelling("parts");
+    let view = View::open(into_memory(&base.join("history"))).expect("the store opens");
+    let page = view.history_page(9).unwrap();
+    assert_eq!((page.part, page.parts, page.total), (1, 1, 4));
+    assert!(page.total < LISTED);
+    assert_eq!(page.lanes.columns, [0, 0, 0, 0]);
+    assert!(page.revisions[0].head);
 }

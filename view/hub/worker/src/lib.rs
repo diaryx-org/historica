@@ -55,12 +55,15 @@ mod route;
 mod site;
 
 use dioxus::prelude::*;
+use historica_hub_app::address::Ask;
 use historica_hub_app::{
-    App, DATA, Listed, Me, PAGE_API, Page, ROOT, STYLESHEET, embedded, stylesheet,
-    stylesheet_version,
+    Answer, App, Content, DATA, Listed, Me, PAGE_API, Page, ROOT, Repo, STYLESHEET, embedded,
+    stylesheet, stylesheet_version,
 };
-use worker::{Env, Method, Request, Response, Result, event};
+use historica_view::pages::Place;
+use worker::{Env, Method, Request, Response, Result, Url, event};
 
+use crate::gate::Reader;
 use crate::route::{Named, Route, Within};
 use crate::site::{Found, MANIFEST, blob};
 
@@ -82,6 +85,11 @@ async fn fetch(request: Request, env: Env, _context: worker::Context) -> Result<
     let origin = url.origin().ascii_serialization();
     let method = request.method();
     let reading = matches!(method, Method::Get | Method::Head);
+    // A page's address is its path and its query.
+    let address = match url.query() {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_owned(),
+    };
 
     match Route::of(url.path()) {
         Route::Auth => env.service(AUTH)?.fetch_request(request).await,
@@ -131,6 +139,17 @@ async fn fetch(request: Request, env: Env, _context: worker::Context) -> Result<
             Ok(response)
         }
         Route::File { repo, within } => file(&env, &request, &repo, &within).await,
+        Route::Bytes { repo, at } => {
+            let place = url.query_pairs().find_map(|(key, value)| match &*key {
+                "path" => Some(Place::Path(value.into_owned())),
+                "file" => Some(Place::File(value.into_owned())),
+                _ => None,
+            });
+            match place {
+                Some(place) => bytes(&env, &request, &repo, &at, &place).await,
+                None => Response::error("path or file is wanted", 400),
+            }
+        }
         Route::Account => {
             let mut page = account_page(&env, &request, &origin).await?;
             // What a link from the hub's mail came back with: `?token=` from
@@ -149,7 +168,7 @@ async fn fetch(request: Request, env: Env, _context: worker::Context) -> Result<
             Ok(response)
         }
         Route::Home | Route::Page { .. } | Route::NotHere => {
-            let (page, private) = resolve(&env, &request, url.path(), &origin).await?;
+            let (page, private) = resolve(&env, &request, &address, &origin).await?;
             let mut response = Response::from_html(document(&page))?.with_status(status(&page));
             response
                 .headers_mut()
@@ -160,7 +179,7 @@ async fn fetch(request: Request, env: Env, _context: worker::Context) -> Result<
 }
 
 /// What a page may be kept as: by nobody between the hub and the reader for
-/// a private repository's.
+/// a private repository's, or one drawn for the account reading it.
 fn cache(private: bool) -> &'static str {
     if private {
         "private, no-store"
@@ -169,13 +188,23 @@ fn cache(private: bool) -> &'static str {
     }
 }
 
-/// The page at `path`, and whether it is a private repository's, or the
-/// reader's own account.
-async fn resolve(env: &Env, request: &Request, path: &str, origin: &str) -> Result<(Page, bool)> {
-    let repo = match Route::of(path) {
+/// The page at `address`, a path and its query, and whether it is only this
+/// reader's: a private repository's, one drawn for whoever is signed in, or
+/// their own account.
+async fn resolve(
+    env: &Env,
+    request: &Request,
+    address: &str,
+    origin: &str,
+) -> Result<(Page, bool)> {
+    let (path, query) = address.split_once('?').unwrap_or((address, ""));
+    let (repo, ask) = match Route::of(path) {
         Route::Home => return Ok((home(env).await?, false)),
         Route::Account => return Ok((account_page(env, request, origin).await?, true)),
-        Route::Page { repo } => repo,
+        Route::Page { repo, ask } => {
+            let asked = Url::parse(&format!("https://hub/?{query}"))?;
+            (repo, ask.asked(asked.query_pairs().into_owned()))
+        }
         _ => {
             return Ok((
                 Page::Missing {
@@ -185,21 +214,48 @@ async fn resolve(env: &Env, request: &Request, path: &str, origin: &str) -> Resu
             ));
         }
     };
-    let Some(granted) = gate::authorize_read(env, request, &repo).await? else {
+    let Some((granted, reader)) = gate::authorize_page(env, request, &repo).await? else {
         return Ok((absent(&repo), false));
     };
     let row = granted.row();
-    let asked = format!(
-        "https://repository/page?id={}&owner={}&slug={}&private={}&forked={}&origin={}",
-        granted.id(),
-        encode(&row.named.owner),
-        encode(&row.named.slug),
-        if row.private { "1" } else { "0" },
-        encode(row.forked_from.as_deref().unwrap_or_default()),
-        encode(origin)
-    );
-    let mut answered = granted.stub(env)?.fetch_with_str(&asked).await?;
-    Ok((answered.json().await?, granted.private()))
+    let signed_in = matches!(reader, Reader::Account(_));
+    let mine = reader == Reader::Account(row.owner.clone());
+    let answer = match ask {
+        // Nobody else is told that there is such a page.
+        Ask::Settings if !mine => Answer::Missing("There is nothing at that address.".to_owned()),
+        Ask::Settings => Answer::Shown(Content::Settings {
+            members: db::members(env, granted.id()).await?,
+            may_be_public: db::chain(env, granted.id(), &reader)
+                .await?
+                .is_some_and(|chain| chain.may_be_public()),
+        }),
+        ask => {
+            let asked = format!(
+                "https://repository/page?id={}&base={}&ask={}",
+                granted.id(),
+                encode(&format!("/{}", row.named.spelled())),
+                encode(&serde_json::to_string(&ask)?),
+            );
+            let mut answered = granted.stub(env)?.fetch_with_str(&asked).await?;
+            answered.json().await?
+        }
+    };
+    let page = match answer {
+        Answer::Shown(shown) => Page::Repository {
+            repo: Repo {
+                owner: row.named.owner.clone(),
+                slug: row.named.slug.clone(),
+                private: row.private,
+                forked_from: row.forked_from.clone(),
+                origin: origin.to_owned(),
+                signed_in,
+                mine,
+            },
+            shown,
+        },
+        Answer::Missing(why) => Page::Missing { why },
+    };
+    Ok((page, granted.private() || signed_in))
 }
 
 /// What a reader is told of a repository that is not there, or that they may
@@ -322,10 +378,45 @@ async fn file(env: &Env, request: &Request, repo: &Named, within: &Within) -> Re
     let Some(body) = object.body() else {
         return Response::error("not here", 404);
     };
-    let bytes = body.bytes().await?;
+    let mut response = pushed(body.bytes().await?, content_type(path), granted.private())?;
+    response
+        .headers_mut()
+        .set("etag", &etag.unwrap_or_else(|| object.http_etag()))?;
+    Ok(response)
+}
+
+/// A file as the revision `at` has it, read from the repository's history
+/// rather than from the folder it was published with. Served as a pushed
+/// file is, which it is.
+async fn bytes(
+    env: &Env,
+    request: &Request,
+    repo: &Named,
+    at: &str,
+    place: &Place,
+) -> Result<Response> {
+    let Some(granted) = gate::authorize_read(env, request, repo).await? else {
+        return Response::error("not here", 404);
+    };
+    let asked = format!(
+        "https://repository/bytes?id={}&at={at}&place={}",
+        granted.id(),
+        encode(&serde_json::to_string(place)?),
+    );
+    let mut answered = granted.stub(env)?.fetch_with_str(&asked).await?;
+    if answered.status_code() != 200 {
+        return Response::error("not here", 404);
+    }
+    let kind = answered.headers().get("content-type")?;
+    let kind = kind.as_deref().unwrap_or("application/octet-stream");
+    pushed(answered.bytes().await?, kind, granted.private())
+}
+
+/// Bytes somebody pushed, under [`SANDBOX`].
+fn pushed(bytes: Vec<u8>, kind: &str, private: bool) -> Result<Response> {
     let mut response = Response::from_bytes(bytes)?;
     let headers = response.headers_mut();
-    headers.set("content-type", content_type(path))?;
+    headers.set("content-type", kind)?;
     // Every byte here was pushed by someone, and is served from the hub's
     // own address. Sandboxed without `allow-same-origin`, a pushed page runs
     // in an opaque origin: it cannot read the hub's cookies, and what it
@@ -336,9 +427,8 @@ async fn file(env: &Env, request: &Request, repo: &Named, within: &Within) -> Re
     // origin does, by `access-control-allow-origin: *`.
     headers.set("content-security-policy", SANDBOX)?;
     headers.set("x-content-type-options", "nosniff")?;
-    headers.set("etag", &etag.unwrap_or_else(|| object.http_etag()))?;
-    headers.set("cache-control", cache(granted.private()))?;
-    if !granted.private() {
+    headers.set("cache-control", cache(private))?;
+    if !private {
         // A published copy is meant to be read from anywhere, including the
         // static view pointed at it with `?offer=` from another host. A
         // private one is read here, by a member, and nowhere else.
@@ -375,7 +465,7 @@ async fn view(env: &Env, path: &str, private: bool) -> Result<Response> {
     Ok(response)
 }
 
-fn content_type(key: &str) -> &'static str {
+pub(crate) fn content_type(key: &str) -> &'static str {
     let extension = key
         .rsplit('.')
         .next()
@@ -393,6 +483,7 @@ fn content_type(key: &str) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "svg" => "image/svg+xml",
+        "avif" => "image/avif",
         "pdf" => "application/pdf",
         _ => "application/octet-stream",
     }

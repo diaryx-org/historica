@@ -54,14 +54,17 @@ export function layout(rows: Row[]): Layout {
     lanes[column] = null;
     columns.push(column);
 
+    // Lanes the node opens or continues, and ones it joins, whose own line
+    // passes the row as well.
     const fromNode = new Set<number>();
+    const joined = new Set<number>();
     // Parents the store does not hold have nothing to draw a line to.
     const parents = row.parents.filter((parent) => present.has(parent));
     parents.forEach((parent, index) => {
       const already = lanes.indexOf(parent);
       if (already >= 0) {
         // A lane already waits for it: join that lane rather than open another.
-        fromNode.add(already);
+        if (!fromNode.has(already)) joined.add(already);
         return;
       }
       const lane = index === 0 && lanes[column] === null ? column : free();
@@ -72,9 +75,12 @@ export function layout(rows: Row[]): Layout {
     while (lanes.length > 0 && lanes[lanes.length - 1] === null) lanes.pop();
     width = Math.max(width, lanes.length, column + 1);
     below.push(
-      lanes.flatMap((id, lane) =>
-        id === null ? [] : [{ lane, id, fromNode: fromNode.has(lane) }],
-      ),
+      lanes.flatMap((id, lane) => {
+        if (id === null) return [];
+        const through = fromNode.has(lane) ? [] : [{ lane, id, fromNode: false }];
+        const node = fromNode.has(lane) || joined.has(lane);
+        return node ? [...through, { lane, id, fromNode: true }] : through;
+      }),
     );
   }
 

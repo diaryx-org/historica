@@ -6,6 +6,7 @@
 //! data instead of loading it. Where the data is missing or unreadable, the
 //! worker's page stays as it is: every link in it is an ordinary link.
 
+#![cfg(target_arch = "wasm32")]
 #![forbid(unsafe_code)]
 
 use dioxus::prelude::*;

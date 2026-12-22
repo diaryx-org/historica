@@ -98,6 +98,8 @@ Cargo workspace of its own, apart from the one the rest of this repository is.
 | `src/memory.rs` | a read-only `Filesystem` over files held in memory |
 | `src/view.rs` | the questions the page asks, answered natively and tested with `cargo test` |
 | `src/published.rs` | a published copy's manifest, whole or paged, and the files it lists |
+| `src/pages.rs` | those answers put together as whole pages, bounded, for a host that renders them itself (the hub) |
+| `src/lanes.rs` | the history graph's lanes: which column each revision is drawn in |
 | `src/workspace.rs` | the README at a revision |
 | `src/proposals.rs` | the open proposals, and the claims over their tips |
 | `src/target.rs` | what a remark is about: a repository by its root revision, a file by its identifier |

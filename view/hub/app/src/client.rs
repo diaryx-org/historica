@@ -45,15 +45,22 @@ pub(crate) fn go(mut shown: Signal<Page>, path: String, push: bool) {
     });
 }
 
-/// The page shown, fetched again where it is: the account page after a
-/// change to the account.
+/// The page shown, fetched again where it is: after a change to an account
+/// or a repository.
 pub(crate) async fn refresh(mut shown: Signal<Page>) {
-    let Some(path) = web_sys::window().and_then(|window| window.location().pathname().ok()) else {
+    let Some(path) = web_sys::window().and_then(|window| here(&window)) else {
         return;
     };
     if let Some(page) = fetch(&path).await {
         shown.set(page);
     }
+}
+
+/// Where the browser is: the path and its query, which a repository's pages
+/// are asked by.
+fn here(window: &web_sys::Window) -> Option<String> {
+    let location = window.location();
+    Some(location.pathname().ok()? + &location.search().unwrap_or_default())
 }
 
 async fn fetch(path: &str) -> Option<Page> {
@@ -80,22 +87,32 @@ async fn fetch(path: &str) -> Option<Page> {
 /// A call to better-auth under `/api/auth/`: its JSON answer, or the
 /// message it failed with. `Null` for `body` is a `GET`.
 pub(crate) async fn auth(path: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
+    let method = if body.is_null() { "GET" } else { "POST" };
+    call(method, &format!("/api/auth/{path}"), body).await
+}
+
+/// A call to the hub as the session: its JSON answer, `Null` where it has
+/// none, or the message it was refused with.
+pub(crate) async fn call(
+    method: &str,
+    path: &str,
+    body: serde_json::Value,
+) -> Result<serde_json::Value, String> {
     let window = web_sys::window().ok_or("no window")?;
     let init = web_sys::RequestInit::new();
     init.set_credentials(web_sys::RequestCredentials::SameOrigin);
+    init.set_method(method);
     if !body.is_null() {
-        init.set_method("POST");
         let headers = web_sys::Headers::new().map_err(|_| "no headers")?;
         let _ = headers.set("content-type", "application/json");
         init.set_headers(&headers);
         init.set_body(&wasm_bindgen::JsValue::from_str(&body.to_string()));
     }
-    let response: web_sys::Response =
-        JsFuture::from(window.fetch_with_str_and_init(&format!("/api/auth/{path}"), &init))
-            .await
-            .map_err(|_| "the hub did not answer".to_owned())?
-            .dyn_into()
-            .map_err(|_| "not a response")?;
+    let response: web_sys::Response = JsFuture::from(window.fetch_with_str_and_init(path, &init))
+        .await
+        .map_err(|_| "the hub did not answer".to_owned())?
+        .dyn_into()
+        .map_err(|_| "not a response")?;
     let text = match response.text() {
         Ok(text) => JsFuture::from(text)
             .await
@@ -109,6 +126,8 @@ pub(crate) async fn auth(path: &str, body: serde_json::Value) -> Result<serde_js
         let message = answer["message"]
             .as_str()
             .map(str::to_owned)
+            // better-auth says why in JSON, and the hub's worker in text.
+            .or_else(|| Some(text.trim().to_owned()).filter(|text| !text.is_empty()))
             .unwrap_or_else(|| format!("{} {}", response.status(), response.status_text()));
         return Err(message);
     }
@@ -120,8 +139,7 @@ pub(crate) fn use_history(shown: Signal<Page>) {
     use_hook(move || {
         let runtime = Runtime::current();
         let listener = Closure::<dyn FnMut(web_sys::PopStateEvent)>::new(move |_| {
-            let Some(path) = web_sys::window().and_then(|window| window.location().pathname().ok())
-            else {
+            let Some(path) = web_sys::window().and_then(|window| here(&window)) else {
                 return;
             };
             runtime.in_scope(ScopeId::ROOT, || go(shown, path, false));

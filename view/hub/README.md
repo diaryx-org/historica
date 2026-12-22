@@ -1,7 +1,7 @@
 # historica hub
 
 A forge for Historica repositories on Cloudflare: a worker that renders each
-repository's front page with Dioxus, a Dioxus client that takes the page over
+repository's pages with Dioxus, a Dioxus client that takes the page over
 in the browser, R2 holding every file pushed once by its digest, a Durable
 Object per repository holding it open in memory, D1 saying who owns and who
 may read each repository, and a second worker running better-auth for
@@ -42,6 +42,10 @@ Kept apart from the page in its own workspace so it can be taken out whole.
   account page's calls to better-auth. `app/src/hub.css` is the hub's own
   styles over unit's, in unit's tokens; the worker serves the two as one
   stylesheet at `/style.css?v=<its digest>`, which a browser keeps for good.
+  `app/src/address.rs` spells every page's address and reads it back, and
+  `app/src/repository.rs` draws a repository's pages from what
+  `historica-view` answers (`../src/pages.rs`), touching nothing only a
+  browser has.
 - **`client/`** is the browser's entry point, built to
   `worker/public/client/` by `build.sh`, which also copies the static view,
   `../web/dist`, to `worker/public/client/view/`. The worker serves that
@@ -86,9 +90,14 @@ contribution is a fork, which is the contributor's own.
 | | |
 |---|---|
 | `/<owner>/<slug>` | the front page |
+| `…/files`, `…/files/<revision>` | the folder, latest or as a revision has it: `?path=` or `?file=` picks one, `&as=` `content`, `changes`, `blame` or `rendered` |
+| `…/files/<revision>/bytes` | the bytes of a file there, by `?path=` or `?file=` |
+| `…/history`, `…/history/<revision>` | the graph, in parts (`?part=`), and what a revision did, or how it compares (`?against=<revision>`) |
+| `…/proposals`, `…/proposals?name=<bookmark>` | the open proposals, and one of them |
+| `…/settings` | who may read it, to its owner alone |
 | `/<owner>/<slug>/offer.txt` | the manifest: `historica fetch` it |
 | `/<owner>/<slug>/<path>` | a file of the site: a page of the manifest, a file of the export |
-| `/<owner>/<slug>/browse/` | the static view, for History and Files |
+| `/<owner>/<slug>/browse/` | the static view, over the same files |
 | `/<owner>/<slug>/raw/<path>` | a file of the exported folder, as a README links to it |
 | `/<owner>/<slug>.git` | the git mirror: `git clone` it |
 | `/api/repos/<owner>/<slug>` | `PUT`: make it, or make it private or public |
@@ -97,6 +106,11 @@ contribution is a fork, which is the contributor's own.
 | `…/members`, `…/members/<handle>` | `GET`, and `PUT` or `DELETE` one |
 
 The spike's `/<slug>` addresses are gone, not moved.
+
+Pages and pushed files share `/<owner>/<slug>/`, so a page's address is
+strict: a revision is its whole digest, and everything else a page is asked
+is in its query. `history/historica.txt` is a file, whatever the pages are
+called.
 
 ## One copy of every file
 
@@ -167,11 +181,13 @@ what it was forked from. A fork of a private repository is private, and
 cannot be made public while that repository is private.
 
 Every read of a repository goes through one gate in the worker,
-`gate::authorize_read`: pages, page data, files, `offer.txt`, the static
+`gate::authorize_read`, or for pages `gate::authorize_page`, which also says
+who is reading: pages, page data, files, `offer.txt`, the static
 view and the git mirror. A reader it refuses gets a `404`, the same as for a
 repository that is not there. The gate's answer is the only way to reach a
 repository's Durable Object or its listings, and what a private repository
-serves is `cache-control: private, no-store`, without the
+serves is `cache-control: private, no-store`, as is any page drawn for
+somebody signed in, without the
 `access-control-allow-origin: *` a public one has.
 
 Every pushed file — the static view, the export, raw files, the manifest
@@ -183,7 +199,8 @@ session cookie (`HttpOnly`, `SameSite=Lax`, set in `auth/src/auth.ts`) is
 not sent with. So a repository's HTML cannot act as its reader. The static
 view reads a public repository's files as any other origin does, by
 `access-control-allow-origin: *`. The hub's own pages, `/client/`,
-`/account/` and `/api/auth/` are not sandboxed.
+`/account/` and `/api/auth/` are not sandboxed. What they show of a
+repository is text, or a document's HTML sanitised by the Durable Object.
 
 Today a reader is known by the hub's session cookie alone, so a private
 repository is readable in a member's browser, and not yet by
@@ -337,20 +354,18 @@ workers with `--dry-run` and uploads nothing.
   even where a browser ignores the sandbox, and is the stronger fix.
 - **The static view of a private repository.** Sandboxed, it reads the
   repository's files from an opaque origin, which carries no session, so a
-  private repository's History and Files do not load there. Its front page,
-  rendered by the hub, does.
+  private repository does not load there. The hub's own pages show all it
+  would.
 - **Repository settings** beyond private and members: handing a repository
   over, renaming it, deleting it. A handle that is changed is free for
   another account to take, and with it the old addresses.
-- **A Fork button**, and pages for members and settings: today they are
-  the API alone.
 - **The front page lists public repositories** only, not a member's private
   ones.
 - **Hydration**, once Dioxus's server half builds for a worker, or by writing
   the hydration context the client reads.
-- **History and Files rendered by the hub**, rather than handed to the static
-  view: the Durable Object already holds the `View` that answers them.
 - **Large repositories.** The Durable Object holds the whole history, and a
   Durable Object has 128 MB; bytes the pages never read could stay in R2.
+  Historica's own history, 691 revisions in 4,542 files and 16 MB, takes
+  29 MB open and 87 MB after sixty revisions' diffs, measured natively.
 - **Contributions** — offers, issues and remarks, each in its writer's own
   chain, beside the forks they point to.

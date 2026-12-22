@@ -282,6 +282,12 @@ fn a_change_set_is_a_proposal_until_it_is_decided() {
     assert_eq!(only.tip, two.to_string());
     assert_eq!(only.revisions, [two.to_string(), one.to_string()]);
     assert!(!only.stale);
+    // Its page is everything it would change, against what it stands on.
+    let page = view.proposal_page(&only.name).unwrap().expect("its page");
+    assert_eq!(page.changes.against.unwrap().id, begin.to_string());
+    assert_eq!(page.changes.files.len(), 1);
+    assert_eq!(page.changes.files[0].to.as_deref(), Some("LIST.md"));
+    assert!(view.proposal_page("change-sets/none").unwrap().is_none());
     // The tip is a head, and the repository is still read at `main`.
     assert_eq!(view.front().unwrap(), Some(begin.to_string()));
 

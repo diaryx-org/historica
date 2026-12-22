@@ -29,14 +29,20 @@ use unit::prelude::*;
 
 pub use historica_view::workspace::Overview;
 
+use historica_view::pages::{Entry, FilesPage, HistoryPage, ProposalPage, RevisionPage};
+use historica_view::proposals::Proposal;
+
 mod account;
+pub mod address;
 #[cfg_attr(feature = "client", path = "client.rs")]
 #[cfg_attr(not(feature = "client"), path = "server.rs")]
 mod client;
 #[cfg(feature = "client")]
 pub use client::start;
+mod repository;
 
 use account::AccountPage;
+use address::Ask;
 
 /// The path the client asks for a page's data at.
 pub const PAGE_API: &str = "/api/page";
@@ -67,17 +73,45 @@ pub struct Repo {
     pub forked_from: Option<String>,
     /// The hub's own address, which the copy commands are spelled against.
     pub origin: String,
-    pub revisions: usize,
-    pub head: Head,
+    /// Whether the reader is signed in, and whether it is theirs: what the
+    /// page offers, and never what the hub allows, which each call checks.
+    pub signed_in: bool,
+    pub mine: bool,
 }
 
-/// The revision a repository is published at.
+/// What a page about a repository shows of it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Head {
-    pub id: String,
-    pub title: String,
-    pub author: String,
-    pub when: String,
+#[serde(rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant, reason = "one page is held at a time")]
+pub enum Content {
+    Overview {
+        overview: Overview,
+        /// The revision the README is read at.
+        front: Entry,
+        revisions: usize,
+    },
+    History(HistoryPage),
+    Revision(RevisionPage),
+    Proposals(Vec<Proposal>),
+    Proposal(ProposalPage),
+    Files(FilesPage),
+    Settings {
+        /// The handles of the accounts its owner added.
+        members: Vec<String>,
+        /// Whether it can be made public: not while it is a fork of a
+        /// private repository.
+        may_be_public: bool,
+    },
+}
+
+/// What a repository's Durable Object answers a page with: it, or why there
+/// is none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant, reason = "one answer is held at a time")]
+pub enum Answer {
+    Shown(Content),
+    Missing(String),
 }
 
 /// A repository the hub holds, as the front page lists it.
@@ -124,9 +158,10 @@ pub enum Page {
     Home {
         repositories: Vec<Listed>,
     },
-    Overview {
+    /// Any page about one repository.
+    Repository {
         repo: Repo,
-        overview: Overview,
+        shown: Content,
     },
     /// `/account/`: signing in, the handle, and the push keys.
     Account {
@@ -150,10 +185,23 @@ impl Page {
     pub fn title(&self) -> String {
         match self {
             Page::Home { .. } => "historica hub".to_owned(),
-            Page::Overview { repo, overview } => overview
-                .title
-                .clone()
-                .unwrap_or_else(|| format!("{}/{}", repo.owner, repo.slug)),
+            Page::Repository { repo, shown } => {
+                let spelled = format!("{}/{}", repo.owner, repo.slug);
+                let what = match shown {
+                    Content::Overview { overview, .. } => {
+                        return overview.title.clone().unwrap_or(spelled);
+                    }
+                    Content::History(_) => "History",
+                    Content::Revision(page) => &page.entry.title,
+                    Content::Proposals(_) => "Proposals",
+                    Content::Proposal(page) => &page.proposal.title,
+                    Content::Files(FilesPage::Folder(page)) if page.path.is_empty() => "Files",
+                    Content::Files(FilesPage::Folder(page)) => &page.path,
+                    Content::Files(FilesPage::File(page)) => &page.path,
+                    Content::Settings { .. } => "Settings",
+                };
+                format!("{what} · {spelled}")
+            }
             Page::Account { .. } => "Account · historica hub".to_owned(),
             Page::Missing { .. } => "Not here · historica hub".to_owned(),
         }
@@ -185,13 +233,8 @@ fn Body(page: Page) -> Element {
     rsx! {
         header { class: "hub-header",
             Link { to: "/", class: "hub-brand", "historica hub" }
-            if let Some(repo) = repo_of(&page) {
-                nav { class: "hub-repo-nav", "aria-label": "Repository",
-                    Link { to: "{repo.path()}", class: "hub-slug", "{repo.owner}/{repo.slug}" }
-                    Link { to: "{repo.path()}", "Overview" }
-                    a { href: "{repo.path()}/browse/#history/{repo.head.id}", "History" }
-                    a { href: "{repo.path()}/browse/#files/{repo.head.id}/d/", "Files" }
-                }
+            if let Page::Repository { repo, shown } = &page {
+                RepoNav { repo: repo.clone(), section: section_of(shown) }
             }
             Spacer {}
             Link { to: "/account/", class: "hub-account", "Account" }
@@ -199,7 +242,7 @@ fn Body(page: Page) -> Element {
         div { class: "hub-page",
             match page {
                 Page::Home { repositories } => rsx! { Home { repositories } },
-                Page::Overview { repo, overview } => rsx! { RepoOverview { repo, overview } },
+                Page::Repository { repo, shown } => rsx! { About { repo, shown } },
                 Page::Account { me, origin, reset, problem } => rsx! {
                     AccountPage { me, origin, reset, problem }
                 },
@@ -212,23 +255,79 @@ fn Body(page: Page) -> Element {
     }
 }
 
-fn repo_of(page: &Page) -> Option<&Repo> {
-    match page {
-        Page::Overview { repo, .. } => Some(repo),
-        Page::Home { .. } | Page::Account { .. } | Page::Missing { .. } => None,
+/// The entry of a repository's navigation that `shown` is under.
+fn section_of(shown: &Content) -> Ask {
+    match shown {
+        Content::Overview { .. } => Ask::Overview,
+        Content::History(_) | Content::Revision(_) => Ask::History { part: 1 },
+        Content::Proposals(_) | Content::Proposal(_) => Ask::Proposals,
+        Content::Files(_) => Ask::path(None, ""),
+        Content::Settings { .. } => Ask::Settings,
+    }
+}
+
+#[component]
+fn RepoNav(repo: Repo, section: Ask) -> Element {
+    let base = repo.path();
+    let mut sections = vec![
+        (Ask::Overview, "Overview"),
+        (Ask::path(None, ""), "Files"),
+        (Ask::History { part: 1 }, "History"),
+        (Ask::Proposals, "Proposals"),
+    ];
+    if repo.mine {
+        sections.push((Ask::Settings, "Settings"));
+    }
+    rsx! {
+        nav { class: "hub-repo-nav", "aria-label": "Repository",
+            Link { to: "{base}", class: "hub-slug", "{repo.owner}/{repo.slug}" }
+            for (ask, label) in sections {
+                Link { key: "{label}", to: ask.href(&base), current: ask == section, "{label}" }
+            }
+        }
+    }
+}
+
+/// A repository's page, by what it shows.
+#[component]
+fn About(repo: Repo, shown: Content) -> Element {
+    let base = repo.path();
+    match shown {
+        Content::Overview {
+            overview,
+            front,
+            revisions,
+        } => rsx! { RepoOverview { repo, overview, front, revisions } },
+        Content::History(page) => rsx! { repository::History { base, page } },
+        Content::Revision(page) => rsx! { repository::Revision { base, page } },
+        Content::Proposals(proposals) => rsx! { repository::Proposals { base, proposals } },
+        Content::Proposal(page) => rsx! { repository::ProposalShown { base, page } },
+        Content::Files(page) => rsx! { repository::Files { base, page } },
+        Content::Settings {
+            members,
+            may_be_public,
+        } => rsx! { repository::Settings { repo, members, may_be_public } },
     }
 }
 
 /// A link within the hub: a plain link to the worker, and a fetch of the next
 /// page's data once the browser has taken over.
 #[component]
-fn Link(to: String, class: Option<String>, children: Element) -> Element {
+fn Link(
+    to: String,
+    class: Option<String>,
+    /// Whether it leads to what is already shown, of the choices it is among.
+    #[props(default)]
+    current: bool,
+    children: Element,
+) -> Element {
     let Shown(shown) = use_context::<Shown>();
     let href = to.clone();
     rsx! {
         a {
             href: "{href}",
             class: class.unwrap_or_default(),
+            "aria-current": current.then_some("page"),
             onclick: move |event: MouseEvent| {
                 // A modified click opens a tab, as a link always has.
                 if client::TAKEN_OVER && event.modifiers().is_empty() {
@@ -298,7 +397,7 @@ fn Command(label: String, text: String) -> Element {
 }
 
 #[component]
-fn RepoOverview(repo: Repo, overview: Overview) -> Element {
+fn RepoOverview(repo: Repo, overview: Overview, front: Entry, revisions: usize) -> Element {
     let title = overview
         .title
         .clone()
@@ -319,17 +418,19 @@ fn RepoOverview(repo: Repo, overview: Overview) -> Element {
                     Link { to: "/{parent}", "{parent}" }
                 }
             }
-            a { href: "{path}/browse/#history/{repo.head.id}",
-                if repo.revisions == 1 { "1 revision" } else { "{repo.revisions} revisions" }
+            Link { to: Ask::History { part: 1 }.href(&path),
+                if revisions == 1 { "1 revision" } else { "{revisions} revisions" }
             }
+            Spacer {}
+            repository::Fork { repo: repo.clone() }
         }
         Section { class: "hub-clone",
             Command { label: "historica", text: "historica fetch {repo.origin}{path}/offer.txt" }
             Command { label: "git", text: "git clone {repo.origin}{path}.git" }
         }
         p { class: "hub-latest",
-            a { href: "{path}/browse/#history/{repo.head.id}", code { "{short(&repo.head.id)}" } }
-            " {repo.head.title} — {repo.head.author}, {day(&repo.head.when)}"
+            Link { to: Ask::revision(&front.id).href(&path), code { "{short(&front.id)}" } }
+            " {front.title} — {front.author}, {day(&front.when)}"
         }
         if let Some(readme) = &overview.readme {
             Card { class: "hub-readme", title: "{readme.path}",

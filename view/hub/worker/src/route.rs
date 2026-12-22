@@ -7,11 +7,16 @@
 //!
 //! ```text
 //! /<owner>/<slug>               its front page
+//! /<owner>/<slug>/history…      its other pages: history, files,
+//!                               proposals, settings, each spelled by
+//!                               [`historica_hub_app::address::Ask`]
+//! /<owner>/<slug>/files/<revision>/bytes
+//!                               a file as that revision has it
 //! /<owner>/<slug>/<path>        a file of the published site: offer.txt,
 //!                               its pages, the export
-//! /<owner>/<slug>/browse/…      the static view, for History and Files:
-//!                               the hub's own copy of the page, reading
-//!                               this repository's files beside it
+//! /<owner>/<slug>/browse/…      the static view: the hub's own copy of the
+//!                               page, reading this repository's files
+//!                               beside it
 //! /<owner>/<slug>/raw/<path>    a file of the exported folder, as a
 //!                               README links to it
 //! /<owner>/<slug>.git/…         the git mirror, for `git clone`
@@ -24,6 +29,8 @@
 //! Nothing here reads a repository or asks who may: a route only names what
 //! was asked for. Which file a path is, is [`crate::site`]'s; who may read
 //! it, [`crate::gate`]'s.
+
+use historica_hub_app::address::{Ask, is_revision};
 
 /// The path the hub's accounts are under, passed to the auth worker.
 const AUTH_PREFIX: &str = "/api/auth/";
@@ -46,8 +53,10 @@ pub enum Route {
     Style,
     /// `/api/repos/<owner>/<slug>/…`: a change to a repository.
     Api { repo: Named, rest: Vec<String> },
-    /// `/<owner>/<slug>`: a repository's front page.
-    Page { repo: Named },
+    /// `/<owner>/<slug>`, or a page under it, before its query is read.
+    Page { repo: Named, ask: Ask },
+    /// `/<owner>/<slug>/files/<revision>/bytes`: a file as `at` has it.
+    Bytes { repo: Named, at: String },
     /// A file of a repository.
     File { repo: Named, within: Within },
     /// Anything else.
@@ -134,14 +143,19 @@ impl Route {
                     _ => Route::NotHere,
                 }
             }
-            [owner, slug] | [owner, slug, ""] => match named(owner, slug) {
-                Some(repo) => Route::Page { repo },
-                None => Route::NotHere,
-            },
             [owner, slug, rest @ ..] => {
                 let Some(repo) = named(owner, slug) else {
                     return Route::NotHere;
                 };
+                if let Some(ask) = Ask::within(rest) {
+                    return Route::Page { repo, ask };
+                }
+                if let ["files", at, "bytes"] = rest
+                    && is_revision(at)
+                {
+                    let at = (*at).to_owned();
+                    return Route::Bytes { repo, at };
+                }
                 let within = match rest {
                     ["browse", inner_path @ ..] => {
                         let path = inner(inner_path);
@@ -255,7 +269,8 @@ mod tests {
             assert_eq!(
                 Route::of(path),
                 Route::Page {
-                    repo: repo("ada", "notes")
+                    repo: repo("ada", "notes"),
+                    ask: Ask::Overview,
                 },
                 "{path}"
             );
@@ -266,8 +281,46 @@ mod tests {
         assert_eq!(
             Route::of("/grace/notes"),
             Route::Page {
-                repo: repo("grace", "notes")
+                repo: repo("grace", "notes"),
+                ask: Ask::Overview,
             }
+        );
+    }
+
+    #[test]
+    fn a_repository_s_pages_are_told_from_its_files() {
+        let at = "2686b27369fed20b8cb8999c19396fc6f195ce36d68048848a7432ec61ffaa46";
+        for (path, ask) in [
+            ("history", Ask::History { part: 1 }),
+            ("files/", Ask::path(None, "")),
+            ("settings", Ask::Settings),
+            (&format!("history/{at}"), Ask::revision(at)),
+        ] {
+            assert_eq!(
+                Route::of(&format!("/ada/notes/{path}")),
+                Route::Page {
+                    repo: repo("ada", "notes"),
+                    ask,
+                },
+                "{path}"
+            );
+        }
+        assert_eq!(
+            Route::of(&format!("/ada/notes/files/{at}/bytes")),
+            Route::Bytes {
+                repo: repo("ada", "notes"),
+                at: at.into(),
+            }
+        );
+        // A repository whose own folder is called `history` is fetched from
+        // under that name.
+        assert_eq!(
+            Route::of("/ada/history/history/history/historica.txt"),
+            file(
+                "ada",
+                "history",
+                Within::Site("history/history/historica.txt".into())
+            )
         );
     }
 

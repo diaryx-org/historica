@@ -32,3 +32,11 @@ pub(crate) async fn auth(
 ) -> Result<serde_json::Value, String> {
     Err("only a browser signs in".to_owned())
 }
+
+pub(crate) async fn call(
+    _method: &str,
+    _path: &str,
+    _body: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    Err("only a browser changes a repository".to_owned())
+}

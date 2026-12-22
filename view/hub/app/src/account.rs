@@ -18,7 +18,7 @@ const BACK: &str = "/account/";
 
 /// What the page says after a press: a notice, or what went wrong.
 #[derive(Clone, PartialEq)]
-enum Said {
+pub(crate) enum Said {
     Notice(String),
     Problem(String),
 }
@@ -47,7 +47,7 @@ pub(crate) fn AccountPage(
 
 /// The notice or the problem, until it is dismissed or the next press.
 #[component]
-fn Told(said: Signal<Option<Said>>) -> Element {
+pub(crate) fn Told(said: Signal<Option<Said>>) -> Element {
     let mut said = said;
     match said() {
         Some(Said::Notice(text)) => rsx! {

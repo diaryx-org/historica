@@ -11,7 +11,10 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib"]
 
-[dependencies]
+# Only ever in a browser. Asked for natively too, the app's `client` feature
+# would reach every crate of a whole-workspace build, and `web-sys` can only
+# panic there.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
 console_error_panic_hook = "0.1"
 dioxus.workspace = true
 dioxus-web.workspace = true

@@ -8,8 +8,9 @@
 //! keeps the store open between requests, and asks R2 only whether the
 //! manifest has moved — one `head` — before answering.
 //!
-//! It answers two things: a page, from the store, and which blob a path of
-//! the repository is, from its listings ([`Site`]). The listings are read
+//! It answers three things: a page, and a file as any revision has it, both
+//! from the store, and which blob a path of the repository is, from its
+//! listings ([`Site`]). The listings are read
 //! first and alone, so serving a file never waits on the store.
 //!
 //! The store is opened from what `push.sh` uploaded: the manifest, its
@@ -26,23 +27,28 @@
 //!
 //! [`Filesystem`]: historica::fs::Filesystem
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::Path;
 use std::rc::Rc;
 
-use historica_hub_app::{Head, Page, Repo};
+use historica_hub_app::address::{Ask, bytes_href};
+use historica_hub_app::{Answer, Content};
 use historica_view::memory::Memory;
+use historica_view::pages::{Body, FilesPage, Place};
 use historica_view::published::{Listing, Published, verified};
-use historica_view::view::{ROOT, View};
-use worker::{Bucket, DurableObject, Env, Request, Response, Result, State, durable_object};
+use historica_view::view::{Failure, ROOT, View};
+use worker::{Bucket, DurableObject, Env, Request, Response, State, durable_object};
 
-use crate::BUCKET;
 use crate::gate::prefix;
 use crate::route::Within;
 use crate::site::{MANIFEST, Site, blob, site_of};
+use crate::{BUCKET, content_type};
+
+/// What a call to the bucket or the runtime answers. Bare `Result` is the
+/// standard one, for what the store answers.
+type Result<T, E = worker::Error> = std::result::Result<T, E>;
 
 /// A repository's listings, as the manifest it read them with left them.
 struct Opened {
@@ -58,8 +64,6 @@ struct Loaded {
     /// Which push it was opened by, as [`Opened::etag`].
     etag: String,
     view: View,
-    revisions: usize,
-    head: Head,
 }
 
 #[durable_object]
@@ -78,12 +82,14 @@ impl DurableObject for Repository {
         }
     }
 
-    /// Two questions, each by query:
+    /// Three questions, each by query:
     ///
-    /// - `GET /page?id=…&owner=…&slug=…&private=…&forked=…&origin=…`: the
-    ///   repository's front [`Page`], as JSON. Always `200`; a page that is
-    ///   not there is [`Page::Missing`], and the worker answers it with a
-    ///   `404`.
+    /// - `GET /page?id=…&base=…&ask=…`: the page `ask`, an [`Ask`] in JSON,
+    ///   names, as an [`Answer`] in JSON, its links under `base`. Always
+    ///   `200`; a page that is not there is [`Answer::Missing`], and the
+    ///   worker answers it with a `404`.
+    /// - `GET /bytes?id=…&at=…&place=…`: the file at `place`, a [`Place`] in
+    ///   JSON, as the revision `at` has it, or `404`.
     /// - `GET /file?id=…&kind=site|raw|git&path=…`: which blob that path is,
     ///   as a [`Found`](crate::site::Found) in JSON, or `404` where the
     ///   repository's listings do not name it.
@@ -112,41 +118,41 @@ impl DurableObject for Repository {
                 }
             }
             "/page" => {
-                let (Some(owner), Some(slug), Some(origin)) =
-                    (query.get("owner"), query.get("slug"), query.get("origin"))
-                else {
-                    return Response::error("owner, slug and origin are wanted", 400);
+                let (Some(base), Some(ask)) = (query.get("base"), query.get("ask")) else {
+                    return Response::error("base and ask are wanted", 400);
                 };
-                let shown = Shown {
-                    owner: owner.clone(),
-                    slug: slug.clone(),
-                    origin: origin.clone(),
-                    private: query.get("private").is_some_and(|value| value == "1"),
-                    forked_from: query
-                        .get("forked")
-                        .filter(|value| !value.is_empty())
-                        .cloned(),
+                let ask: Ask = serde_json::from_str(ask)?;
+                let spelled = base.trim_start_matches('/');
+                let answer = match self.load(id).await {
+                    Ok(Some(loaded)) => answer(&loaded.view, base, ask),
+                    Ok(None) => Answer::Missing(format!("Nothing is published as {spelled}.")),
+                    Err(failure) => {
+                        Answer::Missing(format!("{spelled} could not be read: {failure}"))
+                    }
                 };
-                let spelled = format!("{owner}/{slug}");
-                let page = match self.load(id).await {
-                    Ok(Some(loaded)) => page(&loaded, &shown),
-                    Ok(None) => missing(format!("Nothing is published as {spelled}.")),
-                    Err(failure) => missing(format!("{spelled} could not be read: {failure}")),
+                Response::from_json(&answer)
+            }
+            "/bytes" => {
+                let (Some(at), Some(place)) = (query.get("at"), query.get("place")) else {
+                    return Response::error("at and place are wanted", 400);
                 };
-                Response::from_json(&page)
+                let place: Place = serde_json::from_str(place)?;
+                let Some(loaded) = self.load(id).await? else {
+                    return Response::error("not here", 404);
+                };
+                // Whatever the reader asked for wrongly is not here.
+                let Ok(Some((path, bytes))) = loaded.view.bytes_at(at, &place) else {
+                    return Response::error("not here", 404);
+                };
+                let mut response = Response::from_bytes(bytes)?;
+                response
+                    .headers_mut()
+                    .set("content-type", content_type(&path))?;
+                Ok(response)
             }
             _ => Response::error("not here", 404),
         }
     }
-}
-
-/// What the page says of a repository beyond its store.
-struct Shown {
-    owner: String,
-    slug: String,
-    origin: String,
-    private: bool,
-    forked_from: Option<String>,
 }
 
 impl Repository {
@@ -241,36 +247,9 @@ impl Repository {
             memory.insert(Path::new(ROOT).join(&file.store), bytes);
         }
         let view = View::open(memory).map_err(failed)?;
-
-        let graph = view.graph();
-        let newest = graph
-            .revisions
-            .iter()
-            .find(|revision| revision.head)
-            .or(graph.revisions.first())
-            .ok_or_else(|| worker::Error::RustError("the copy has no revisions".into()))?;
-        let head = Head {
-            id: newest.id.clone(),
-            title: newest
-                .message
-                .trim()
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_owned(),
-            author: newest
-                .author
-                .split(" <")
-                .next()
-                .unwrap_or(&newest.author)
-                .to_owned(),
-            when: newest.when.clone(),
-        };
         let loaded = Rc::new(Loaded {
             etag: opened.etag.clone(),
-            revisions: graph.revisions.len(),
             view,
-            head,
         });
         *self.loaded.borrow_mut() = Some(loaded.clone());
         Ok(Some(loaded))
@@ -288,32 +267,59 @@ fn pushed(prefix: &str, manifest: &worker::Object) -> Result<String> {
     ))
 }
 
-/// The front page of a repository.
-fn page(loaded: &Loaded, shown: &Shown) -> Page {
-    let repo = Repo {
-        owner: shown.owner.clone(),
-        slug: shown.slug.clone(),
-        origin: shown.origin.clone(),
-        private: shown.private,
-        forked_from: shown.forked_from.clone(),
-        revisions: loaded.revisions,
-        head: loaded.head.clone(),
-    };
-    let at = loaded.head.id.as_str();
-    match loaded.view.overview(at) {
-        Ok(mut overview) => {
-            if let Some(readme) = overview.readme.as_mut() {
-                let base = format!("/{}/{}", shown.owner, shown.slug);
-                readme.html = sanitise(&base, &readme.html, &readme.path);
-            }
-            Page::Overview { repo, overview }
-        }
-        Err(failure) => missing(failure.0),
+/// The page `ask` names, or why there is none.
+fn answer(view: &View, base: &str, ask: Ask) -> Answer {
+    match content(view, base, ask) {
+        Ok(Some(shown)) => Answer::Shown(shown),
+        Ok(None) => Answer::Missing("There is nothing at that address.".to_owned()),
+        Err(failure) => Answer::Missing(failure.0),
     }
 }
 
-fn missing(why: String) -> Page {
-    Page::Missing { why }
+/// What the page `ask` names shows. Everything a document renders to is
+/// sanitised here, once, for the worker's markup and the client's alike.
+fn content(view: &View, base: &str, ask: Ask) -> Result<Option<Content>, Failure> {
+    Ok(Some(match ask {
+        Ask::Overview => {
+            let front = view.front_entry()?;
+            let mut overview = view.overview(&front.id)?;
+            if let Some(readme) = overview.readme.as_mut() {
+                readme.html = sanitise(base, None, &readme.html, &readme.path);
+            }
+            Content::Overview {
+                overview,
+                front,
+                revisions: view.revisions(),
+            }
+        }
+        Ask::History { part } => Content::History(view.history_page(part)?),
+        Ask::Revision { id, against } => {
+            Content::Revision(view.revision_page(&id, against.as_deref())?)
+        }
+        Ask::Proposals => Content::Proposals(view.proposals()?),
+        Ask::Proposal { name } => match view.proposal_page(&name)? {
+            Some(page) => Content::Proposal(page),
+            None => {
+                return Err(Failure(format!(
+                    "{name} is not an open proposal: it may have been decided."
+                )));
+            }
+        },
+        Ask::Files { at, place, face } => {
+            let Some(mut page) = view.files_page(at.as_deref(), &place, face)? else {
+                return Ok(None);
+            };
+            if let FilesPage::File(file) = &mut page
+                && let Body::Document(html) = &mut file.body
+            {
+                let at = (!file.latest).then_some(file.at.id.as_str());
+                *html = sanitise(base, at, html, &file.path);
+            }
+            Content::Files(page)
+        }
+        // The worker's to answer: a store does not say who may read it.
+        Ask::Settings => return Ok(None),
+    }))
 }
 
 fn failed(failure: historica_view::view::Failure) -> worker::Error {
@@ -334,43 +340,80 @@ fn io(error: std::io::Error) -> worker::Error {
     worker::Error::RustError(format!("the archive: {error}"))
 }
 
-/// `html` made safe to show, with its relative links read against the
-/// document at `from` and sent to the file as the copy holds it.
-fn sanitise(base: &str, html: &str, from: &str) -> String {
+/// `html` made safe to show, with its relative references read against the
+/// document at `from`, as the revision `at` has the folder, or the front: a
+/// link opens what it names in Files, and a picture is the file's own bytes.
+fn sanitise(base: &str, at: Option<&str>, html: &str, from: &str) -> String {
+    let directory = from
+        .rsplit_once('/')
+        .map(|(directory, _)| directory.to_owned())
+        .unwrap_or_default();
     let rewrite = Rewrite {
         base: base.to_owned(),
-        directory: from
-            .rsplit_once('/')
-            .map(|(dir, _)| dir.to_owned())
-            .unwrap_or_default(),
+        at: at.map(str::to_owned),
+        directory,
     };
     ammonia::Builder::default()
-        .url_relative(ammonia::UrlRelative::Custom(Box::new(rewrite)))
+        .url_relative(ammonia::UrlRelative::PassThrough)
         .add_generic_attributes(["align"])
+        .attribute_filter(
+            move |element, attribute, value| match (element, attribute) {
+                ("a", "href") => Some(rewrite.link(value).into()),
+                (_, "src" | "href" | "cite") => Some(rewrite.source(value).into()),
+                _ => Some(value.into()),
+            },
+        )
         .clean(html)
         .to_string()
 }
 
-/// A relative link, rewritten to where the hub shows what it names.
+/// Where a document's relative references lead on the hub.
 struct Rewrite {
     /// `/<owner>/<slug>`.
     base: String,
+    at: Option<String>,
     directory: String,
 }
 
-impl ammonia::UrlRelativeEvaluate<'_> for Rewrite {
-    fn evaluate<'url>(&self, url: &'url str) -> Option<Cow<'url, str>> {
-        if url.starts_with('#') {
-            return Some(Cow::Borrowed(url));
+impl Rewrite {
+    /// The path within the repository `reference` names, and its fragment;
+    /// `None` where it leads elsewhere, or within the document.
+    fn within(&self, reference: &str) -> Option<(String, String)> {
+        let scheme = reference
+            .split(['/', '?', '#'])
+            .next()
+            .is_some_and(|first| first.contains(':'));
+        if scheme || reference.starts_with("//") || reference.starts_with('#') {
+            return None;
         }
-        let (path, fragment) = match url.split_once('#') {
+        let (path, fragment) = match reference.split_once('#') {
             Some((path, fragment)) => (path, format!("#{fragment}")),
-            None => (url, String::new()),
+            None => (reference, String::new()),
         };
         let path = path.split('?').next().unwrap_or(path);
-        let resolved = resolve(path, &self.directory);
-        let base = &self.base;
-        Some(Cow::Owned(format!("{base}/raw/{resolved}{fragment}")))
+        Some((resolve(path, &self.directory), fragment))
+    }
+
+    fn link(&self, reference: &str) -> String {
+        match self.within(reference) {
+            Some((path, fragment)) => {
+                Ask::path(self.at.as_deref(), &path).href(&self.base) + &fragment
+            }
+            None => reference.to_owned(),
+        }
+    }
+
+    fn source(&self, reference: &str) -> String {
+        match (self.within(reference), &self.at) {
+            (Some((path, _)), Some(at)) => bytes_href(&self.base, at, &Place::Path(path)),
+            // At the front, the exported folder has it, without opening the
+            // store.
+            (Some((path, fragment)), None) => {
+                let path: Vec<String> = path.split('/').map(crate::encode).collect();
+                format!("{}/raw/{}{fragment}", self.base, path.join("/"))
+            }
+            (None, _) => reference.to_owned(),
+        }
     }
 }
 
@@ -394,4 +437,60 @@ fn resolve(reference: &str, directory: &str) -> String {
         }
     }
     parts.join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AT: &str = "2686b27369fed20b8cb8999c19396fc6f195ce36d68048848a7432ec61ffaa46";
+
+    #[test]
+    fn a_document_s_links_open_in_files_and_its_pictures_are_bytes() {
+        let html = concat!(
+            "<a href=\"../src/lib.rs#L3\">a</a>",
+            "<a href=\"/docs\">b</a>",
+            "<img src=\"a pic.png\">",
+        );
+        let front = sanitise("/ada/notes", None, html, "docs/guide.md");
+        assert!(
+            front.contains(r#"href="/ada/notes/files?path=src/lib.rs#L3""#),
+            "{front}"
+        );
+        assert!(
+            front.contains(r#"href="/ada/notes/files?path=docs""#),
+            "{front}"
+        );
+        assert!(
+            front.contains(r#"src="/ada/notes/raw/docs/a%20pic.png""#),
+            "{front}"
+        );
+
+        let then = sanitise("/ada/notes", Some(AT), html, "docs/guide.md");
+        assert!(
+            then.contains(&format!("/ada/notes/files/{AT}?path=docs")),
+            "{then}"
+        );
+        assert!(
+            then.contains(&format!(
+                "/ada/notes/files/{AT}/bytes?path=docs/a%20pic.png"
+            )),
+            "{then}"
+        );
+    }
+
+    #[test]
+    fn a_document_cannot_run_or_leave_by_a_script() {
+        let html = concat!(
+            "<script>alert(1)</script>",
+            "<a href=\"javascript:alert(1)\" onclick=\"alert(1)\">x</a>",
+            "<a href=\"java\tscript:alert(1)\">y</a>",
+            "<a href=\"https://example.org/\">z</a><a href=\"#part\">w</a>",
+        );
+        let clean = sanitise("/ada/notes", None, html, "README.md");
+        assert!(!clean.contains("script"), "{clean}");
+        assert!(!clean.contains("onclick"), "{clean}");
+        assert!(clean.contains(r#"href="https://example.org/""#), "{clean}");
+        assert!(clean.contains(r##"href="#part""##), "{clean}");
+    }
 }

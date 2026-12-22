@@ -7,9 +7,10 @@
 //! since it holds that repository's history and making it public would
 //! publish it.
 //!
-//! Every read of a repository goes through [`authorize_read`]: its pages,
-//! the page data the browser fetches, its files, `offer.txt`, the static
-//! view and the git mirror. It answers with a [`Granted`], and a [`Granted`]
+//! Every read of a repository goes through [`authorize_read`], or for its
+//! pages and the page data the browser fetches [`authorize_page`], the same
+//! gate, which also says who came through: its files, `offer.txt`, the
+//! static view and the git mirror among them. It answers with a [`Granted`], and a [`Granted`]
 //! is the only way to reach the repository's Durable Object or its objects in
 //! the bucket, so a read that skipped the gate would not compile. A reader
 //! the gate refuses is told the repository is not there, exactly as for one
@@ -175,6 +176,23 @@ pub async fn authorize_read(
         Reader::Anyone
     };
     grant(env, row, reader).await
+}
+
+/// The gate for a page, which says what the reader may do as well as showing
+/// them the repository: the [`Granted`], and the account they are signed in
+/// as, if any.
+pub async fn authorize_page(
+    env: &Env,
+    request: &Request,
+    named: &Named,
+) -> Result<Option<(Granted, Reader)>> {
+    let Some(row) = db::repository(env, named).await? else {
+        return Ok(None);
+    };
+    let reader = reader(env, request).await?;
+    Ok(grant(env, row, reader.clone())
+        .await?
+        .map(|granted| (granted, reader)))
 }
 
 /// Whether `reader` may read `row`, and the [`Granted`] if so.

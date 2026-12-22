@@ -10,7 +10,9 @@
 #![forbid(unsafe_code)]
 
 pub mod document;
+pub mod lanes;
 pub mod memory;
+pub mod pages;
 pub mod proposals;
 pub mod published;
 pub mod target;

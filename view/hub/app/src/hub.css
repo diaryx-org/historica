@@ -31,7 +31,9 @@ html, body { margin: 0; }
 .hub-page { max-width: 920px; margin: 0 auto; padding: 16px 16px 48px; display: flex; flex-direction: column; gap: 12px; }
 .hub-page > .unit-heading { margin: 8px 0 0; }
 
-.hub-listing a.hub-listed { display: block; font-family: var(--hub-mono); text-decoration: none; padding: 10px 14px; }
+.hub-header a[aria-current="page"] { color: var(--unit-text); background: var(--unit-control-hover); }
+
+.hub-listing a.hub-listed { display: flex; justify-content: space-between; gap: 12px; font-family: var(--hub-mono); text-decoration: none; padding: 10px 14px; }
 .hub-listing a.hub-listed:hover { background: var(--unit-control-hover); }
 
 .hub-description { font-size: 1.1em; margin: 0; }
@@ -57,3 +59,69 @@ html, body { margin: 0; }
 .hub-markdown th, .hub-markdown td { border: 1px solid var(--unit-border); padding: 4px 10px; }
 .hub-markdown blockquote { margin: 0; padding: 0 14px; border-left: 3px solid var(--unit-border); color: var(--unit-dim); }
 .hub-markdown a:not([href]) { color: inherit; text-decoration: underline dotted; }
+
+.hub-dim { color: var(--unit-dim); margin: 0; }
+.hub-inset { padding: 8px 12px; }
+.hub-message { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.hub-about { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
+.hub-about dt { color: var(--unit-dim); }
+.hub-about dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+
+/* Revisions in a list: the graph's rows, and a file's or folder's versions.
+   A row's height is ROW in repository.rs, which draws the lanes to it. */
+.hub-graph { position: relative; }
+.hub-lanes { position: absolute; top: 0; left: 0; pointer-events: none; }
+.hub-rows { list-style: none; margin: 0; padding: 0; }
+.hub-row { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px; border-radius: var(--unit-radius); white-space: nowrap; }
+.hub-row:hover, .hub-row.on { background: var(--unit-control-hover); }
+.hub-row.on .hub-row-title { font-weight: 600; }
+.hub-row.hub-elsewhere { opacity: 0.6; }
+.hub-row a.hub-row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--unit-text); text-decoration: none; }
+.hub-row a.hub-row-title:hover { text-decoration: underline; }
+.hub-row-who, .hub-row time, .hub-row code { flex: none; color: var(--unit-dim); font-size: 0.9em; }
+.hub-row-who { max-width: 12em; overflow: hidden; text-overflow: ellipsis; }
+.hub-parts { display: flex; justify-content: center; gap: 16px; color: var(--unit-dim); }
+
+.hub-tabs { display: flex; gap: 2px; flex-wrap: wrap; }
+.hub .hub-tab { color: var(--unit-dim); text-decoration: none; padding: 4px 10px; border-radius: var(--unit-radius); }
+.hub .hub-tab:hover, .hub .hub-tab.on { color: var(--unit-text); background: var(--unit-control-hover); }
+.hub-file-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+
+.hub-crumbs { font-family: var(--hub-mono); font-size: 18px; font-weight: 500; margin: 8px 0 0; overflow-wrap: anywhere; }
+.hub-crumbs a { text-decoration: none; }
+.hub-as-of { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--unit-dim); }
+.hub-listing a.hub-folder { font-weight: 600; }
+.hub-listing a.hub-proposal { display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; text-decoration: none; }
+.hub-listing a.hub-proposal:hover { background: var(--unit-control-hover); }
+.hub-proposal strong { color: var(--unit-text); font-weight: 600; }
+.hub-claim { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 14px; }
+.hub-claim code { overflow-wrap: anywhere; color: var(--unit-dim); }
+
+/* A file, or what was done to one. */
+.hub-file { border: 1px solid var(--unit-separator); border-radius: var(--unit-radius); background: var(--unit-surface); overflow-x: auto; }
+.hub-file summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; cursor: pointer; }
+.hub-file[open] summary { border-bottom: 1px solid var(--unit-separator); }
+.hub-file-path { font-family: var(--hub-mono); font-size: 0.9em; overflow-wrap: anywhere; }
+.hub-file-more { padding: 6px 12px; font-size: 0.9em; }
+.hub-code { border-collapse: collapse; width: 100%; font-family: var(--hub-mono); font-size: 12px; line-height: 1.5; }
+.hub-code td { padding: 0 8px; vertical-align: top; }
+.hub-code .hub-number { width: 1%; text-align: right; color: var(--unit-dim); user-select: none; }
+.hub-code .hub-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.hub-code .hub-hunk td { color: var(--unit-dim); background: var(--unit-control-hover); }
+.hub-code .hub-insert { background: color-mix(in srgb, var(--unit-success) 14%, transparent); }
+.hub-code .hub-delete { background: color-mix(in srgb, var(--unit-danger) 14%, transparent); }
+.hub-code .hub-met td { padding: 4px 8px; font-family: var(--unit-font); color: var(--unit-danger); }
+.hub-code .hub-by { width: 1%; max-width: 18em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--unit-dim); }
+.hub-code .hub-by a { color: inherit; text-decoration: none; }
+.hub-code .hub-by a:hover { color: var(--unit-text); text-decoration: underline; }
+.hub-blame .hub-run td { border-top: 1px solid var(--unit-separator); }
+.hub-code tr:target { background: var(--unit-selection); }
+.hub-image { margin: 0; }
+.hub-image img { max-width: 100%; border: 1px solid var(--unit-separator); border-radius: var(--unit-radius); }
+.hub-sides { list-style: none; margin: 0; padding: 0; }
+.hub-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+
+@media (max-width: 640px) {
+  .hub-row-who, .hub-row code, .hub-blame .hub-by + .hub-by { display: none; }
+  .hub-code .hub-by { max-width: 8em; }
+}
