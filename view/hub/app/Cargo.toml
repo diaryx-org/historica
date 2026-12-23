@@ -13,7 +13,14 @@ publish.workspace = true
 # renders it. The worker renders the same components without it.
 client = ["dep:wasm-bindgen-futures", "dep:web-sys", "dep:js-sys", "dep:wasm-bindgen"]
 
+# An address answered from an open store: the worker's Durable Object and the
+# desktop app. The browser asks the worker.
+answer = ["dep:ammonia"]
+
 [dependencies]
+# A README comes back from historica-view unsanitised; it is sanitised once,
+# where the page is answered, so whoever renders the HTML is safe.
+ammonia = { version = "4.1", optional = true }
 dioxus.workspace = true
 unit.workspace = true
 historica-view.workspace = true

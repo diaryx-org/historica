@@ -12,10 +12,6 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-# A README comes back from historica-view unsanitised; the worker
-# sanitises it once, so the HTML it renders and the HTML the client renders
-# from the same data are both safe.
-ammonia = "4.1"
 console_error_panic_hook = "0.1"
 dioxus.workspace = true
 dioxus-ssr.workspace = true
@@ -25,7 +21,7 @@ flate2 = "1"
 futures-util = "0.3"
 # By path, as historica-view takes it: one historica under both.
 historica = { version = "1.0.0-rc.8", path = "../../..", default-features = false }
-historica-hub-app.workspace = true
+historica-hub-app = { workspace = true, features = ["answer"] }
 historica-view.workspace = true
 # A date in D1 as better-auth writes its own.
 js-sys = "0.3"

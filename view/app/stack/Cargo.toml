@@ -1,0 +1,81 @@
+# Features for crates under Blitz that diaryx's app or flower enables and this
+# window's own dependencies do not, so that cargo, and corgi, unify them the same way in
+# both workspaces. corgi keys an artifact on its crate's features and on every
+# dependency's, so one feature apart near the bottom (either's `default`,
+# indexmap's `serde`) rebuilds Stylo, Blitz and wgpu above it rather than
+# taking diaryx's from corgi's shared store. Nothing here is called; it is a
+# workspace-hack, as cargo-hakari would generate one, against another
+# workspace. Regenerate from a corgi report diff when either lock file moves
+# (as ~/Projects/kdbx/app/stack says).
+[package]
+name = "historica-app-stack"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+bitflags = { version = "2", default-features = false, features = ["serde", "std"] }
+blitz-dom = { version = "=0.3.0-beta.6" }
+color = { version = "0.3", default-features = false, features = ["bytemuck"] }
+either = { version = "1" }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+float-cmp = { version = "0.9" }
+foldhash = { version = "0.2" }
+futures-channel = { version = "0.3", default-features = false, features = ["sink"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "io"] }
+half = { version = "2" }
+hashbrown = { version = "0.17" }
+icu_collections = { version = "2", default-features = false, features = ["serde"] }
+icu_properties = { version = "2", features = ["serde"] }
+icu_segmenter = { version = "2", features = ["serde"] }
+image = { version = "0.25", default-features = false, features = ["tiff", "bmp"] }
+indexmap = { version = "2", default-features = false, features = ["rayon", "serde"] }
+litemap = { version = "0.8", default-features = false, features = ["serde"] }
+num-integer = { version = "0.1", default-features = false, features = ["i128"] }
+once_cell = { version = "1" }
+parley = { version = "0.13" }
+peniko = { version = "0.6", default-features = false, features = ["bytemuck"] }
+potential_utf = { version = "0.1", default-features = false, features = ["serde"] }
+rand = { version = "0.8" }
+rand_chacha = { version = "0.3" }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls"] }
+serde_core = { version = "1", features = ["result"] }
+serde_json = { version = "1", default-features = false, features = ["unbounded_depth"] }
+tiny-skia = { version = "0.12" }
+ttf-parser = { version = "0.25", features = ["core_maths", "no-std-float"] }
+x11rb-protocol = { version = "0.13", default-features = false, features = ["std", "shm"] }
+zerotrie = { version = "0.2", default-features = false, features = ["serde", "zerovec", "litemap"] }
+subtle = { version = "2", default-features = false, features = ["const-generics"] }
+smallvec = { version = "1", features = ["write"] }
+icu_provider = { version = "2", default-features = false, features = ["deserialize_postcard_1", "sync"] }
+x11rb = { version = "0.13", default-features = false, features = ["allow-unsafe-code", "dl-libxcb", "shm"] }
+rustix = { version = "1", default-features = false, features = ["mm"] }
+
+# What flower (~/Projects/flower) enables and diaryx's app now carries too:
+# accesskit_xplat's defaults are its Linux adapter (AT-SPI over D-Bus, a
+# no-op on a Mac), which reads this window to a screen reader as well; mio,
+# rustix and futures-io are features beneath it (and image, above, takes
+# flower's `bmp`).
+# Only on the desktops, as diaryx's apps/diaryx/Cargo.toml has them.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+accesskit_xplat = { version = "0.2" }
+futures-io = { version = "0.3" }
+mio = { version = "1", features = ["log"] }
+rustix_038 = { package = "rustix", version = "0.38", default-features = false, features = ["stdio", "termios"] }
+serde = { version = "1", default-features = false, features = ["alloc"] }
+# For the Nix build (flake.nix): crate2nix unifies a crate's features across
+# build scripts and the crates they build, where cargo keeps them apart, and
+# Diaryx's semver has `serde` on.
+semver = { version = "1", default-features = false, features = ["serde"] }
+
+# Build scripts and proc-macros have their features unified apart from the
+# crates they build. Only what diaryx's build graph enables and this one's
+# does not; build.rs is empty, and is what makes cargo resolve these.
+[build-dependencies]
+serde_core = { version = "1", default-features = false, features = ["alloc", "result", "std"] }
+bitflags = { version = "2", default-features = false, features = ["std"] }
+fastrand = { version = "2" }
+once_cell = { version = "1" }

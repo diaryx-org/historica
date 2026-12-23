@@ -26,6 +26,7 @@ fn repo() -> Repo {
         origin: "https://hub.example.org".into(),
         signed_in: false,
         mine: false,
+        folder: None,
     }
 }
 

@@ -1,0 +1,117 @@
+# historica-app: a repository's pages in a window or a terminal, read from
+# its folder. The pages are the hub's (../hub/app), Unit's components drawn
+# by Blitz; the window is dioxus-native's, and the terminal blitz-tui's, in
+# the way of flower (https://tangled.org/adammharris.com/flower).
+#
+#     cargo run --release -- ~/some/repo         # from view/app
+#     cargo run --release -- --tui ~/some/repo
+#
+# The binary is `historica-view`, so that `historica view` runs it.
+#
+# A workspace of its own, so that neither the command line nor the hub
+# resolves Blitz or wgpu.
+[package]
+name = "historica-app"
+version = "0.1.0"
+edition = "2024"
+description = "A Historica repository's history, files and proposals, in a window or a terminal"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/diaryx-org/historica"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "historica-view"
+path = "src/main.rs"
+
+[dependencies]
+historica-hub-app = { path = "../hub/app", features = ["answer"] }
+historica-view = { path = "..", default-features = false }
+unit = { git = "https://github.com/diaryx-org/unit", branch = "main" }
+dioxus = { version = "0.8.0-alpha.4", default-features = false, features = [
+    "macro",
+    "html",
+    "signals",
+    "hooks",
+] }
+dioxus-vdom = "=0.8.0-alpha.4"
+# The features are Diaryx's app's and kdbx's window's, so that a store shared
+# by every workspace on a machine builds Blitz once for all of them; keep them
+# in step.
+dioxus-native = { version = "0.8.0-alpha.4", default-features = false, features = [
+    "accessibility", "net", "html", "svg", "system-fonts",
+    "woff", "text-transform-icu", "apple-font-embolden", "vello-gpu",
+    "file-dialog",
+] }
+blitz-dom = { version = "=0.3.0-beta.6", default-features = false }
+blitz-html = { version = "=0.3.0-beta.6", default-features = false }
+blitz-traits = "=0.3.0-beta.6"
+# The page as character cells, from the fork's `leaf` branch.
+blitz-tui = { git = "https://github.com/diaryx-org/blitz", branch = "leaf", features = ["winit"] }
+crossterm = "0.28"
+# Pictures out of the history, which a renderer is given as `data:` addresses.
+base64 = "0.22"
+futures-channel = "0.3"
+futures-util = { version = "0.3", default-features = false }
+keyboard-types = "0.8"
+webbrowser = "1"
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+historica-app-stack = { path = "stack" }
+
+[dev-dependencies]
+# The tests record a history on disk with the library itself.
+historica = { version = "1.0.0-rc.8", path = "../..", features = ["disk"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Dependencies as Diaryx and kdbx build them. No `[profile.release]`: a
+# release build is Cargo's own, as theirs are.
+[profile.dev.package."*"]
+debug = "line-tables-only"
+
+# Blitz from diaryx-org's fork, its `leaf` branch, as unit's own manifest
+# patches it: its accessibility tree reads ARIA's roles and states, a press
+# focuses what it lands on, a password input draws bullets and wipes its
+# text, and a file input opens the system's picker. Keep this in step with
+# unit's Cargo.toml.
+[patch.crates-io]
+blitz-dom = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+blitz-traits = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+blitz-shell = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+blitz-paint = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+# From here to dioxus-native-dom, diaryx's Blitz patches as its Cargo.toml has
+# them, so that each crate comes from the same source in both and corgi's
+# shared store builds it once (a crate patched in one and from crates.io in the
+# other is a different package to corgi). Keep in step with diaryx.
+blitz-net = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+blitz-html = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+stylo_taffy = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+debug_timer = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+accesskit_xplat = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+winit-uikit = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+winit-appkit = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+anyrender_svg = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+# The renderer the window draws with, `vello-gpu`, and the three under it
+# (the fork's patches/*/PATCH.md): glyphs from an atlas, a bitmap emoji among
+# them, a frame latency of 2, and no wait on the GPU after presenting.
+anyrender_vello_gpu = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+glifo = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+vello_gpu = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+vello_gpu_shaders = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+# wgpu's hardware layer (the fork's patches/wgpu-hal/PATCH.md): a Mac window
+# covered, minimized or on another Space still gets its frames, where wgpu
+# refused them all and it stayed blank. flower made it and takes it too, so
+# the renderer is the same crates in all three.
+wgpu-hal = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+winit-android = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+winit-web = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
+dioxus-native = { git = "https://github.com/diaryx-org/blitz", branch = "leaf", version = "=0.8.0-alpha.4" }
+# Blitz's events into Dioxus's, from the same fork: leaf's do not compile with
+# the published one, and its files() is the files a file input chose.
+dioxus-native-dom = { git = "https://github.com/diaryx-org/blitz", branch = "leaf", version = "=0.8.0-alpha.4" }
+
+[workspace]
+members = [".", "stack"]

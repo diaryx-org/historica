@@ -25,13 +25,13 @@
 
 use historica::format::digest;
 use historica_hub_app::Answer;
-use historica_hub_app::address::Ask;
+use historica_hub_app::address::{Ask, encode};
 use worker::{Bucket, Context, Env, Result, WorkerVersionMetadata, console_error};
 
+use crate::BUCKET;
 use crate::gate::{Granted, prefix};
 use crate::repository::{PUSH, pushed};
 use crate::site::MANIFEST;
-use crate::{BUCKET, encode};
 
 /// Where answers are in the bucket. The lifecycle rule names this.
 const ANSWERS: &str = "answers/";

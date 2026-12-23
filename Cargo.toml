@@ -52,6 +52,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)', 'cfg(v
 # `view/hub` is not a member. It is a workspace of its own inside `view/`,
 # because the hub's worker resolves the wasm-bindgen workers-rs needs and the
 # page pins the one its bindings were generated with.
+# `view/app`, the hub's pages in a window or a terminal, is another, so that
+# Blitz and wgpu stay out of this lock file.
 [workspace]
 members = ["cli", "xtask", "git", "minisign", "remark", "view"]
 

@@ -91,6 +91,12 @@ holding what `publish.sh` makes, and a Durable Object per repository holding
 it open. `historica hub push` sends a repository there. It is a spike, in a
 Cargo workspace of its own, apart from the one the rest of this repository is.
 
+## In a window or a terminal
+
+[`app/`](app/README.md) is the hub's pages over a repository in a folder,
+drawn in a window or a terminal without a browser or a server:
+`historica view`.
+
 ## What is here
 
 | Path | What it is |

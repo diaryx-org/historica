@@ -6,15 +6,38 @@ use std::time::Duration;
 
 use dioxus::core::{Runtime, ScopeId};
 use dioxus::prelude::*;
+use historica_view::pages::Place;
 use unit::Unit;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen_futures::JsFuture;
 
+use crate::address::bytes_href;
 use crate::{PAGE_API, Page};
 
 /// Whether links are fetches: from the moment the browser takes over.
-pub(crate) const TAKEN_OVER: bool = true;
+pub(crate) fn taken_over() -> bool {
+    true
+}
+
+/// Whether the repository is a folder here: never, in a browser.
+pub(crate) fn local() -> bool {
+    false
+}
+
+/// Whether the page is a terminal's characters.
+pub(crate) fn name() -> Option<String> {
+    None
+}
+
+pub(crate) fn cells() -> bool {
+    false
+}
+
+/// Where the picture at `place` is read from.
+pub(crate) fn picture(base: &str, at: &str, place: &Place) -> String {
+    bytes_href(base, at, place)
+}
 
 /// Show the page at `path`, fetching its data, and record it in the
 /// browser's history when `push`.

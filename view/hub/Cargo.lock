@@ -866,6 +866,7 @@ dependencies = [
 name = "historica-hub-app"
 version = "0.1.0"
 dependencies = [
+ "ammonia",
  "dioxus",
  "dioxus-ssr",
  "historica-view",
@@ -894,7 +895,6 @@ dependencies = [
 name = "historica-hub-worker"
 version = "0.1.0"
 dependencies = [
- "ammonia",
  "console_error_panic_hook",
  "dioxus",
  "dioxus-ssr",

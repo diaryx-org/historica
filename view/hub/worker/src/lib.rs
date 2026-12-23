@@ -59,7 +59,7 @@ mod route;
 mod site;
 
 use dioxus::prelude::*;
-use historica_hub_app::address::Ask;
+use historica_hub_app::address::{Ask, encode};
 use historica_hub_app::{
     Answer, App, Content, DATA, Listed, Me, PAGE_API, Page, ROOT, Repo, STYLESHEET, embedded,
     stylesheet, stylesheet_version,
@@ -291,6 +291,7 @@ async fn resolve(
                 origin: origin.to_owned(),
                 signed_in,
                 mine,
+                folder: None,
             },
             shown,
         },
@@ -554,37 +555,4 @@ fn escape(text: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
-}
-
-fn encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
-/// A path segment with its percent-escapes read.
-pub(crate) fn decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] == b'%'
-            && let Some(hex) = text.get(at + 1..at + 3)
-            && let Ok(byte) = u8::from_str_radix(hex, 16)
-        {
-            out.push(byte);
-            at += 3;
-            continue;
-        }
-        out.push(bytes[at]);
-        at += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }

@@ -34,11 +34,20 @@ use historica_view::proposals::Proposal;
 
 mod account;
 pub mod address;
+#[cfg(feature = "answer")]
+pub mod answer;
+mod cells;
 #[cfg_attr(feature = "client", path = "client.rs")]
-#[cfg_attr(not(feature = "client"), path = "server.rs")]
+#[cfg_attr(not(feature = "client"), path = "local.rs")]
 mod client;
 #[cfg(feature = "client")]
 pub use client::start;
+#[cfg(not(feature = "client"))]
+pub use client::{Desk, Host, LOCAL, use_desk};
+#[cfg(not(feature = "client"))]
+mod desk;
+#[cfg(not(feature = "client"))]
+pub use desk::{DESK_CSS, Workspace};
 mod repository;
 
 use account::AccountPage;
@@ -59,7 +68,7 @@ pub const DATA: &str = "hub-page";
 
 /// The hub's own styles, over unit's: the header, the README, the copy
 /// commands.
-const HUB_CSS: &str = include_str!("hub.css");
+pub const HUB_CSS: &str = include_str!("hub.css");
 
 /// One repository, as every page about it shows it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77,6 +86,9 @@ pub struct Repo {
     /// page offers, and never what the hub allows, which each call checks.
     pub signed_in: bool,
     pub mine: bool,
+    /// The folder it is, where it is open from one rather than on the hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// What a page about a repository shows of it.
@@ -122,9 +134,22 @@ pub struct Listed {
 }
 
 impl Repo {
-    /// Where it is on the hub: `/<owner>/<slug>`.
+    /// Where it is on the hub: `/<owner>/<slug>`; or, open from a folder,
+    /// where its host has it.
     pub fn path(&self) -> String {
+        #[cfg(not(feature = "client"))]
+        if self.folder.is_some() {
+            return LOCAL.to_owned();
+        }
         format!("/{}/{}", self.owner, self.slug)
+    }
+
+    /// What it is called: `<owner>/<slug>`, or its folder's own name.
+    pub fn spelled(&self) -> String {
+        match self.folder {
+            Some(_) => self.slug.clone(),
+            None => format!("{}/{}", self.owner, self.slug),
+        }
     }
 }
 
@@ -186,7 +211,7 @@ impl Page {
         match self {
             Page::Home { .. } => "historica hub".to_owned(),
             Page::Repository { repo, shown } => {
-                let spelled = format!("{}/{}", repo.owner, repo.slug);
+                let spelled = repo.spelled();
                 let what = match shown {
                     Content::Overview { overview, .. } => {
                         return overview.title.clone().unwrap_or(spelled);
@@ -280,7 +305,7 @@ fn RepoNav(repo: Repo, section: Ask) -> Element {
     }
     rsx! {
         nav { class: "hub-repo-nav", "aria-label": "Repository",
-            Link { to: "{base}", class: "hub-slug", "{repo.owner}/{repo.slug}" }
+            Link { to: "{base}", class: "hub-slug", "{repo.spelled()}" }
             for (ask, label) in sections {
                 Link { key: "{label}", to: ask.href(&base), current: ask == section, "{label}" }
             }
@@ -330,7 +355,7 @@ fn Link(
             "aria-current": current.then_some("page"),
             onclick: move |event: MouseEvent| {
                 // A modified click opens a tab, as a link always has.
-                if client::TAKEN_OVER && event.modifiers().is_empty() {
+                if client::taken_over() && event.modifiers().is_empty() {
                     event.prevent_default();
                     client::go(shown, to.clone(), true);
                 }
@@ -398,10 +423,7 @@ fn Command(label: String, text: String) -> Element {
 
 #[component]
 fn RepoOverview(repo: Repo, overview: Overview, front: Entry, revisions: usize) -> Element {
-    let title = overview
-        .title
-        .clone()
-        .unwrap_or_else(|| format!("{}/{}", repo.owner, repo.slug));
+    let title = overview.title.clone().unwrap_or_else(|| repo.spelled());
     let path = repo.path();
     rsx! {
         Heading { level: 1, "{title}" }
@@ -421,12 +443,20 @@ fn RepoOverview(repo: Repo, overview: Overview, front: Entry, revisions: usize) 
             Link { to: Ask::History { part: 1 }.href(&path),
                 if revisions == 1 { "1 revision" } else { "{revisions} revisions" }
             }
-            Spacer {}
-            repository::Fork { repo: repo.clone() }
+            if repo.folder.is_none() {
+                Spacer {}
+                repository::Fork { repo: repo.clone() }
+            }
         }
-        Section { class: "hub-clone",
-            Command { label: "historica", text: "historica fetch {repo.origin}{path}/offer.txt" }
-            Command { label: "git", text: "git clone {repo.origin}{path}.git" }
+        if let Some(folder) = &repo.folder {
+            Section { class: "hub-clone",
+                Command { label: "folder", text: "{folder}" }
+            }
+        } else {
+            Section { class: "hub-clone",
+                Command { label: "historica", text: "historica fetch {repo.origin}{path}/offer.txt" }
+                Command { label: "git", text: "git clone {repo.origin}{path}.git" }
+            }
         }
         p { class: "hub-latest",
             Link { to: Ask::revision(&front.id).href(&path), code { "{short(&front.id)}" } }

@@ -1,0 +1,11 @@
+/* A repository open from a folder: the bar stays, and the page under it
+   scrolls. */
+.hub { height: 100vh; min-height: 0; overflow: hidden; }
+.hub-desk { height: 100vh; display: flex; flex-direction: column; }
+.hub-desk .hub-header { flex: none; padding: 6px 12px; gap: 6px; }
+.hub-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+/* A number has room for five digits, where Blitz would share a table of short
+   lines out by their percentages. */
+.hub-scroll .hub-code .hub-number { width: 4.5em; }
+.hub-scroll .hub-code .hub-text { width: 100%; }
+.hub-scroll a:focus, .hub-scroll summary:focus { outline: 2px solid var(--unit-accent); outline-offset: 1px; border-radius: 3px; }

@@ -1,0 +1,26 @@
+# The Apple targets' C toolchain, word for word as diaryx's .cargo/config.toml
+# has it. corgi keys every action on the [env] a workspace declares, whatever
+# the target, so diaryx's app and this window share the Blitz stack in corgi's
+# store only while the two say the same here. On a Mac it is also what this
+# window wants: Xcode's clang and ar, and one deployment target. Keep in step
+# with diaryx.
+[env]
+CC_aarch64_apple_darwin = { value = "/usr/bin/clang", force = true }
+CXX_aarch64_apple_darwin = { value = "/usr/bin/clang++", force = true }
+AR_aarch64_apple_darwin = { value = "/usr/bin/ar", force = true }
+CC_aarch64_apple_ios = { value = "/usr/bin/clang", force = true }
+CXX_aarch64_apple_ios = { value = "/usr/bin/clang++", force = true }
+AR_aarch64_apple_ios = { value = "/usr/bin/ar", force = true }
+CC_aarch64_apple_ios_sim = { value = "/usr/bin/clang", force = true }
+CXX_aarch64_apple_ios_sim = { value = "/usr/bin/clang++", force = true }
+AR_aarch64_apple_ios_sim = { value = "/usr/bin/ar", force = true }
+MACOSX_DEPLOYMENT_TARGET = { value = "13.0", force = true }
+
+
+# In a browser (`app/web`): getrandom 0.3 and later read Web Crypto
+# (`crypto.getRandomValues`), and `panic=abort`, which this target does
+# already, is said on the command line so that Forge compiles the unit. Word
+# for word as diaryx's .cargo/config.toml has it, so the two browser builds
+# share the stack in Forge's store too.
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="wasm_js"', '-C', 'panic=abort']

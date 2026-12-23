@@ -118,7 +118,7 @@ impl Route {
         let parts: Vec<String> = path
             .trim_start_matches('/')
             .split('/')
-            .map(crate::decode)
+            .map(historica_hub_app::address::decode)
             .collect();
         let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
         match parts.as_slice() {

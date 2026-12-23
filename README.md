@@ -58,7 +58,7 @@ here with its history:
 | [`git/`](git) | `historica-git` | conversion between git repositories and historica stores |
 | [`minisign/`](minisign) | `historica-minisign` | signed claims that vouch for a revision, and the keys a copy trusts |
 | [`remark/`](remark) | `historica-remark` | a reader's remarks on a chain, and the layer that carries them back |
-| [`view/`](view) | `historica-view` | a browser view of a store's history, the page a published copy is read through, and in `view/hub` a hub that serves one |
+| [`view/`](view) | `historica-view` | a browser view of a store's history and the page a published copy is read through; in `view/hub`, a hub that serves one; and in `view/app`, the same pages in a window or a terminal |
 
 Each reaches only the library's public API, as any other caller would.
 `historica git …` and `historica minisign …` run `historica-git` and

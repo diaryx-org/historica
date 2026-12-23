@@ -143,6 +143,23 @@ impl Ask {
     }
 }
 
+/// The page at `address`, one of a repository's at `base`. `None` where it is
+/// not under `base`, or is a file's.
+pub fn read(base: &str, address: &str) -> Option<Ask> {
+    let rest = address.strip_prefix(base)?;
+    let rest = rest.split('#').next().unwrap_or(rest);
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    if !(path.is_empty() || path.starts_with('/')) {
+        return None;
+    }
+    let parts: Vec<&str> = path.split('/').skip(1).collect();
+    let pairs = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(key, value)| (key.to_owned(), decode(value)));
+    Some(Ask::within(&parts)?.asked(pairs))
+}
+
 /// The address of `place`'s own bytes at the revision `at`.
 pub fn bytes_href(base: &str, at: &str, place: &Place) -> String {
     let query = match place {
@@ -189,38 +206,45 @@ fn escaped(text: &str) -> String {
     out
 }
 
+/// `text` as one segment of a path, or a query's value.
+pub fn encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// A path segment with its percent-escapes read.
+pub fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%'
+            && let Some(hex) = text.get(at + 1..at + 3)
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            out.push(byte);
+            at += 3;
+            continue;
+        }
+        out.push(bytes[at]);
+        at += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const REVISION: &str = "2686b27369fed20b8cb8999c19396fc6f195ce36d68048848a7432ec61ffaa46";
-
-    /// What the worker makes of an address: the path's segments, then the
-    /// query's pairs.
-    fn read(href: &str) -> Option<Ask> {
-        let (path, query) = href.split_once('?').unwrap_or((href, ""));
-        let parts: Vec<&str> = path.trim_start_matches('/').split('/').skip(2).collect();
-        let pairs = query
-            .split('&')
-            .filter_map(|pair| pair.split_once('='))
-            .map(|(key, value)| (key.to_owned(), unescaped(value)));
-        Some(Ask::within(&parts)?.asked(pairs))
-    }
-
-    fn unescaped(text: &str) -> String {
-        let mut bytes = Vec::new();
-        let mut rest = text.bytes();
-        while let Some(byte) = rest.next() {
-            bytes.push(match byte {
-                b'%' => {
-                    let hex = [rest.next().unwrap(), rest.next().unwrap()];
-                    u8::from_str_radix(std::str::from_utf8(&hex).unwrap(), 16).unwrap()
-                }
-                byte => byte,
-            });
-        }
-        String::from_utf8(bytes).unwrap()
-    }
 
     #[test]
     fn every_page_reads_back_from_its_own_address() {
@@ -247,8 +271,10 @@ mod tests {
             },
             Ask::Settings,
         ] {
-            let href = ask.href("/ada/notes");
-            assert_eq!(read(&href), Some(ask), "{href}");
+            for base in ["/ada/notes", "historica://local"] {
+                let href = ask.href(base);
+                assert_eq!(read(base, &href), Some(ask.clone()), "{href}");
+            }
         }
     }
 

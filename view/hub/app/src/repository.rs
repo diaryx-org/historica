@@ -56,11 +56,15 @@ pub(crate) fn History(base: String, page: HistoryPage) -> Element {
     rsx! {
         Heading { level: 1, "History" }
         Text { dim: true, {count(total, "revision")} ", newest first." }
-        div { class: "hub-graph",
-            Graph { lanes, revisions: revisions.clone() }
-            ol { class: "hub-rows", style: "padding-left: {indent}px",
-                for entry in revisions {
-                    RevisionRow { key: "{entry.id}", base: base.clone(), entry }
+        if client::cells() {
+            CellGraph { base: base.clone(), lanes, revisions }
+        } else {
+            div { class: "hub-graph",
+                Graph { lanes, revisions: revisions.clone() }
+                ol { class: "hub-rows", style: "padding-left: {indent}px",
+                    for entry in revisions {
+                        RevisionRow { key: "{entry.id}", base: base.clone(), entry }
+                    }
                 }
             }
         }
@@ -73,6 +77,39 @@ pub(crate) fn History(base: String, page: HistoryPage) -> Element {
                 if part < parts {
                     Link { to: Ask::History { part: part + 1 }.href(&base), "Older" }
                 }
+            }
+        }
+    }
+}
+
+/// The graph and its rows in a terminal, each row's lanes in characters
+/// before it.
+#[component]
+fn CellGraph(base: String, lanes: Lanes, revisions: Vec<Entry>) -> Element {
+    let drawn = crate::cells::rows(&lanes, |row| revisions[row].superseded);
+    rsx! {
+        ol { class: "hub-rows",
+            for (entry, (node, corners)) in revisions.into_iter().zip(drawn) {
+                RevisionRow {
+                    key: "{entry.id}",
+                    base: base.clone(),
+                    entry,
+                    before: rsx! { Runs { runs: node } },
+                }
+                if let Some(runs) = corners {
+                    li { class: "hub-row", Runs { runs } }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Runs(runs: Vec<(String, usize)>) -> Element {
+    rsx! {
+        span { class: "hub-runs", "aria-hidden": "true",
+            for (at, (text, lane)) in runs.into_iter().enumerate() {
+                span { key: "{at}", style: "color: {colour(lane)}", "{text}" }
             }
         }
     }
@@ -127,9 +164,10 @@ fn Graph(lanes: Lanes, revisions: Vec<Entry>) -> Element {
 
 /// A revision as a row of a list, leading to its page.
 #[component]
-fn RevisionRow(base: String, entry: Entry) -> Element {
+fn RevisionRow(base: String, entry: Entry, before: Option<Element>) -> Element {
     rsx! {
         li { class: "hub-row",
+            {before}
             Link { to: Ask::revision(&entry.id).href(&base), class: "hub-row-title", "{entry.title}" }
             Marks { entry: entry.clone() }
             span { class: "hub-row-who", "{entry.author}" }
@@ -709,6 +747,9 @@ fn AsOf(base: String, at: Entry, latest: bool, front: String) -> Element {
 }
 
 fn slug_of(base: &str) -> String {
+    if let Some(name) = client::name() {
+        return name;
+    }
     base.rsplit('/').next().unwrap_or(base).to_owned()
 }
 
@@ -839,7 +880,7 @@ fn FileShown(base: String, page: FilePage) -> Element {
             if let Some(newer) = page.newer.clone() {
                 Link { to: asking(Some(newer), &place, kept), "Newer" }
             }
-            if page.shown.as_ref().is_some_and(|shown| shown.kind != "link" && shown.held) {
+            if !client::local() && page.shown.as_ref().is_some_and(|shown| shown.kind != "link" && shown.held) {
                 a { href: bytes_href(&base, &page.at.id, &here), "Raw" }
             }
         }
@@ -958,7 +999,7 @@ fn FileBody(base: String, page: FilePage, place: Place) -> Element {
         },
         Body::Image => rsx! {
             figure { class: "hub-image",
-                img { src: bytes_href(&base, &page.at.id, &place), alt: "{page.path}" }
+                img { src: client::picture(&base, &page.at.id, &place), alt: "{page.path}" }
             }
         },
         Body::Opaque => {

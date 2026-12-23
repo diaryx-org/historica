@@ -1,0 +1,61 @@
+/* The pages in a terminal. A row is 24px and a column about 10, so every
+   height, gap and padding down the page is a whole number of rows or nothing,
+   and a box is told by its background rather than by lines, which would each
+   take a row. */
+.hub .hub-header { padding: 0; gap: 0 10px; border: 0; }
+/* Over the page: blitz-tui draws a box scrolled just out of view as a rule
+   along the edge it went past, which is this row. */
+.hub .hub-header { position: relative; z-index: 1; }
+.hub .hub-header a { padding: 0; border-radius: 0; }
+.hub .hub-header a[aria-current="page"] { text-decoration: underline; background: none; }
+.hub-repo-nav { gap: 0 20px; }
+.hub-page { max-width: none; padding: 24px 10px; gap: 24px; }
+.hub-page > .unit-heading, .hub .hub-crumbs { margin: 0; }
+.hub-scroll a:focus, .hub-scroll summary:focus { outline: none; border-radius: 0; background: var(--unit-accent); color: var(--unit-accent-text); }
+.hub-scroll a:focus code { color: var(--unit-accent-text); }
+
+.hub .unit-section, .hub .unit-card { gap: 0; border: 0; border-radius: 0; box-shadow: none; }
+.hub .unit-section-body { border: 0; border-radius: 0; box-shadow: none; }
+.hub .unit-section-body > * { border: 0; }
+.hub .unit-section-body > *:not(.unit-row):not(.unit-row-pair):not(.unit-segmented) { padding: 0 10px; }
+.hub .unit-badge { border: 0; border-radius: 0; padding: 0 10px; }
+.hub .unit-button { padding: 0 10px; }
+
+.hub-facts, .hub-command, .hub-file-bar { gap: 0 20px; }
+.hub-command-label { width: 80px; }
+.hub .hub-listing a.hub-listed, .hub .hub-listing a.hub-proposal, .hub-claim, .hub-inset { padding: 0 10px; gap: 0 20px; }
+.hub-about { gap: 0 20px; }
+.hub-as-of { gap: 0 20px; }
+.hub-tabs { gap: 0 20px; }
+.hub .hub-tab { padding: 0; background: none; border-radius: 0; }
+.hub .hub-tab.on { text-decoration: underline; background: none; }
+
+.hub-row { height: 24px; gap: 0 10px; padding: 0; border-radius: 0; }
+.hub-runs { flex: none; white-space: pre; }
+/* The title has the room that is left. */
+@media (max-width: 1000px) { .hub-row-who, .hub-row code { display: none; } }
+
+.hub-file { border: 0; border-radius: 0; }
+.hub-file summary { padding: 0 10px; gap: 0 10px; background: var(--unit-control-hover); }
+.hub-file[open] summary { border: 0; }
+.hub-file-more { padding: 0 10px; }
+.hub-code td, .hub-code .hub-met td { padding: 0 5px; }
+.hub-blame .hub-run td { border: 0; }
+.hub-swatch { display: none; }
+
+/* A document's own, whose margins a browser gives in fractions of a size. */
+.hub-markdown h1, .hub-markdown h2 { border: 0; padding: 0; }
+.hub-markdown h1, .hub-markdown h2, .hub-markdown h3, .hub-markdown h4, .hub-markdown h5, .hub-markdown h6,
+.hub-markdown p, .hub-markdown ul, .hub-markdown ol, .hub-markdown pre, .hub-markdown table, .hub-markdown blockquote { margin: 0 0 24px; }
+.hub-markdown li p, .hub-markdown li ul, .hub-markdown li ol, .hub-markdown blockquote p:last-child { margin: 0; }
+.hub-markdown pre { padding: 0 10px; border-radius: 0; }
+.hub-markdown :not(pre) > code { padding: 0; }
+.hub-markdown th, .hub-markdown td { border: 0; padding: 0 20px 0 0; }
+.hub-markdown th { text-decoration: underline; text-align: left; }
+.hub-markdown blockquote { border: 0; padding: 0 20px; font-style: italic; }
+
+/* The painter fills cells and not rows. */
+.hub-code .hub-insert { background: none; }
+.hub-code .hub-insert td { background: color-mix(in srgb, var(--unit-success) 22%, var(--unit-surface)); }
+.hub-code .hub-delete { background: none; }
+.hub-code .hub-delete td { background: color-mix(in srgb, var(--unit-danger) 22%, var(--unit-surface)); }
