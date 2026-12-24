@@ -8,8 +8,8 @@
 //! There is no guess here. Decision 0007 records the items a revision
 //! *inserted*, 0032 records which items a merge *kept* and under whose names,
 //! and [`historica::merge::Merged::origins`] — the revision that wrote each
-//! item, in file order — has been derived on every materialisation since 0012
-//! needed it to label the runs inside a contested span. This command prints
+//! item, in file order — is derived on every materialisation, because 0012
+//! needs it to label the runs inside a contested span. This command prints
 //! that vector, and its whole implementation is the printing.
 //!
 //! Two consequences worth saying out loud. A line keeps its author across a

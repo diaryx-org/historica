@@ -41,8 +41,8 @@
 //! It does not reach into the chain. The keeper is not the writer and cannot
 //! redact a chain they do not own; the writer's own forgetting is the only
 //! thing that destroys. (Withholding a suppressed document from the *carried*
-//! copy would need the foreign chain re-derived, which this crate does not
-//! do: today's carry is the chain as kept.)
+//! copy would need the foreign chain re-derived, which this crate does not do:
+//! what is carried is the chain as kept.)
 
 use std::io;
 use std::path::{Path, PathBuf};

@@ -28,8 +28,7 @@
 //! gives: it carries the strongest published guarantee against interleaving,
 //! and interleaved text is the least readable thing a merge can produce. It is
 //! implemented as the tree formulation, in `anchor` and `Tree::order`, and
-//! kept in one place because 0007 owes it a conformance suite against the
-//! reference implementation before any of this is called done.
+//! `tests/fugue.rs` holds it to the paper's own executions.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -177,7 +176,7 @@ pub enum Contest {
     Deletion,
     /// Concurrent revisions disagree about the file's last terminator.
     ///
-    /// Decision 0007's third open question, arriving where it said it would.
+    /// Neither wins by ordering: decision 0027.
     Terminator,
 }
 
@@ -220,8 +219,8 @@ pub fn merge<'a>(events: impl IntoIterator<Item = Event<'a>>) -> Result<Merged, 
 /// `theorem_linear` is that the walk's tree reads as exactly those lines —
 /// each with the revision that wrote it and its ordinal there — or that both
 /// refuse. That `contested` agrees is argued: nothing in a chain is
-/// concurrent, so the walk reports only terminators too. The tests still hold
-/// the two to one answer over generated chains.
+/// concurrent, so the walk reports only terminators too. The tests hold the
+/// two to one answer over generated chains.
 fn linear(graph: &Graph<'_>) -> Result<Merged, MergeError> {
     let lines = lines_in_order(graph)?;
     let mut items: Vec<Item> = Vec::with_capacity(lines.len());
@@ -724,8 +723,8 @@ pub fn quotes<'a>(events: impl IntoIterator<Item = Event<'a>>) -> Result<Vec<Quo
 ///
 /// Only a file's last item may lack one. A chain cannot produce a file that
 /// breaks that — [`crate::replay`] refuses the document that would — but
-/// concurrency can, and decision 0007 left that open; reporting it is what
-/// this can honestly do. Shared so the two paths cannot drift.
+/// concurrency can, and reporting it is what this can honestly do. Shared so
+/// the two paths cannot drift.
 fn terminators(items: &[Item]) -> Vec<Contested> {
     items
         .iter()
@@ -1471,9 +1470,9 @@ struct Element {
     author: usize,
     /// Which operation and item of its author's document wrote it.
     ///
-    /// `id` cannot say: two operations of one document can spell one index.
-    /// `forget` needs the exact line of the exact document, because that is
-    /// what it destroys.
+    /// The element's name cannot say: `minted` counts across the whole
+    /// document. `forget` needs the exact line of the exact document, because
+    /// that is what it destroys.
     wrote: (usize, usize),
     /// Every event that removed it, and where in that event's document the
     /// removal quotes it. Concurrent deletions agree.
@@ -4413,20 +4412,20 @@ mod tests {
         assert_eq!(merged.references[3], (edit.id(), 0));
     }
 
-    /// A defect the tree walk used to have, kept executable rather than in
-    /// prose.
+    /// The walk reads a chain in causal order, whatever tombstones stand where
+    /// it inserts.
     ///
-    /// [`Tree::anchor`] once took the author's next *visible* element as the
-    /// right origin, where Fugue takes the next element in the traversal,
-    /// tombstones included. Whenever an insertion's left neighbour held a
-    /// tombstoned right child, that handed two causally ordered elements one
-    /// parent and side, and [`Tree::attach`]'s digest tie-break — right
-    /// between concurrent elements, wrong between ordered ones — read them
-    /// out on a coin flip: 94 of these 200 chains once misordered.
+    /// [`Tree::anchor`] takes the next element in the traversal, tombstones
+    /// included, as Fugue does. Taking the author's next *visible* element
+    /// instead would hand two causally ordered elements one parent and side
+    /// whenever an insertion's left neighbour held a tombstoned right child,
+    /// and [`Tree::attach`]'s digest tie-break — right between concurrent
+    /// elements, wrong between ordered ones — would read them out on a coin
+    /// flip. That is why this tries 200 sets of digests.
     ///
     /// Below, `d` and `f` sit four revisions apart in one chain with nothing
     /// concurrent anywhere in it, and the file must read `a d f c` on every
-    /// digest, as [`crate::replay`] — and so `check` — always said.
+    /// digest, as [`crate::replay`] — and so `check` — says.
     #[test]
     fn the_tree_walk_keeps_a_chain_in_causal_order_around_tombstones() {
         let mut wrong = 0;
@@ -4454,11 +4453,11 @@ mod tests {
 
     /// The same chains, held to the answer [`crate::replay`] gives.
     ///
-    /// This is what `check` computes for these histories, and while the walk
-    /// carried the defect above it was the account that stayed right: `cat`
-    /// returned the walk's bytes in the wrong order, `status` then called the
-    /// file edited the moment after it was recorded, and the next `record`
-    /// wrote a document saying its author moved a line they never touched.
+    /// This is what `check` computes for these histories. Were the walk to
+    /// disagree, `cat` would print the lines in the wrong order, `status`
+    /// would call the file edited the moment after it was recorded, and the
+    /// next `record` would write a document saying its author moved a line
+    /// they never touched.
     #[test]
     fn the_replayer_does_not_reorder_a_chain_around_a_tombstone() {
         for salt in 0..200 {

@@ -86,10 +86,10 @@ impl Following {
     pub fn heads<F: Filesystem, C: Cache>(&self, store: &Store<F, C>) -> Heads {
         // Every revision is followed, so nothing has to be walked to learn
         // which are, and the graph is read where the store holds it: copying
-        // every revision out to ask this was most of what asking it cost, and
-        // a command asks it more than once.
-        // A rule that can be compared is asked once of a store: the command
-        // that resolves `head` goes on to print where it stands.
+        // every revision out would be most of what asking this costs, and a
+        // command asks it more than once. A rule that can be compared is asked
+        // once of a store: the command that resolves `head` goes on to print
+        // where it stands.
         let asked = match self {
             Self::Everything => Some(None),
             Self::Writers(names) => Some(Some(names)),

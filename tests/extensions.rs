@@ -1,19 +1,17 @@
 //! A header another tool wrote, from the writing end: decision 0065 executed.
 //!
-//! 0065 settled what a reader does with a key that has a dot in it — parse it,
-//! hash it, sort it last, never interpret it — and the parser has been doing
-//! that since. What had no way in was the other end: nothing a caller could
-//! state put such a header on a revision it recorded, so the room 0065 made was
-//! room no tool could reach.
+//! 0065 settles what a reader does with a key that has a dot in it: parse it,
+//! hash it, sort it last, never interpret it.
 //!
-//! [`Recording::extensions`] is that way in, and the claim under test is the
-//! one a tool built on this one has to be able to rely on. A fact this format
-//! has no word for — the committer git records apart from the author, the
-//! signature it strips before hashing — goes in, comes back out of the store
-//! byte for byte, is part of the revision's identity because the whole document
-//! is, and survives the amendment that rewrites everything around it. What
-//! cannot go in is a key this format could later define, because a writer that
-//! filed one would be filing a document historica's own parser refuses.
+//! [`Recording::extensions`] is how a caller puts such a header on a revision
+//! it records, and the claim under test is the one a tool built on this one
+//! has to be able to rely on. A fact this format has no word for — the
+//! committer git records apart from the author, the signature it strips before
+//! hashing — goes in, comes back out of the store byte for byte, is part of
+//! the revision's identity because the whole document is, and survives the
+//! amendment that rewrites everything around it. What cannot go in is a key
+//! this format could later define, because a writer that filed one would be
+//! filing a document historica's own parser refuses.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

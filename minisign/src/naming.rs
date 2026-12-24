@@ -236,9 +236,9 @@ pub fn key_prefix(key: &Key) -> String {
 mod tests {
     use super::*;
 
-    /// The whole of the bug this spelling exists to avoid: a stem is split on
-    /// `/` into the directories it names, and roughly one minisign key in
-    /// fourteen holds a `/` in its first eight characters.
+    /// A stem is split on `/` into the directories it names, and roughly one
+    /// minisign key in fourteen holds a `/` in its first eight characters, so
+    /// the prefix is never the key's own text.
     #[test]
     fn a_key_prefix_is_a_filename_whatever_the_key_looks_like() {
         // A real key whose base64 spelling carries a `/`.

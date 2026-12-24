@@ -4,9 +4,8 @@
 //! most of what this format promises is a promise about that sentence: that
 //! union by copy converges, that a cache cannot tell a person something the
 //! store does not say (0035, 0078), and that a redaction cannot be undone by
-//! transport (0014, 0079). Every one of those was argued; two of them were
-//! found broken by hand after they were argued, which is what this file is
-//! for.
+//! transport (0014, 0079). This file searches for a history that breaks one of
+//! them.
 //!
 //! Each replica is a folder and a store in a filesystem of its own, held in
 //! memory, with a cache outside the store where 0078 says a host keeps one.
@@ -31,8 +30,8 @@
 //!   documents agree on heads, trees, content, and the merge of their heads,
 //!   whatever order the files arrived in.
 //!
-//! One of those is broken today in a way the search found and a decision has
-//! to settle, written down as a task: [a stand-in filed beside another
+//! One of those is broken in a way a decision has to settle, written down as a
+//! task: [a stand-in filed beside another
 //! copy](../docs/tasks/a-stand-in-filed-beside-another-copy.md).
 //! `beside_elsewhere` recognises its signature, so that a run meeting it
 //! keeps looking for something else rather than stopping there;
@@ -49,10 +48,9 @@
 //! is how to tell a search that is working from one whose actions are all
 //! being refused.
 //!
-//! What it does not reach yet: renames, links, the executable bit, skip
-//! rules, bookmarks beyond copying them, `squash`, `arrange`, and `receive`
-//! and `fetch` — the transports historica wrote, as opposed to the one it
-//! did not.
+//! What it does not reach: renames, links, the executable bit, skip rules,
+//! bookmarks beyond copying them, `squash`, `arrange`, and `receive` and
+//! `fetch` — the transports historica wrote, as opposed to the one it did not.
 
 /// The command line's [`historica::cache::Cache`], used here as the host a
 /// test opens a caching store with: the library keeps no cache of its own.
@@ -349,7 +347,7 @@ impl Rng {
 
 /// Identifiers a replica mints, from its own stream.
 ///
-/// Decision 0010 made entropy an input for exactly this: a writer whose
+/// Decision 0010 makes entropy an input for exactly this: a writer whose
 /// identifiers come from a seed writes the same bytes every time the round
 /// is replayed.
 struct Minting(Rng);
@@ -1860,19 +1858,19 @@ fn replicas_that_sync_by_copying_files_keep_every_promise() {
     }
 }
 
-/// The first thing this search found in `carry`, pinned.
+/// A `carry` over a merge whose past names one document twice, pinned.
 ///
 /// One replica records work on the root while another amends the root
 /// without changing it, so the amendment names the root's documents again,
 /// byte for byte. Synced, the work stands on the withdrawn root and a merge
 /// joins it to the amendment: every line of the root stands twice in the
-/// merge's view, once from each, under one `(document, ordinal)` name, and
-/// the resolution keeps both (decision 0032). `carry` then restated the
-/// merge onto the amendment verbatim, where its past holds one element under
-/// each name and the resolution keeps two — a revision `check` refuses and
-/// no reader can materialise. Decision 0059's refusal of a merge above moved
-/// content is what has to fire, and nothing moved but identity: the merge's
-/// past names the root's documents twice before the carry and once after.
+/// merge's view, once from each, under one `(document, ordinal)` name, and the
+/// resolution keeps both (decision 0032). Restated onto the amendment
+/// verbatim, the merge's past would hold one element under each name where the
+/// resolution keeps two — a revision `check` refuses and no reader can
+/// materialise. Decision 0059's refusal of a merge above moved content is what
+/// has to fire, and nothing moved but identity: the merge's past names the
+/// root's documents twice before the carry and once after.
 #[test]
 fn carrying_a_merge_that_keeps_both_copies_of_a_rewrite_refuses() {
     let plan = Plan {

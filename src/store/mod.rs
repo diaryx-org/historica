@@ -26,13 +26,12 @@
 //! ```
 //!
 //! A directory here that is not one of those belongs to whichever tool wrote
-//! it (decision 0046), and decision 0053 adds the half that transport needs:
-//! a reservation declares how the directory travels, and `export` and
-//! `receive` act on that class rather than on which tool wrote it.
-//! [`RESERVED_DIRS`] is the registry — `claims/` travels and unions,
-//! `trust/` never crosses a boundary — and anything unreserved travels
-//! nowhere, because leaving something behind is the recoverable way to be
-//! wrong about it.
+//! it (decision 0046). A reservation declares how the directory travels
+//! (decision 0053), and `export` and `receive` act on that class rather than
+//! on which tool wrote it. [`RESERVED_DIRS`] is the registry — `claims/`
+//! travels and unions, `trust/` never crosses a boundary — and anything
+//! unreserved travels nowhere, because leaving something behind is the
+//! recoverable way to be wrong about it.
 //!
 //! `operations/` holds two kinds of file, on the rule `revisions/` already
 //! keeps: only a name ending `.ops.txt` is an operation document, and every
@@ -107,15 +106,15 @@ pub use receive::{MutableConflict, ReceiveError, ReceivePlan, Received};
 pub const STORE_DIR: &str = "history";
 /// The file that marks a directory as a store, and states its format.
 pub const HEADER_FILE: &str = "historica.txt";
-/// Revision documents. Only `*.rev` files here are read as revisions.
+/// Revision documents. Only `*.rev.txt` files here are read as revisions.
 pub const REVISIONS_DIR: &str = "revisions";
 /// Operation documents, per decision 0007.
 pub const OPERATIONS_DIR: &str = "operations";
 /// Bookmarks: the only mutable files in a store.
 pub const NAMES_DIR: &str = "names";
-/// Where a store kept its caches before decision 0078 moved them out of it.
+/// Where a store written before decision 0078 has its caches.
 ///
-/// A store holds no cache now: a host names a directory of its own, on
+/// A store holds no cache: a host names a directory of its own, on
 /// [`Store::open_caching_on`], and a store opened without one caches nothing.
 /// The name stays reserved, as [`Travel::Derived`], because stores written
 /// before 0078 have one, and opening such a store deletes it.
@@ -123,14 +122,13 @@ pub const CACHE_DIR: &str = "cache";
 
 /// How a directory at the store root crosses a store boundary.
 ///
-/// Decision 0053. Decision 0046 reserved two directory names for a tool
-/// outside historica and promised tolerance for the rest, which is enough for
-/// as long as nothing moves: `check` walks the directories it names and says
-/// nothing about the others. The moment a store crosses a boundary — an
-/// assembled copy at one end, a `receive` at the other — transport has to
-/// decide what becomes of a directory whose grammar historica has refused to
-/// learn, and the answer cannot be per tool without historica learning them
-/// all.
+/// Decision 0053. Decision 0046 reserves two directory names for a tool
+/// outside historica and tolerates the rest, which is enough for as long as
+/// nothing moves: `check` walks the directories it names and says nothing
+/// about the others. When a store crosses a boundary — an assembled copy at
+/// one end, a `receive` at the other — transport has to decide what becomes
+/// of a directory whose grammar historica has refused to learn, and the
+/// answer cannot be per tool without historica learning them all.
 ///
 /// So a reservation declares a class, and `export` and `receive` act on the
 /// class. They never learn a tool's name, its grammar, or how it names files.
@@ -175,7 +173,7 @@ pub enum Travel {
 /// wants one, with a decision behind it.
 ///
 /// Historica's own [`CACHE_DIR`], where a store written before decision 0078
-/// kept its caches, is the [`Derived`](Travel::Derived) example and is not
+/// has its caches, is the [`Derived`](Travel::Derived) example and is not
 /// listed, because this table is what transport consults about directories it
 /// does not otherwise know.
 pub const RESERVED_DIRS: [(&str, Travel); 2] = [
@@ -217,15 +215,14 @@ pub const REVISION_SUFFIX: &str = ".rev.txt";
 pub const OPERATION_SUFFIX: &str = ".ops.txt";
 /// The suffix a bookmark file carries, per decision 0021.
 ///
-/// A bookmark's name is its path below `names/`, now minus this: `names/main.txt`
+/// A bookmark's name is its path below `names/`, minus this: `names/main.txt`
 /// is the bookmark `main`, and decision 0071 makes `names/feature/x.txt` the
 /// bookmark `feature/x`.
 pub const NAME_SUFFIX: &str = ".txt";
 /// Every suffix that is a file's claim to be a revision document.
 ///
-/// One entry, which decision 0021 spent the format's one free moment to keep:
-/// a payload has only this to avoid, so a repository file called `notes.ops`
-/// keeps its own name.
+/// One entry (decision 0021): a payload has only this to avoid, so a
+/// repository file called `notes.ops` keeps its own name.
 pub const REVISION_SUFFIXES: [&str; 1] = [REVISION_SUFFIX];
 /// Every suffix that is a file's claim to be an operation document.
 pub const OPERATION_SUFFIXES: [&str; 1] = [OPERATION_SUFFIX];
@@ -307,11 +304,11 @@ names bytes this copy does not hold, which is what a backup about to be trusted
 
 /// Names the store does not own, matched on a file's last component.
 ///
-/// Decision 0022: 0018 gave payloads the names their files have, and a name is
-/// a thing other writers use. A file browser writes `.DS_Store` into every
-/// folder it displays and does not ask, which is how one of these overwrote a
-/// payload the day the folder was first browsed. Inside the store such a file
-/// is somebody else's; on the way in, a payload is never filed under one.
+/// Decision 0022: payloads have the names their files have (0018), and a name
+/// is a thing other writers use. A file browser writes `.DS_Store` into every
+/// folder it displays and does not ask, which would overwrite a payload of
+/// that name. Inside the store such a file is somebody else's; on the way in,
+/// a payload is never filed under one.
 ///
 /// A blocklist, and it will need adding to. The failure modes are not
 /// symmetrical: a name missing from it costs a payload, and a name on it that
@@ -329,7 +326,7 @@ names bytes this copy does not hold, which is what a backup about to be trusted
 /// decide what a payload is *filed* as, so a gate would make one store put
 /// one payload at two paths depending on the machine that recorded it; and
 /// stores travel, so the folders a copy passes through are not ones the
-/// recorder knows. `Thumbs.db` on macOS has always been the same rule.
+/// recorder knows. `Thumbs.db` on macOS is the same rule.
 pub const PLATFORM_NAMES: [&str; 6] = [
     ".DS_Store",
     "Thumbs.db",
@@ -366,9 +363,9 @@ pub fn claims(path: &Path, suffixes: &[&str]) -> bool {
 ///
 /// Decision 0006: one line, never two. `change` follows amend and rebase
 /// automatically and is the default; `revision` is the exact pin for the rare
-/// reference that must not move. Decision 0024 adds `file`, which has no
-/// second key to choose between — a file identifier is minted once and
-/// survives rename and amendment alike, so there is nothing for a pin to mean.
+/// reference that must not move. `file` (decision 0024) has no second key to
+/// choose between — a file identifier is minted once and survives rename and
+/// amendment alike, so there is nothing for a pin to mean.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Name {
     /// Follows the change through every rewrite.
@@ -431,31 +428,31 @@ impl fmt::Display for Name {
 
 /// What a bookmark is, and whether its own name travels.
 ///
-/// Decision 0062 gives a bookmark the axis decision 0051 gave a rule: an
-/// export is a replica and `receive` is its pull, so a name withheld from a
-/// copy comes straight back the moment the copy meets its origin, and an
-/// exclusion that binds only where it is useless is a gap rather than a
-/// protection. So a shared bookmark travels. What stays behind is the one
-/// 0042 was right about — `fix-acme-layoffs` states in its own filename the
-/// fact `private clients/acme-layoffs/` exists to withhold.
+/// Decision 0062 gives a bookmark the axis a rule has (0051): an export is a
+/// replica and `receive` is its pull, so a name withheld from a copy comes
+/// straight back the moment the copy meets its origin, and an exclusion that
+/// binds only where it is useless is a gap rather than a protection. So a
+/// shared bookmark travels. What stays behind is a private one:
+/// `fix-acme-layoffs` states in its own filename the fact
+/// `private clients/acme-layoffs/` exists to withhold.
 ///
-/// The axis is a **field** rather than a fourth key, which is the opposite of
-/// what 0051 decided for a rule, and the difference is the container. A rule
-/// lives in a set 0045 made order-free, where a flag on an element makes
-/// element identity ambiguous and any answer union gives is a precedence rule.
-/// A bookmark lives in a map with a name for a key and a disagreement rule
-/// since 0006, so there is one `main`, one file stating it, and nothing for a
-/// flag to be ambiguous about. `receive` compares targets and joins axes:
-/// asked-to-withhold and did-not-ask union to asked, which is the same union
-/// every other set here performs and the direction this design never fails in.
+/// The axis is a **field** rather than a fourth key, where a rule's is a key
+/// (0051), and the difference is the container. A rule lives in an order-free
+/// set (0045), where a flag on an element makes element identity ambiguous
+/// and any answer union gives is a precedence rule. A bookmark lives in a map
+/// with a name for a key and a disagreement rule (0006), so there is one
+/// `main`, one file stating it, and nothing for a flag to be ambiguous about.
+/// `receive` compares targets and joins axes: asked-to-withhold and
+/// did-not-ask union to asked, which is the same union every other set here
+/// performs and the direction this design never fails in.
 ///
-/// And it is a **second line** rather than a sixth key, because decision 0024
-/// already proved the pointing vocabulary open by adding `file` to 0006's two.
-/// 0051's own test — a cross product is affordable only where the vocabulary
-/// on each side is small and closed — is what refuses `private-change`,
-/// `private-revision` and `private-file`. 0006 refused a second line that
-/// could *disagree* with the first, needing a precedence rule every reader
-/// would have to know; a travel axis makes no claim about the target and
+/// And it is a **second line** rather than a sixth key, because the pointing
+/// vocabulary is open: decision 0024 added `file` to 0006's two. 0051's own
+/// test — a cross product is affordable only where the vocabulary on each
+/// side is small and closed — is what refuses `private-change`,
+/// `private-revision` and `private-file`. 0006 refuses a second line that
+/// could *disagree* with the first, which would need a precedence rule every
+/// reader has to know; a travel axis makes no claim about the target and
 /// cannot disagree with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bookmark {
@@ -840,8 +837,8 @@ fn kept_copies(proposed: &Merged, sides: &[Merged]) -> Option<Vec<usize>> {
 /// Nothing else is settled. A resolution that inserted would name items by
 /// a revision no forgetting can reach (0014), so where no copy of a line
 /// stands — each side deleted the copy the other holds — the walk reads the
-/// merge as it always has. `record` states nothing only where the parents
-/// hold the same items, name for name, which is always settled and which no
+/// merge as it stands. `record` states nothing only where the parents hold
+/// the same items, name for name, which is always settled and which no
 /// forgetting changes; one text under two names is settled for the merges
 /// written before it did, and by hand.
 ///
@@ -1091,12 +1088,12 @@ fn agreed<'a>(parents: impl IntoIterator<Item = &'a Stated>) -> Stated {
 
 /// One file in `operations/` held to the grammar its own bytes claim.
 ///
-/// Three grammars share the suffix now: what a revision did to a file
-/// (decision 0007), a merge's file stated whole (0032), and what stands in
-/// for a payload somebody destroyed (0066). Each says which it is in its own
-/// bytes — the body for the first two, the `length` header for the third —
-/// so the dispatch is a look rather than a guess, and every reader in the
-/// store makes it here rather than three times over.
+/// Three grammars share the suffix: what a revision did to a file (decision
+/// 0007), a merge's file stated whole (0032), and what stands in for a
+/// payload somebody destroyed (0066). Each says which it is in its own bytes
+/// — the body for the first two, the `length` header for the third — so the
+/// dispatch is a look rather than a guess, and every reader in the store
+/// makes it here rather than three times over.
 fn parsed(bytes: &[u8], path: &Path) -> Result<Body, StoreError> {
     let unparsable = |error: ParseError| StoreError::Unparsable {
         file: path.to_path_buf(),
@@ -1168,7 +1165,7 @@ enum Caching {
 ///
 /// Decision 0092: a reader hashes the state it asked for, once, and leaves
 /// the steps on the way to `check`; a refusal walks again hashing every step,
-/// so that it names what it named before.
+/// so that it names the first step that is wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Verify {
     /// Every step, as decision 0031 has it: `check`'s walk, and a reader's
@@ -1184,9 +1181,9 @@ enum Verify {
 ///
 /// Decision 0093. A step that applies a document consumes the state it
 /// starts from, and [`State::applied`] moves every item it does not touch
-/// into what it returns. But the walk kept every state it computed, in case
-/// another step asked for it, so the state a step started from was always
-/// still held, and taking it copied the whole file: every line's bytes,
+/// into what it returns. But a walk that kept every state it computed, in
+/// case another step asked for it, would always still hold the state a step
+/// starts from, and taking it would copy the whole file: every line's bytes,
 /// once per revision walked. Most states are read by exactly one step. Once
 /// that step has read it, the walk lets go of it, and the step has the only
 /// hold on it and moves it.
@@ -1230,7 +1227,8 @@ impl Readers {
 /// replayed by this command, each step held to the digest stated of it, and
 /// asking for it again is not doing less than was done. What it saves is the
 /// merges: decision 0032's obligation is asked of every file at every merge,
-/// of each parent, and each of those walked the file's whole history again.
+/// of each parent, and each of those would walk the file's whole history
+/// again.
 ///
 /// Only what a walk that succeeded settled is held, so a history that
 /// refuses somewhere refuses for every reader that reaches it.
@@ -1282,12 +1280,12 @@ impl Held {
 
 /// What a file holds, which depends on what kind of file it is.
 ///
-/// Decision 0017: lines that merge, or one payload whole. Decision 0067 is why
-/// the second of those is a name rather than a run of bytes — a revision
-/// document says `bytes <file> <digest>`, and since 0083 how big it is, and
-/// never the bytes themselves, so this names the payload and the bytes are
-/// asked of the store by whoever actually wants them. The size is the tree's
-/// to say: [`crate::tree::Entry::size`].
+/// Decision 0017: lines that merge, or one payload whole. Decision 0067 is
+/// why the second of those is a name rather than a run of bytes — a revision
+/// document says `bytes <file> <digest>` and how big it is (0083), and never
+/// the bytes themselves, so this names the payload and the bytes are asked of
+/// the store by whoever actually wants them. The size is the tree's to say:
+/// [`crate::tree::Entry::size`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Content {
     /// A file of lines, as the operation chain leaves it.
@@ -1299,21 +1297,20 @@ pub enum Content {
 impl Content {
     /// What the file's bytes hash to, whichever kind of file it is.
     ///
-    /// This is what `Content::bytes` was for. Every caller of it was
-    /// comparing one file's content against another's — *has this changed*,
+    /// Comparing one file's content against another's — *has this changed*,
     /// *is this the file that moved*, *does the folder still hold what was
-    /// recorded* — and every one of those is a comparison of digests that was
-    /// materialising two files to make it. A payload names its digest already,
-    /// and [`State::digest`] takes a line file's without building the string,
-    /// so both sides of the comparison are now arithmetic.
+    /// recorded* — is a comparison of digests, and materialises neither file.
+    /// A payload names its digest already, and [`State::digest`] takes a line
+    /// file's without building the string, so both sides of the comparison
+    /// are arithmetic.
     ///
-    /// A method handing back bytes could not survive decision 0067 honestly:
-    /// for a file of bytes it would have to reach into the store, read a file,
-    /// and hash it before believing it — which is a store's work, done at a
-    /// store's cost, behind a signature that promises neither. So it is spelled
-    /// as what it is, on the store: [`Store::payload_in_pieces`] for a caller
-    /// that wants the bytes, [`Store::copy_payload_to`] for one that wants
-    /// them somewhere.
+    /// A method handing back bytes would not be honest under decision 0067:
+    /// for a file of bytes it would have to reach into the store, read a
+    /// file, and hash it before believing it — which is a store's work, done
+    /// at a store's cost, behind a signature that promises neither. So it is
+    /// spelled as what it is, on the store: [`Store::payload_in_pieces`] for
+    /// a caller that wants the bytes, [`Store::copy_payload_to`] for one that
+    /// wants them somewhere.
     pub fn digest(&self) -> RevisionId {
         match self {
             Content::Lines(state) => state.digest(),
@@ -1345,10 +1342,10 @@ impl Content {
 /// relationship decision 0003 gives the cache.
 ///
 /// The filesystem is a type parameter rather than a bound on the struct, so
-/// that `Store` derives exactly what `F` supports: a `Store<Disk>` is `Debug`,
-/// `Clone` and `Send` as it always was, and a store over a filesystem that is
-/// none of those is none of those, without the trait having had to demand them
-/// of anybody. Decision 0025.
+/// that `Store` derives exactly what `F` supports: a `Store<Disk>` is
+/// `Debug`, `Clone` and `Send`, and a store over a filesystem that is none of
+/// those is none of those, without the trait having had to demand them of
+/// anybody. Decision 0025.
 #[derive(Debug, Clone)]
 pub struct Store<F = Disk, C = NoCache> {
     /// Where the folder is asked for. The store never reaches `std::fs`, it
@@ -1440,8 +1437,9 @@ pub struct Store<F = Disk, C = NoCache> {
 /// Decision 0061: what opening a store reads out of a document is the
 /// [`Revision`] it states, and the rest of it — the author, the moment, the
 /// whole of the tree — waits for something to ask. The bytes are kept because
-/// 0058 put them in memory anyway and because they are where the rest of the
-/// document still is, so the ask costs a parse and never a read.
+/// opening reads them into memory anyway (0058) and because they are where
+/// the rest of the document still is, so the ask costs a parse and never a
+/// read.
 #[derive(Debug, Clone)]
 pub(super) struct Document {
     revision: Revision,
@@ -1805,8 +1803,9 @@ impl Store<Disk> {
 
     /// Find the store containing `from`, walking up towards the filesystem root.
     ///
-    /// A directory called `history` is not enough: it must hold a `historica`
-    /// file, so an unrelated folder of the same name is not mistaken for one.
+    /// A directory called `history` is not enough: it must hold a
+    /// `historica.txt` file, so an unrelated folder of the same name is not
+    /// mistaken for one.
     ///
     /// Only on disk, and not because of the reading: `from` is canonicalised
     /// first, and "resolve this path against the process's current directory
@@ -1903,12 +1902,11 @@ impl<F: Filesystem> Store<F> {
 
     /// The same, reading every document itself rather than taking the cache.
     ///
-    /// Decision 0058, on the rule 0035 set and 0036 restated: the command that
-    /// holds a store to its own rules must not be handed an answer. `check` is
-    /// the only caller, and this is the opening rather than
-    /// [`Store::reading_everything`] because the documents of `revisions/` are
-    /// read at the moment a store opens — declining the cache afterwards would
-    /// be declining it too late.
+    /// Decision 0058, on 0035's rule: the command that holds a store to its
+    /// own rules must not be handed an answer. `check` is the only caller,
+    /// and this is the opening rather than [`Store::reading_everything`]
+    /// because the documents of `revisions/` are read at the moment a store
+    /// opens — declining the cache afterwards would be declining it too late.
     pub fn open_reading_everything_on(
         files: F,
         root: impl AsRef<Path>,
@@ -1953,12 +1951,12 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     fn open_with(files: F, root: impl AsRef<Path>, cache: Option<C>) -> Result<Self, StoreError> {
         let root = root.as_ref().to_path_buf();
         check_header(&files, &root)?;
-        // Decision 0078: what a store kept before caches left it is deleted
-        // at open, not merely ignored. It is derived, so nothing is lost, and
-        // it may hold the text of a file as it read before something here
-        // was forgotten — which is 0014's promise broken for as long as it
-        // stays. `check` opens by the path above and leaves it, since `check`
-        // writes nothing.
+        // Decision 0078: a cache kept inside the store, as an older version
+        // kept one, is deleted at open, not merely ignored. It is derived, so
+        // nothing is lost, and it may hold the text of a file as it read
+        // before something here was forgotten — which is 0014's promise
+        // broken for as long as it stays. `check` opens by the path above and
+        // leaves it, since `check` writes nothing.
         clear_legacy_cache(&files, &root);
         Self::opened(files, root, cache)
     }
@@ -2303,9 +2301,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// [`Store::history`], built once for as long as this store holds the
     /// revisions it holds, and lent.
     ///
-    /// A command asks the graph several questions (which revisions are
-    /// heads, which are superseded, which changes diverge), and each used to
-    /// copy every revision out to ask.
+    /// A command asks the graph several questions (which revisions are heads,
+    /// which are superseded, which changes diverge), and [`Store::history`]
+    /// copies every revision out each time it is asked.
     pub fn graph(&self) -> &History {
         self.graph.get_or_init(|| {
             let mut history = History::new();
@@ -2323,8 +2321,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// only the files the cache cannot already account for. A command that
     /// asks graph questions alone — `log`, `files`, `names` — never reaches
     /// here, and so never pays for a directory it has no question about.
-    /// Decision 0036 is the argument, and 0017 is where the same reasoning
-    /// first applied to payloads.
+    /// Decision 0036 is the argument, and 0017 the same one for payloads.
     fn catalogue(&self) -> Result<&Catalogue, StoreError> {
         if let Some(catalogue) = self.walked.get() {
             return Ok(catalogue);
@@ -2332,8 +2329,8 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         if let Some(catalogue) = self.catalogue.get() {
             return Ok(catalogue);
         }
-        // Decision 0036 believed a catalogue only after a walk proved the
-        // path set it names. A lookup does not need that proof: it names a
+        // Believed without the walk that would prove the path set it names
+        // (decision 0036). A lookup does not need that proof: it names a
         // path, and the reader hashes what it finds there before believing a
         // byte of it, so a catalogue that is wrong about where a digest is
         // costs the fallback every reader already has. The walk is what
@@ -2373,7 +2370,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// no path here and no hint. Neither has one [`naming::filed`] gave
     /// another name, to part it from a file it would have met: the plain
     /// name is then a directory, a document, or nothing at all, and never a
-    /// payload. Both are found by hashing, as before.
+    /// payload. Both are found by hashing.
     ///
     /// A hint is where to look and never what is there. Two revisions that
     /// would file different bytes at one path do not happen, since a stem is
@@ -2431,8 +2428,8 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// A name that is not a digest is not looked at, and nothing is inferred
     /// from one: the digest a name spells is only what the catalogue is asked
     /// about, and a file is believed for what its bytes hash to. A stand-in
-    /// filed anywhere else — by a hand, or by `arrange` — is found by the pass
-    /// and by `check`, as before.
+    /// filed anywhere else — by a hand, or by `arrange` — is found by the
+    /// pass and by `check`.
     fn read_the_top(&self, catalogue: &mut Catalogue, cache: &C) -> Result<(), StoreError> {
         let operations = self.root.join(OPERATIONS_DIR);
         let entries = match self.files.entries(&operations) {
@@ -2945,19 +2942,16 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         Ok(read.operations.get(named).cloned().map(Body::Operation))
     }
 
-    /// What stands in for a payload whose bytes were destroyed, if anything
-    /// here does.
-    ///
     /// Why a payload this store cannot produce is not here.
     ///
-    /// Decisions 0066 and 0067 meet at this method. 0067 took the question out
-    /// of [`Store::content_at`], which names a payload rather than reading
-    /// one: what a revision *said* about a file of bytes is `bytes <file>
-    /// <digest>`, and whether this replica happens to hold those bytes is a
-    /// different question with a different answer. 0066 is that answer's two
-    /// halves — an absence still arriving, and an absence somebody made — and
-    /// a person told "not here yet" about bytes that will never be here again
-    /// has been told the wrong thing.
+    /// Decisions 0066 and 0067 meet at this method. [`Store::content_at`]
+    /// names a payload rather than reading one (0067): what a revision *said*
+    /// about a file of bytes is `bytes <file> <digest>`, and whether this
+    /// replica happens to hold those bytes is a different question with a
+    /// different answer. 0066 is that answer's two halves — an absence still
+    /// arriving, and an absence somebody made — and a person told "not here
+    /// yet" about bytes that will never be here again has been told the wrong
+    /// thing.
     ///
     /// So whoever wanted the bytes asks this, once, rather than each caller
     /// assembling the distinction out of [`Store::forgotten_payload`] and
@@ -2981,6 +2975,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         })
     }
 
+    /// What stands in for a payload whose bytes were destroyed, if anything
+    /// here does.
+    ///
     /// Decision 0066, and [`Store::forgetting`]'s question asked of the third
     /// grammar: a revision's `bytes` line still names the payload's digest,
     /// and a reader that cannot find those bytes looks for a document that
@@ -3317,8 +3314,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
                 .filter(|entry| entry.kind == fs::Kind::File)
                 .filter_map(|entry| entry.path.file_name().map(ToOwned::to_owned))
                 .collect(),
-            // A directory that will not list is asked one name at a time, as
-            // before, and says of each what it always said.
+            // A directory that will not list is asked one name at a time.
             Err(_) => return look(),
         };
         let stands = names.contains(name);
@@ -3939,6 +3935,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         true
     }
 
+    /// What the host kept, as this command holds it, or `None` where it names a
     /// revision this store does not hold or is not a file set at all.
     fn taken(&self, kept: crate::cache::KeptTree) -> Option<KeptAt> {
         use crate::cache::KeptStatement;
@@ -4217,7 +4214,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// Decision 0081: built on first need and kept until the documents
     /// change. `None` where the store cannot order its revisions — a parent
     /// not delivered — which leaves every reader on the walk, which reports
-    /// that as it always has.
+    /// that.
     fn stating(&self) -> Option<std::sync::Arc<tree::Stating>> {
         self.stating
             .get_or_init(|| {
@@ -4343,9 +4340,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// this copy: the document forgotten on another device and the file
     /// removed by a sync. So the catalogue is asked where the document is,
     /// and the filesystem whether a file is still there, which is one
-    /// question of a directory where reading the result was the file opened,
-    /// hashed and parsed. That the file there is still that document is what
-    /// the catalogue already believes of every path it names (0036).
+    /// question of a directory where reading the result would be the file
+    /// opened, hashed and parsed. That the file there is still that document
+    /// is what the catalogue already believes of every path it names (0036).
     /// Anything else is read.
     fn edited_result(
         &self,
@@ -4392,9 +4389,8 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// One file at a time for the first [`LISTED_AFTER`] asked about, which
     /// is a `record` naming the paths it changed. After that every payload a
     /// name placed is hashed, together where the filesystem offers it, and
-    /// the answers are held for the rest of the command: a `status` asks
-    /// this of every file an import brought, and that is what the pass paid
-    /// before it took a name's word. A file that will not read is not the
+    /// the answers are held for the rest of the command: a `status` asks this
+    /// of every file an import brought. A file that will not read is not the
     /// payload.
     fn placed_by_name(&self, catalogue: &Catalogue, id: &RevisionId, path: &Path) -> bool {
         let known = {
@@ -4862,13 +4858,13 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             Caching::Replay => {
                 self.walked_content(head, file, caching, Verify::EveryStep, None, None)
             }
-            // Decision 0092: a refusal names the document it named before.
-            // A walk that hashed only the state asked for may have passed a
-            // wrong digest on the way and then failed later, on the hash or
-            // on anything else: a quote, a position, a document missing. So
-            // whatever stops it, the walk runs again as a reader walked
-            // before, every step hashed, and its refusal is the one returned.
-            // Failing costs a second walk; succeeding costs none.
+            // Decision 0092: a refusal names the first document that is
+            // wrong. A walk that hashed only the state asked for may have
+            // passed a wrong digest on the way and then failed later, on the
+            // hash or on anything else: a quote, a position, a document
+            // missing. So whatever stops it, the walk runs again with every
+            // step hashed, and its refusal is the one returned. Failing costs
+            // a second walk; succeeding costs none.
             Caching::Take => {
                 if let Some(state) = self.kept_statement(head, file) {
                     return Ok(Stated::Known(state));
@@ -4901,9 +4897,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// settled as the walk settles it: by a kept state, by a resolution, by
     /// the one statement 0081 sends it to, by a creation, or by its parents.
     /// A statement it is sent to is read once by it, and each parent once
-    /// by a revision built from its parents. A creation waits for its
-    /// parents and reads none of them. Where the walk would fail, the plan
-    /// stops and counts nothing, and the walk fails as it always did.
+    /// by a revision built from its parents. A creation waits for its parents
+    /// and reads none of them. Where the walk would fail, the plan stops and
+    /// counts nothing, and the walk itself fails.
     fn readers(
         &self,
         head: &RevisionId,
@@ -5010,7 +5006,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         // state was replayed and not yet hashed, which revisions stated what
         // about it: one, where the last thing said of the file is one edit,
         // and as many as there are where a merge joins parents that agree.
-        // `check` replays every step held to its digest, as it always did.
+        // `check` replays every step held to its digest.
         let mut unverified: BTreeMap<RevisionId, Pending> = BTreeMap::new();
         let step = |state: State, document: &OperationDocument| match verify {
             Verify::Asked => state.applied_unverified(document),
@@ -5233,9 +5229,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         drop(known);
         // The hash 0092 keeps: the state asked for, against each digest
         // stated about it, each distinct digest once. A state that is not
-        // what a document says refuses here, and `stated_content` walks
-        // again with every step hashed, so the refusal names the first
-        // document that is wrong, as it did before.
+        // what a document says refuses here, and `stated_content` walks again
+        // with every step hashed, so the refusal names the first document
+        // that is wrong.
         if let Stated::Known(state) = &stated
             && let Some(pending) = unverified.get(head)
         {
@@ -5336,13 +5332,13 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// Keep this state, so the next reader does not replay the history to it.
     ///
     /// Named by the digest of its own bytes, which is what
-    /// [`Store::cached`] looks it up by and what the document that produced
-    /// it already states (decision 0031). Writing under the *found* digest
-    /// rather than the *stated* one is what makes a wrong entry unreachable
-    /// instead of dangerous: a state carrying forgetting's markers hashes to
-    /// something no document names, so it is filed where nothing will ask for
-    /// it rather than filed under the digest of the bytes that were
-    /// destroyed.
+    /// [`Store::kept_state`] looks it up by and what the document that
+    /// produced it already states (decision 0031). Writing under the *found*
+    /// digest rather than the *stated* one is what makes a wrong entry
+    /// unreachable instead of dangerous: a state carrying forgetting's
+    /// markers hashes to something no document names, so it is filed where
+    /// nothing will ask for it rather than filed under the digest of the
+    /// bytes that were destroyed.
     ///
     /// Every failure here is ignored on purpose. A store on a read-only
     /// filesystem, a full disk, and a cache somebody deleted mid-command
@@ -5559,8 +5555,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// [`Store::content_at_heads`] without the merge that finds the file's
     /// kind: `tree` is [`Store::merged_tree_of`] those heads, which a caller
     /// asking after every file in it — a comparison, a survey of the folder —
-    /// already holds, and would otherwise have merged again for each file.
-    /// Handed a tree from other heads, this answers from that tree's file set.
+    /// already holds, and would otherwise have to merge again for each file.
+    /// Handed a tree from other heads, this answers from that tree's file
+    /// set.
     pub fn content_in(
         &self,
         tree: &Tree,
@@ -5606,8 +5603,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
 
     /// What this repository's history does not take.
     ///
-    /// Decision 0011: `history/skipped.txt` is a fact about the repository rather
-    /// than about the person, so it lives here and travels with the store.
+    /// Decision 0011: `history/skipped/` is a fact about the repository
+    /// rather than about the person, so it lives here and travels with the
+    /// store.
     pub fn skipped(&self) -> &Skipped {
         &self.skipped
     }
@@ -6077,11 +6075,10 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
 
     /// Add rules to `history/skipped/`, one file to a rule.
     ///
-    /// Creation rather than replacement, which is where decision 0026's
-    /// property finally reaches this file: two `skip` commands running at once
-    /// no longer read, modify and write over one another, because neither
-    /// writes a file the other is writing. A rule already stated is left where
-    /// it is, under whatever label states it.
+    /// Creation rather than replacement, which gives this decision 0026's
+    /// property: two `skip` commands running at once do not write over one
+    /// another, because neither writes a file the other is writing. A rule
+    /// already stated is left where it is, under whatever label states it.
     ///
     /// Returns the file each new rule was written to, since that is what a
     /// person needs to delete it again.
@@ -6240,14 +6237,13 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     }
 }
 
-/// One of the store's directories, joined with a name that may carry `/`.
 /// Delete the `cache/` a store written before decision 0078 kept inside
 /// itself, and say nothing about it.
 ///
-/// Everything in it was derived, `README.txt` included, and it is the one
-/// directory a store reserves for itself that nothing reads any more. What
-/// will not delete — a read-only filesystem, a file somebody else put there —
-/// stays, and costs nothing: nothing reads it.
+/// Everything in it is derived, `README.txt` included, and it is the one
+/// directory a store reserves for itself that nothing reads. What will not
+/// delete — a read-only filesystem, a file somebody else put there — stays,
+/// and costs nothing: nothing reads it.
 fn clear_legacy_cache<F: Filesystem + ?Sized>(files: &F, root: &Path) {
     let directory = root.join(CACHE_DIR);
     let Ok(entries) = files.entries(&directory) else {
@@ -6261,6 +6257,7 @@ fn clear_legacy_cache<F: Filesystem + ?Sized>(files: &F, root: &Path) {
     let _ = files.remove_directory(&directory);
 }
 
+/// One of the store's directories, joined with a name that may carry `/`.
 fn within(directory: &Path, name: &str) -> PathBuf {
     let mut path = directory.to_path_buf();
     for component in name.split('/') {
@@ -6313,12 +6310,12 @@ fn write_once<F: Filesystem + ?Sized>(
 /// Decision 0067. The exclusive create [`write_once`] uses cannot be had here
 /// — the bytes arrive over time, and a create that must not already exist
 /// would have to hold the destination open across the whole of them — so the
-/// look and the write are two steps again, and what makes that safe is what
-/// makes it safe everywhere else in this store: **the name is the digest**.
-/// Two writers racing to file one payload write the same bytes, and a writer
-/// that finds the name taken checks it by hashing rather than by trusting, so
-/// a file that is *not* those bytes is reported exactly as
-/// [`write_once`] reports it.
+/// look and the write are two steps, and what makes that safe is what makes
+/// it safe everywhere else in this store: **the name is the digest**. Two
+/// writers racing to file one payload write the same bytes, and a writer that
+/// finds the name taken checks it by hashing rather than by trusting, so a
+/// file that is *not* those bytes is reported exactly as [`write_once`]
+/// reports it.
 ///
 /// `found` is what the pieces actually hashed to, which the caller compares
 /// against what it promised; a mismatch has already refused the landing by the
@@ -6449,17 +6446,16 @@ pub(super) enum HeaderFault {
 ///
 /// The file has a document's shape and none of its weight — preamble, headers
 /// to the first blank line, then a body, exactly decision 0002's layout — and
-/// nothing hashes it and no document references it. That is the whole reason
-/// decision 0069 could reserve a gate here where 0047 could not put one in a
-/// document: changing a document's preamble changes its digest, and changing
-/// this changes nothing's.
+/// nothing hashes it and no document references it. That is why the gate is
+/// here (decision 0069) and not in a document (0047): changing a document's
+/// preamble changes its digest, and changing this changes nothing's.
 ///
 /// **The block is closed and empty.** No header this release writes or reads
 /// belongs there, so a line found in it was written by a newer Historica, and
 /// saying so is the whole of what this release can do for the person holding
-/// it. What it must not do is what it did before 0069 — take the first line
-/// and call the rest prose, which is a reader promising it can never be
-/// warned about a layout it does not know.
+/// it. What it must not do is take the first line and call the rest prose,
+/// which is a reader promising it can never be warned about a layout it does
+/// not know.
 pub(super) fn read_header(text: &str) -> Result<(), HeaderFault> {
     let mut lines = text.lines();
     let preamble = lines.next().unwrap_or_default();
@@ -6477,12 +6473,11 @@ pub(super) fn read_header(text: &str) -> Result<(), HeaderFault> {
 
 /// Read and validate the store's header.
 ///
-/// Decision 0017 made the header the reader's gate, and it still is: a reader
-/// that does not know the format the first line names refuses the store at
-/// the file that says so, rather than reading four fifths of it and calling
-/// the result a history. Decision 0069 widens the gate from that line to the
-/// block under it, which is empty and stays that way until something needs
-/// it.
+/// The header is the reader's gate (decision 0017): a reader that does not
+/// know the format the first line names refuses the store at the file that
+/// says so, rather than reading four fifths of it and calling the result a
+/// history. The gate takes in the block under that line (decision 0069),
+/// which is empty and stays that way until something needs it.
 fn check_header<F: Filesystem + ?Sized>(files: &F, root: &Path) -> Result<(), StoreError> {
     let header = root.join(HEADER_FILE);
     let text = match read_to_string(files, &header) {
@@ -6642,7 +6637,7 @@ pub fn walk<F: Filesystem + ?Sized>(
             Err(error) => return Err(StoreError::io(&next, error)),
         };
         // The trait reports what an entry is without following it, which is
-        // where the refusal to follow a link now lives: a reader that resolved
+        // where the refusal to follow a link lives: a reader that resolved
         // one would call the thing at the other end a file of this store.
         for Entry { path, kind } in entries {
             match kind {
@@ -6722,9 +6717,9 @@ fn plain(bytes: &[u8]) -> bool {
 
 /// Every payload in `operations/`, at any depth.
 ///
-/// Decision 0017: only `*.ops` is an operation document there, and every other
-/// file is a payload. The rule is `revisions/`'s — the extension is a file's
-/// claim to be a document — read from the other side.
+/// Decision 0017: only `*.ops.txt` is an operation document there, and every
+/// other file is a payload. The rule is `revisions/`'s — the extension is a
+/// file's claim to be a document — read from the other side.
 fn payload_files<F: Filesystem + ?Sized>(
     files: &F,
     root: &Path,
@@ -6755,13 +6750,11 @@ fn files_claiming<F: Filesystem + ?Sized>(
 
 /// Every bookmark file under `names/`, at any depth, by bookmark name.
 ///
-/// Decision 0071 makes this a walk rather than a listing, which is 0016's
-/// change to `revisions/` and `operations/` arriving at the last flat
-/// directory in the store. It arrives differently, though, and the difference
-/// is the whole of what 0071 decided: there a filename is presentation and a
-/// nested one holds the same document, here **the path is the name**, so
-/// `names/feature/x.txt` is not `x` filed tidily — it is the bookmark
-/// `feature/x`.
+/// A walk rather than a listing (decision 0071), as `revisions/` and
+/// `operations/` are (0016), with one difference: there a filename is
+/// presentation and a nested one holds the same document, here **the path is
+/// the name**, so `names/feature/x.txt` is not `x` filed tidily — it is the
+/// bookmark `feature/x`.
 fn name_files<F: Filesystem + ?Sized>(
     files: &F,
     root: &Path,
@@ -6808,10 +6801,10 @@ fn name_of(directory: &Path, path: &Path) -> Option<String> {
 
 /// Why a store could not produce the tree or the file that was asked for.
 ///
-/// None of these mean the store is broken. Three of them mean transport has
-/// more to deliver, one means the history is concurrent and merging is not
-/// built, and two mean the store contradicts itself in the way
-/// [`crate::replay`] and [`crate::tree`] describe.
+/// Few of these mean the store is broken. The missing ones mean transport has
+/// more to deliver, and [`MaterialiseError::Tree`] and
+/// [`MaterialiseError::Content`] mean the store contradicts itself in the way
+/// [`crate::tree`] and [`crate::replay`] describe.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MaterialiseError {
@@ -6932,7 +6925,7 @@ pub enum MaterialiseError {
 }
 
 impl MaterialiseError {
-    /// Decision 0002's strictness, reported where the reading now happens.
+    /// Decision 0002's strictness, reported where the reading happens.
     ///
     /// Every other filesystem failure in this module names the thing it was
     /// after; this one is for the directory as a whole, which is read once
@@ -7022,7 +7015,7 @@ impl std::error::Error for MaterialiseError {}
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum StoreError {
-    /// No `historica` file, so this directory is not a store.
+    /// No `historica.txt` file, so this directory is not a store.
     NotAStore {
         /// Where one was looked for.
         path: PathBuf,
@@ -7067,7 +7060,7 @@ pub enum StoreError {
         /// whether the file is wrong or this reader is old (decision 0062).
         because: MalformedName,
     },
-    /// `skipped.txt` was not rules.
+    /// A file of `skipped/` was not one rule.
     MalformedSkipped {
         /// The file.
         file: PathBuf,

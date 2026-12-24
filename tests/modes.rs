@@ -6,9 +6,8 @@
 //! a mode and an edit together, in the order the format writes them.
 //!
 //! The claim these check is the one the decision turns on: the bit survives a
-//! round trip. A store records what the folder said, the folder gets back what
-//! the store recorded, and a reader that has never heard of version 4 refuses
-//! only the documents that actually use it.
+//! round trip. A store records what the folder said, and the folder gets back
+//! what the store recorded.
 
 use std::collections::BTreeMap;
 use std::fs;

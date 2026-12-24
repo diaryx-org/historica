@@ -21,18 +21,17 @@ exclude = ["tests/"]
 # it. `cargo install historica-cli` puts `historica` on the PATH.
 #
 # The split exists because of what a *library* consumer would otherwise pay.
-# Decision 0025 puts the filesystem seam at the library's edge and decision 0057
-# puts the transport one seam further out, and while both were features of one
-# package, "one seam further out" was a claim the manifest could not keep: every
-# caller of the library compiled a platform HTTP stack unless they knew to turn
-# it off. Here the seam is the package boundary, so it holds without anyone
-# having to know anything.
+# Decision 0025 puts the filesystem seam at the library's edge and decision
+# 0057 puts the transport one seam further out. Were both features of one
+# package, every caller of the library would compile a platform HTTP stack
+# unless they knew to turn it off. Here the seam is the package boundary, so it
+# holds without anyone having to know anything.
 #
 # `doc = false` because the name is shared. rustdoc writes a crate's pages to
 # `target/doc/<crate name>/`, so a documented binary called `historica` writes
 # over the library's, and `cargo doc --workspace` leaves whichever finished
-# last (rust-lang/cargo#6313). The binary's modules are private to it and were
-# never published; the library's pages are the ones a reader came for.
+# last (rust-lang/cargo#6313). The binary's modules are private to it and are
+# not published; the library's pages are the ones a reader came for.
 [[bin]]
 name = "historica"
 path = "src/main.rs"
@@ -70,7 +69,7 @@ http = ["dep:nyquest", "dep:nyquest-preset"]
 # without knowing there is a boundary there — and off in the same flag `http`
 # is off in, because a wasi guest has no `PATH` and no process to spawn. What
 # turning it off costs is a spelling: the tools are still there under their own
-# names, which is how they were reached before this existed.
+# names.
 dispatch = []
 
 [dependencies]

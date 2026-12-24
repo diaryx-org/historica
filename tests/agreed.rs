@@ -503,10 +503,10 @@ fn a_merge_carries_only_where_the_walk_still_reads_what_it_stated() {
     );
 }
 
-/// A merge written before `record` asked for names, or by hand: its sides
-/// hold one text under two names and it states nothing, which 0032 always
-/// let it. The rule reads it as the state both hold, and the walk keeps one
-/// copy of each line, so what stands on it is read where it was written.
+/// A merge written by hand, or by a version of `record` that asks for no
+/// names: its sides hold one text under two names and it states nothing, which
+/// 0032 allows. The rule reads it as the state both hold, and the walk keeps
+/// one copy of each line, so what stands on it is read where it was written.
 #[test]
 fn a_merge_stating_nothing_over_one_text_under_two_names_is_still_read() {
     let folder = scratch("one-text-two-names-unstated");
@@ -523,8 +523,7 @@ fn a_merge_stating_nothing_over_one_text_under_two_names_is_still_read() {
     write("x\ny\na\n");
     let right = recorded(&mut store, &folder, vec![first]);
 
-    // The merge as it used to be written: the one `record` writes, without
-    // its resolution.
+    // That merge: the one `record` writes, without its resolution.
     let stated = recorded(&mut store, &folder, vec![left, right]);
     let mut document = store
         .get(&stated)

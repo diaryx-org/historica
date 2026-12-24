@@ -68,8 +68,8 @@ const HOLDING: usize = 2 << 20;
 
 /// The most a store's files may take, packed, for the hub to open it.
 ///
-/// A store of 15 MB packed, 51 MB as pushed, came to 80 MB of the object's
-/// memory and stayed there. An object that passes its 128 MB is ended, and any
+/// A store of 15 MB packed, 51 MB as pushed, takes 80 MB of the object's
+/// memory and keeps it. An object that passes its 128 MB is ended, and any
 /// other sharing its isolate with it, so one that would is not begun.
 const LARGEST: usize = 24 << 20;
 

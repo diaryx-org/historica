@@ -4,8 +4,7 @@
 //!
 //! This is the whole reason the crate has a transport half. Everything below
 //! runs on real historica stores on a real disk, with no workspace engine
-//! above them, which is also the check that the extraction is complete: if
-//! anything here still needed a vault, it would not compile.
+//! above them: if anything here needed one, it would not compile.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

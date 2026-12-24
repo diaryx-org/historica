@@ -59,8 +59,8 @@ const REVISIONS_HEADER: &str = "historica-revisions-1";
 /// <digest> <forgets|-> <path>
 /// ```
 ///
-/// `-2` because what `-` means moved: a `-1` catalogue said `-` for every
-/// resolution, a forgetting one included.
+/// `-2` because a `-1` catalogue says `-` for every resolution, a forgetting
+/// one included, so one is discarded rather than read.
 const CATALOGUE_FILE: &str = "operations.txt";
 const CATALOGUE_HEADER: &str = "historica-catalogue-2";
 
@@ -873,9 +873,8 @@ fn render_fetched(fetched: &FetchMemory) -> String {
         text.push_str(&format!("page {page}\n"));
     }
     for entry in &fetched.left {
-        // A payload is `left`, as it was before content documents could be;
-        // a document is `left-document` (decision 0089). A path is last,
-        // because it is the one field that may hold a space.
+        // A payload is `left`; a document is `left-document` (decision 0089).
+        // A path is last, because it is the one field that may hold a space.
         let kind = match entry.kind {
             OfferKind::Payload => "left",
             _ => "left-document",

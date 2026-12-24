@@ -142,10 +142,10 @@ pub fn from_repository(repository: &Path, folder: &Path) -> Result<Report, Error
 
     // Branches and tags, and not `--all`. Decision 0006: a ref that is neither
     // is a fact about somewhere else, and so is everything reachable only
-    // through it. `--all` brought that along as history — a tool's checkpoint
-    // refs, each at a parentless snapshot commit, arrived as one root per
-    // ref, and a store with eight roots cannot record a merge over any path
-    // they all placed.
+    // through it. `--all` would bring that along as history: a tool's
+    // checkpoint refs, each at a parentless snapshot commit, would arrive as
+    // one root per ref, and a store with eight roots cannot record a merge
+    // over any path they all placed.
     //
     // Every ref whose commit the store already holds is excluded from the
     // export, and with it everything beneath. A held commit that is reachable
@@ -167,11 +167,10 @@ pub fn from_repository(repository: &Path, folder: &Path) -> Result<Report, Error
         "-M".to_owned(),
         "--show-original-ids".to_owned(),
         "--reencode=yes".to_owned(),
-        // Decision 0004's measurement was that a signed commit does not
-        // round-trip, and historica's 0070 opened the door that closes it:
-        // the signature comes across verbatim and is recorded as a header
-        // this tool owns. `strip` would throw away the one fact that makes
-        // the commit what it is.
+        // The signature comes across verbatim and is recorded as a header this
+        // tool owns (historica's 0070), since a signed commit does not
+        // round-trip without it. `strip` would throw away the one fact that
+        // makes the commit what it is.
         "--signed-commits=verbatim".to_owned(),
         "--signed-tags=strip".to_owned(),
         "--reference-excluded-parents".to_owned(),
@@ -976,9 +975,9 @@ impl Conversion<'_> {
         // A branch the last write left and git no longer has was deleted in
         // git. Decision 0007's rule is the one for a move: where the store
         // still has the bookmark where the branch was, git is the side that
-        // changed, and the bookmark goes — through historica's own
-        // `remove_name`, which its 0073 opened. Where the store moved it
-        // since, both sides changed, and that is said rather than settled.
+        // changed, and the bookmark goes, through historica's own
+        // `remove_name` (its 0073). Where the store moved it since, both sides
+        // changed, and that is said rather than settled.
         let mut deleted = Vec::new();
         for (reference, left) in self.known.refs.iter() {
             let Some(branch) = reference.strip_prefix("refs/heads/") else {
@@ -1557,7 +1556,6 @@ fn carried_in(
     Ok(())
 }
 
-/// Refs as a note names them.
 /// What a commit with one parent changed, as the paths its record looks at.
 ///
 /// Every path whose entry differs between the parent's tree and the commit's,
@@ -1567,9 +1565,8 @@ fn carried_in(
 /// changed or not: historica's 0040 writes a link's target down by the file
 /// it names, so a record that moves or drops a file has to look at whatever
 /// points at it, and `record` refuses rather than guess which those are. The
-/// whole folder
-/// where the commit changed nothing, or most of it, since looking at it all
-/// is then the cheaper way to say the same.
+/// whole folder where the commit changed nothing, or most of it, since looking
+/// at it all is then the cheaper way to say the same.
 fn touched(parent: &Tree, tree: &Tree, moves: &[(String, String)]) -> Result<Restriction, Error> {
     let file = |entry: Option<&crate::tree::Entry>| {
         entry.is_some_and(|entry| matches!(entry.content, crate::tree::Held::Bytes(_)))
@@ -1604,6 +1601,7 @@ fn touched(parent: &Tree, tree: &Tree, moves: &[(String, String)]) -> Result<Res
     Ok(Restriction::Paths(paths))
 }
 
+/// Refs as a note names them.
 fn quoted(references: &BTreeSet<String>) -> String {
     references
         .iter()
@@ -1622,8 +1620,8 @@ fn quoted(references: &BTreeSet<String>) -> String {
 /// store, any of them ahead of HEAD's branch would be the head that `record`,
 /// `status` and `update` default to, and the folder holds HEAD's branch.
 ///
-/// A HEAD on no branch follows everything, as before this decision, since
-/// there is no branch to say which line is the folder's.
+/// A HEAD on no branch follows everything, since there is no branch to say
+/// which line is the folder's.
 fn follow(
     repository: &Repository,
     store: &Store,

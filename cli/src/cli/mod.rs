@@ -1077,8 +1077,8 @@ fn status(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
     .map_err(Failure::error)?;
 
     let printed = printing(|out| render::status(out, &store, &parents, &surveyed));
-    // The process ends here, and what these hold is returned with it:
-    // handing each allocation back first was a twentieth of the command.
+    // The process ends here, and what these hold is returned with it: handing
+    // each allocation back first costs a twentieth of the command.
     std::mem::forget((store, working, surveyed));
     printed
 }
@@ -1173,12 +1173,12 @@ fn log(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
     }
 
     // Decision 0061: an author, a moment and a message all live in the part of
-    // a document that opening the store no longer reads, so `log` is where
-    // they are parsed. Every document it reaches is held to the parser here,
-    // before a byte is printed — a history rendered with a revision quietly
-    // missing from it would be the tool disagreeing with the files. What it
-    // reaches is what it prints and what it tested to choose them, so a limit
-    // is also a limit on the parsing.
+    // a document that opening the store does not read, so `log` is where they
+    // are parsed. Every document it reaches is held to the parser here, before
+    // a byte is printed — a history rendered with a revision quietly missing
+    // from it would be the tool disagreeing with the files. What it reaches is
+    // what it prints and what it tested to choose them, so a limit is also a
+    // limit on the parsing.
     let chosen = render::chosen(&store, &shown, &filter)?;
     if fields {
         return printing(|out| render::fields(out, &store, &chosen));
@@ -1282,8 +1282,8 @@ fn show(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
             if let Some(named) = document.edited.get(&file) {
                 // Decision 0032: an `edit` line names either grammar, and
                 // `show` prints what is stored — so it asks which grammar
-                // rather than assuming the older one. A merge is exactly
-                // where a person most wants the stored bytes.
+                // rather than assuming one. A merge is exactly where a person
+                // most wants the stored bytes.
                 match store.body(named).map_err(Failure::error)? {
                     Some(body) => body.write(),
                     // Decision 0014: the bytes were destroyed, and what is
@@ -1476,8 +1476,8 @@ fn cat(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
         // from is found by hashing it.
         Content::Whole(payload) => {
             if !print_payload(&store, &payload)? {
-                // Decisions 0066 and 0067: 0067 moved this question to
-                // whoever asks for the bytes, and this is one of them.
+                // Decisions 0066 and 0067: whoever asks for the bytes answers
+                // this question, and this is one of them.
                 return Err(Failure::error(
                     store
                         .absent_payload(&payload, &id)
@@ -1607,9 +1607,9 @@ fn name(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
     }
     printing(|out| {
         writeln!(out, "{bookmark} -> {stated}")?;
-        // Decision 0062's deferred item, said where a person would otherwise
-        // find out by syncing: the axis unions toward private, so a replica
-        // that has not heard puts the flag back.
+        // Decision 0062, said where a person would otherwise find out by
+        // syncing: the axis unions toward private, so a replica that has not
+        // heard puts the flag back.
         if axis == Some(false) {
             writeln!(
                 out,
@@ -1737,9 +1737,8 @@ fn skip(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
                     .1
                     .push(pattern);
             }
-            // Decision 0051 retires the key, so the flag that wrote it goes
-            // with it, and says what to type instead rather than what it is
-            // not.
+            // Decision 0051 leaves no such key, so the flag is refused, and
+            // says what to type instead rather than what it is not.
             "--suffix" => {
                 return Err(Failure::usage(
                     "`--suffix` is retired: an ending is `--name` and `*` and the \
@@ -1771,8 +1770,7 @@ fn skip(base: &Path, arguments: Vec<String>) -> Result<u8, Failure> {
     let mut store = open(base)?;
     if wanted.is_empty() {
         // The rules, each with the file stating it, since decision 0045 makes
-        // that file the whole of what deleting a rule means. `cat` was the
-        // preview 0016 asked for while there was one file to cat.
+        // that file the whole of what deleting a rule means.
         //
         // Decision 0051 puts the kind on the second line: `export` treats the
         // two differently and the word is what makes that visible without the
@@ -1990,10 +1988,10 @@ pub(crate) fn locate(base: &Path) -> Result<PathBuf, Failure> {
 ///
 /// A revision just landed, so the graph the host kept names one document
 /// too few (decision 0101) and no file set is kept for the new head (0100).
-/// Whichever command came next found both out and wrote both, which made the
-/// first `status` after a `record` cost twice what the second did. A command
-/// that has just flushed a revision and its documents to disk is the one
-/// with time for two more small files, so it opens the store as that next
+/// Left to whichever command comes next, finding both out and writing both
+/// makes the first `status` after a `record` cost twice what the second does.
+/// A command that has just flushed a revision and its documents to disk is the
+/// one with time for two more small files, so it opens the store as that next
 /// command would and asks what `status` asks first. Nothing here can fail
 /// the command: what was recorded is recorded, and a host that keeps nothing
 /// more only leaves the work where it was.

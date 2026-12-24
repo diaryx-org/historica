@@ -49,10 +49,9 @@
 //! not, and a design that makes a directory worth reading owes the reader a
 //! check that what they read is true.
 //!
-//! [`Finding::NameIsFalse`] survives for the one name that still asserts
-//! something checkable: sixty-four hex characters, which is either a store
-//! written before 0003 or the last-resort tier, and either way a false one is
-//! still false.
+//! [`Finding::NameIsFalse`] is for the one name that asserts something
+//! checkable: sixty-four hex characters, as a store written before 0003 has
+//! them, and a false one is an error.
 //!
 //! # What a claim cannot say, and this cannot check
 //!
@@ -274,7 +273,7 @@ pub enum Finding {
 impl Finding {
     /// Which of decision 0006's two buckets this falls in.
     ///
-    /// The one that took an argument is [`Finding::Unsigned`]. A claim on its
+    /// The one that needs an argument is [`Finding::Unsigned`]. A claim on its
     /// own asserts something and backs it with nothing, and a reader who reads
     /// the claim without noticing the absent signature believes it — which is
     /// the cheapest possible attack on this design, costing an attacker one
@@ -450,9 +449,9 @@ impl Held {
     /// for a claim over one file, over a file its revision holds.
     ///
     /// A whole-revision claim counts whether or not this copy holds its
-    /// revision, as it always has; [`Report::vouched`] is where presence
-    /// matters. A one-file claim cannot be judged without the revision, so
-    /// until the revision arrives it does not count.
+    /// revision; [`Report::vouched`] is where presence matters. A one-file
+    /// claim cannot be judged without the revision, so until the revision
+    /// arrives it does not count.
     pub fn counts(&self) -> bool {
         self.verified
             && self.who.is_some()
@@ -677,7 +676,7 @@ pub fn verify<F: Filesystem, C: Cache>(store: &Store<F, C>) -> io::Result<Report
 
     // Pass one: the bytes, and what they are. Decision 0003: a claim is
     // identified by parsing it, so nothing here consults a filename except to
-    // check the one kind of name that still asserts something checkable.
+    // check the one kind of name that asserts something checkable.
     let mut read: Vec<(String, PathBuf, Vec<u8>, RevisionId, Claim)> = Vec::new();
     for (name, path) in found {
         let bytes = files.read(&path)?;

@@ -195,7 +195,7 @@ pub trait Cache {
 
     /// The graph, kept by [`keep_graph`](Cache::keep_graph).
     ///
-    /// Decision 0101, and the second record the library believes: see the
+    /// Decision 0101, and the other record the library believes: see the
     /// [module documentation](self).
     fn graph(&self) -> Option<KeptGraph> {
         None
@@ -214,9 +214,9 @@ pub trait Cache {
 
     /// The file set at `head`, kept by [`keep_tree`](Cache::keep_tree).
     ///
-    /// Decision 0100, and the one record the library believes: see the
-    /// [module documentation](self). A host returns only what it was given
-    /// for this digest.
+    /// Decision 0100, and one of the two records the library believes: see the
+    /// [module documentation](self). A host returns only what it was given for
+    /// this digest.
     fn tree(&self, head: &RevisionId) -> Option<KeptTree> {
         let _ = head;
         None

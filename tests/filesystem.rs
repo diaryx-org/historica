@@ -662,14 +662,14 @@ fn a_folder_that_models_no_links_refuses_rather_than_inventing_one() {
 
 /// The same two maps, with a modification time and a read counter.
 ///
-/// `Memory` above models no [`Stamp`], so it takes the default and says
-/// `None` — which is the case decision 0043 has to lose nothing on, and the
-/// case the tests before this one have been exercising all along. This one
-/// models one: a tick that advances on every write, which is what a
-/// modification time is for the purpose the catalogue puts it to. Between the
-/// two, the same history is recorded and described with the capability and
-/// without it, and the reads are counted so that "the folder was not read
-/// again" is an assertion rather than a stopwatch.
+/// `Memory` above models no [`Stamp`], so it takes the default and says `None`
+/// — which is the case decision 0043 has to lose nothing on, and the case the
+/// tests before this one exercise. This one models one: a tick that advances
+/// on every write, which is what a modification time is for the purpose the
+/// catalogue puts it to. Between the two, the same history is recorded and
+/// described with the capability and without it, and the reads are counted so
+/// that "the folder was not read again" is an assertion rather than a
+/// stopwatch.
 struct Stamped {
     held: Arc<Memory>,
     /// A tick per write. Nanoseconds, so that the times are far enough apart
@@ -703,8 +703,7 @@ impl Stamped {
 
     /// Stamp `path` and every directory under it, as a filesystem does a
     /// directory something was added to or removed from. A write here does
-    /// not, so that the tests written before a directory's stamp meant
-    /// anything still see none; the tests it means something to say when.
+    /// not, so that a directory has a stamp only in the tests that call this.
     fn touch_directories(&self, path: &str) {
         let mut pending = vec![Path::new(ROOT).join(path)];
         while let Some(next) = pending.pop() {
@@ -847,7 +846,7 @@ fn a_folder_nobody_has_touched_is_not_read_a_second_time() {
         Store::init_on(files.clone(), Path::new(ROOT).join("history")).expect("a new store");
 
     // A file of bytes, which is the case that costs: 0017 stores it whole, so
-    // "has it changed" used to be both copies of it read and compared.
+    // without a stamp "has it changed" is both copies of it read and compared.
     let photograph = Path::new(ROOT).join("photo.png");
     files
         .write(&photograph, &[0u8, 1, 2, 0, 255, 3])
@@ -904,9 +903,8 @@ fn a_folder_nobody_has_touched_is_not_read_a_second_time() {
 ///
 /// The other half of the same claim, and the reason both new methods are
 /// defaulted: `Memory` models neither, so it reads the folder on every command
-/// exactly as it did before decision 0043 — and says the same things about it
-/// as the filesystem that models both. Nothing about correctness may turn on a
-/// capability a host does not have.
+/// — and says the same things about it as the filesystem that models both.
+/// Nothing about correctness may turn on a capability a host does not have.
 #[test]
 fn a_filesystem_that_reports_no_stamp_answers_alike_and_writes_no_catalogue() {
     let plain = Memory::new();
@@ -1060,7 +1058,7 @@ fn a_filesystem_that_is_neither_send_sync_nor_debug_still_makes_a_store() {
 #[test]
 fn the_disk_store_keeps_every_capability_it_had() {
     // The derives are conditional on `F`, so this is the assertion that the
-    // ordinary case lost nothing when the filesystem became a parameter.
+    // ordinary case loses nothing by the filesystem being a parameter.
     fn is_send<T: Send>() {}
     fn is_clone<T: Clone>() {}
     fn is_debug<T: std::fmt::Debug>() {}
@@ -1179,12 +1177,11 @@ fn a_file_that_moved_between_plan_and_apply_is_left_and_reported() {
 
 /// A read places a digest without asking what the directory holds.
 ///
-/// Decision 0036 believed a catalogue only once a walk had proved the set of
-/// paths it names is the set the directory holds, and every content command
-/// paid for that walk. A lookup does not need the proof: the catalogue says
-/// where to look, the reader hashes what it finds there, and a catalogue that
-/// is wrong costs the pass every reader already falls back to. So the walk is
-/// what an *absence* costs, and this is the presence.
+/// A lookup does not need a walk to prove that the paths a catalogue names are
+/// the paths the directory holds: the catalogue says where to look, the reader
+/// hashes what it finds there, and a catalogue that is wrong costs the pass
+/// every reader already falls back to. So the walk is what an *absence* costs,
+/// and this is the presence.
 #[test]
 fn a_content_read_does_not_list_the_directory_the_catalogue_places_it_in() {
     let files = Stamped::new();
@@ -1260,7 +1257,7 @@ fn a_content_read_does_not_list_the_directory_the_catalogue_places_it_in() {
 /// be. The catalogue files that digest as a payload, which is the catalogue
 /// answering: the bytes are here, hashed, and 0049 makes holding them the
 /// answer to whether anything forgot them. So reading the merged file lists
-/// nothing below the top of `operations/`, where it used to walk all of it.
+/// nothing below the top of `operations/`.
 #[test]
 fn a_merge_that_kept_lines_of_a_payload_is_read_without_a_walk() {
     let files = Stamped::new();
@@ -1348,9 +1345,9 @@ fn a_merge_that_kept_lines_of_a_payload_is_read_without_a_walk() {
 /// about to file are there, rather than walking `operations/` to find out, and
 /// keeps the catalogue as the revision lands. So a record into a store whose
 /// `cache/` is current lists nothing under `operations/`, and the next reader
-/// places what it wrote without listing either. The walk this removes grew
-/// with every revision the store had ever held, and was most of what a
-/// one-file record cost on a long history.
+/// places what it wrote without listing either. A walk there would grow with
+/// every revision the store has ever held, and be most of what a one-file
+/// record costs on a long history.
 #[test]
 fn a_record_lists_nothing_its_catalogue_already_names() {
     let files = Stamped::new();
@@ -2062,7 +2059,7 @@ fn a_kept_graph_is_not_believed_past_a_revision_arriving() {
     assert_eq!(store.history().childless(), BTreeSet::from([first]));
 }
 
-/// 0058's condition, unchanged by 0101: a document somebody edited where it
+/// 0058's condition, which 0101 keeps: a document somebody edited where it
 /// lies reports another stamp, and is read. A kept graph does not go on
 /// saying what the document used to.
 #[test]

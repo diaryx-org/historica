@@ -112,11 +112,10 @@ fn every_recording_parses_and_replays_to_the_file_it_came_from() {
 
 #[test]
 fn a_replacement_is_anchored_at_the_removed_runs_start() {
-    // Decision 0009 settling what 0007 spelled two ways, in the one place the
-    // two spellings are both on disk. The operations corpus holds 0007's
-    // example, which anchors past the removed run; this tool anchors at its
-    // start. Both parse, both replay to the same file, and they are different
-    // documents with different digests.
+    // Decision 0009's anchoring, in the one place both spellings are on disk.
+    // The operations corpus holds 0007's example, which anchors past the
+    // removed run; this tool anchors at its start. Both parse, both replay to
+    // the same file, and they are different documents with different digests.
     let operations = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/operations");
     let decisions_example = OperationDocument::parse(
         &fs::read(operations.join("02-concurrent.ops.txt")).expect("the operations corpus"),

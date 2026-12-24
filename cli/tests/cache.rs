@@ -419,7 +419,7 @@ fn filing_a_flat_store_costs_a_catalogue_and_never_an_answer() {
                 .all(|line| line.contains(&format!("operations/{name}/"))),
             "a filed path is just a longer string in the set: {held}"
         );
-        // Flattened, as a store written before this version would have been.
+        // Flattened, as an older version writes a store.
         for entry in fs::read_dir(month).expect("the month").flatten() {
             fs::rename(entry.path(), operations.join(entry.file_name())).expect("flattening");
         }
@@ -707,8 +707,8 @@ fn folder_catalogue_of(directory: &Path) -> PathBuf {
 }
 
 /// A store with a file of bytes in it, which is the case that costs: decision
-/// 0017 stores one whole, so "has it changed" was both copies read and
-/// compared, on every command.
+/// 0017 stores one whole, so without a catalogue "has it changed" is both
+/// copies read and compared, on every command.
 fn photographed(test: &str) -> PathBuf {
     let directory = scratch(test);
     assert!(run(&directory, &["init"]).status.success());
@@ -945,8 +945,8 @@ fn no_cache_skips_reads_and_writes_even_with_a_configured_directory() {
 fn a_record_leaves_the_host_what_the_next_command_wants() {
     // Decisions 0100 and 0101. A revision landing leaves the kept graph one
     // document short and the new head with no file set kept, and whichever
-    // command came next used to find both out and write both. `record` has
-    // just flushed a revision to disk and is the one with time for it, so
+    // command came next would otherwise find both out and write both. `record`
+    // has just flushed a revision to disk and is the one with time for it, so
     // the `status` after it writes nothing.
     let directory = recorded("settled");
     let cache = cache_of(&directory);

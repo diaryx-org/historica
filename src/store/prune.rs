@@ -128,9 +128,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
 
     /// Remove what decision 0013 says may go, and nothing else.
     ///
-    /// The cache is not this command's business: it is disposable by decision
-    /// 0003 and removable with `rm -r`, and a command that deleted both would
-    /// blur the one distinction 0013 exists to keep.
+    /// The cache is emptied too, since it may hold content this deletes. It
+    /// is disposable by decision 0003, so what is reported as pruned does not
+    /// mention it.
     pub fn prune(&mut self) -> Result<Pruned, StoreError> {
         self.prune_keeping(&BTreeSet::new())
     }
@@ -182,9 +182,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// they name), and never hold anything back — it went only once nothing
     /// it supersedes was kept. So the fixpoint is the same whatever order
     /// it is reached in, and each revision is looked at again only when one
-    /// of its neighbours went. Pass after pass was every revision against
-    /// every other, as many times as the longest run: seconds, for a store a
-    /// year of folded sittings had left 4,400 revisions in.
+    /// of its neighbours went. Pass after pass would be every revision
+    /// against every other, as many times as the longest run: seconds, for a
+    /// store of 4,400 revisions.
     fn deletable_revisions(&self, keeping: &BTreeSet<RevisionId>) -> BTreeSet<RevisionId> {
         use std::collections::BTreeMap;
         let held: BTreeSet<RevisionId> = self.documents.keys().copied().collect();

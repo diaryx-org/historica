@@ -1,5 +1,5 @@
-//! The claim document: one key, one revision, one role, one moment — and,
-//! since decision 0004, optionally one file.
+//! The claim document: one key, one revision, one role, one moment, and
+//! optionally one file (decision 0004).
 //!
 //! ```text
 //! claim-0
@@ -20,9 +20,8 @@
 //! already limited. So every claim is exactly the lines its preamble names, in
 //! that order, and anything else is malformed.
 //!
-//! Decision 0004 is the first time the grammar grew, and it grew exactly as
-//! 0001 said it would: a narrowing is a new preamble. `claim-1` vouches for one
-//! file as it stood at a revision, and names that file's content digest:
+//! A narrowing is a new preamble. `claim-1` vouches for one file as it stood
+//! at a revision, and names that file's content digest (decision 0004):
 //!
 //! ```text
 //! claim-1
@@ -780,8 +779,8 @@ when 2026-10-07T09:12:04-06:00
         assert_eq!(Claim::parse(&claim.render()), Ok(claim));
     }
 
-    /// Decision 0001's rule, working as it said it would: a reader of the old
-    /// grammar meets the narrowing line and refuses the document.
+    /// Decision 0001's rule: a reader of the old grammar meets the narrowing
+    /// line and refuses the document.
     #[test]
     fn a_claim_1_body_under_claim_0_is_refused_at_its_file_line() {
         let text = FILE_EXAMPLE.replace(FILE_PREAMBLE, PREAMBLE);

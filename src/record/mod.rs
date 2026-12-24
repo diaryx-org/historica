@@ -8,10 +8,9 @@
 //! It also rewrites one, which decision 0023 decides the terms of: an
 //! amendment supersedes the revision it names, keeps everything that describes
 //! the work — the change, the author, the moment it was first recorded — and
-//! works the rest out again from the folder. What it will not do is what 0011
-//! says it will not: rewrite a revision something stands on, because restating
-//! a descendant's operations against a changed parent is 0007's merge under
-//! another name.
+//! works the rest out again from the folder. Where work stands on the
+//! revision, only its message can be rewritten, and that work is carried onto
+//! the result (0059).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -173,8 +172,8 @@ pub struct Survey {
     /// Files the folder does not hold whose content this store does not hold
     /// either, with where they sit: not compared, so not dropped.
     ///
-    /// Files of bytes, and since decision 0089 files of lines whose base or
-    /// operations a fetch left with the copy.
+    /// Files of bytes, and files of lines whose base or operations a fetch
+    /// left with the copy (decision 0089).
     ///
     /// The proposal *Bytes held elsewhere*. `update` cannot write bytes the
     /// store does not have, so a folder lacking them is not a person deleting
@@ -326,7 +325,7 @@ impl Restriction {
     /// Whether a path is one of the ones being looked at.
     ///
     /// A named directory covers everything beneath it, which is the rule
-    /// `skipped.txt` spells with a trailing slash. There are no directories in
+    /// a `skip` rule spells with a trailing slash. There are no directories in
     /// this format — 0008 — so naming one can only mean the files under it.
     pub fn covers(&self, path: &str) -> bool {
         match self {
@@ -350,9 +349,9 @@ impl Restriction {
 ///
 /// Decision 0017 fixes a file's kind when it is added and leaves the *choice*
 /// to the recorder, which reads the bytes: valid UTF-8 with no NUL is lines
-/// and everything else is bytes. `docs/cli.md` has always called that rule the
-/// tool's rather than the format's, and this is what being the tool's means —
-/// a person who knows better than the sniff can say so, for a path, at the one
+/// and everything else is bytes. `docs/cli.md` calls that rule the tool's
+/// rather than the format's, and this is what being the tool's means — a
+/// person who knows better than the sniff can say so, for a path, at the one
 /// moment the question is open.
 ///
 /// It is a decision about the file, not about the bytes: a lockfile, a
@@ -495,7 +494,7 @@ pub struct Amended {
     /// no folder and states what its predecessor stated.
     pub plan: Plan,
     /// The descendants carried onto it, decision 0059. Empty where nothing
-    /// stood on the amended revision, which is every amendment 0023 allowed.
+    /// stood on the amended revision.
     pub carried: carry::CarryPlan,
 }
 
@@ -513,9 +512,9 @@ pub struct Abandoning {
     /// tombstone. Decision 0059.
     ///
     /// The unflagged sentence — *this revision and everything standing on
-    /// it* — is what `abandon` has always meant, and changing it silently
-    /// would destroy or preserve the wrong work for a person who learned it.
-    /// So the carrying abandonment is the flagged one.
+    /// it* — is what `abandon` means to a person who learned it, and changing
+    /// it silently would destroy or preserve the wrong work for them. So the
+    /// carrying abandonment is the flagged one.
     pub only: bool,
     /// Who is abandoning, per decision 0010.
     pub author: String,
@@ -746,9 +745,9 @@ fn survey_laid<F: Filesystem, C: Cache>(
 
     // Decision 0017: a file's kind is fixed when it is added, so a statement
     // about one the history already holds is a statement arriving too late,
-    // and the escape it has always had is `drop` and `add`. Refused here
-    // rather than ignored, because a person who typed `--bytes` and got a
-    // line-by-line diff would have been told nothing.
+    // and the escape is `drop` and `add`. Refused here rather than ignored,
+    // because a person who typed `--bytes` and got a line-by-line diff would
+    // have been told nothing.
     for (path, kind) in kinds.paths() {
         if *kind == Kind::Link {
             return Err(RecordError::StatedALink { path: path.clone() });
@@ -2083,10 +2082,10 @@ fn reword<F: Filesystem, C: Cache>(
 
 /// The revision being rewritten, and what recording it again would be given.
 ///
-/// The refusals decision 0023 named that survive 0059 are here, before
-/// anything reads the folder: a revision this store does not hold, and one
-/// something has already rewritten. A revision work stands on is no longer
-/// among them — it is a reword, decided one level up in [`rewrite`].
+/// Decision 0023's refusals are here, before anything reads the folder: a
+/// revision this store does not hold, and one something has already rewritten.
+/// A revision work stands on is not among them: it is a reword (0059), decided
+/// one level up in [`rewrite`].
 fn rewriting<F: Filesystem, C: Cache>(
     store: &Store<F, C>,
     amendment: &Amendment,
@@ -2163,21 +2162,19 @@ fn rewriting<F: Filesystem, C: Cache>(
 
 /// The run one abandonment would supersede, without writing anything.
 ///
-/// Decision 0013: the first version abandons a head, or a run ending at one,
-/// and refuses anything else. The run is the named revision and everything
+/// Decision 0013: what is abandoned is a head, or a run ending at one, and
+/// anything else is refused. The run is the named revision and everything
 /// standing on it, and it must be a line — a fork means two branches where a
 /// person named one, and a merge in it holds work that arrived from elsewhere,
 /// which abandoning this run would silently take with it.
 ///
-/// Decision 0059 adds `only`, which is the whole of the difference between
-/// the two acts: the run is the named revision alone, what stood on it is
-/// carried onto the tombstone rather than superseded with it, and the line
-/// the run had to be is nobody's requirement any more — a fork above the
-/// named revision is two stacks to carry, not two branches to choose
-/// between. What stays refused is a merge, for 0013's reason read one layer
-/// down: a tombstone standing where a merge stood would keep both parents
-/// and drop the resolution that joined them, leaving every descendant owing
-/// an agreement nothing recomputed.
+/// Decision 0059: with `only`, the run is the named revision alone, what stood
+/// on it is carried onto the tombstone rather than superseded with it, and it
+/// need not be a line — a fork above the named revision is two stacks to
+/// carry, not two branches to choose between. A merge is refused either way,
+/// here for 0013's reason read one layer down: a tombstone standing where a
+/// merge stood would keep both parents and drop the resolution that joined
+/// them, leaving every descendant owing an agreement nothing recomputed.
 pub fn abandonment_plan<F: Filesystem, C: Cache>(
     store: &Store<F, C>,
     revision: &RevisionId,
@@ -2583,10 +2580,8 @@ pub enum RecordError {
     },
     /// A revision to be rewritten that work already stands on.
     ///
-    /// Decision 0023 refused this outright; 0059 leaves it for the one thing
-    /// still out of reach, which is content. What remains here is a caller
-    /// that asked to rewrite a middle revision's content, and the folder
-    /// cannot say what that content is.
+    /// Decision 0059 lets such a revision take a new message. This refuses
+    /// rewriting its content, which the folder cannot say.
     Followed {
         /// The revision that was asked for.
         revision: RevisionId,
@@ -2721,7 +2716,7 @@ pub enum RecordError {
     },
     /// A `skip` rule covering a path the tree already holds.
     ///
-    /// Decision 0011: the walk excludes what `skipped.txt` names, so a rule over
+    /// Decision 0011: the walk excludes what `skipped/` names, so a rule over
     /// a tracked path makes the file look deleted, and the next record spells
     /// that as `drop` — a line asking for privacy quietly deleting history's
     /// copy of what it names. Refusing is the recoverable half.

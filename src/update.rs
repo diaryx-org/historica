@@ -70,8 +70,8 @@ pub struct Write {
 /// 0025's window rather than its rule. A file of lines is checked and written
 /// in one operation where the filesystem offers one ([`Filesystem::write_if`]).
 /// A payload is looked at, hashed, and then streamed, which is the wider window
-/// the trait's own default has always had — a conditional write is not
-/// something a filesystem can offer for bytes nobody is holding.
+/// the trait's own default has — a conditional write is not something a
+/// filesystem can offer for bytes nobody is holding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Written {
     /// The lines the target records, and the recorded bytes they replace.
@@ -651,20 +651,18 @@ pub(crate) fn undisturbed<F: Filesystem, G: Filesystem, C: Cache>(
 
 /// Lay the tree at any revision out in a directory that holds nothing.
 ///
-/// Decision 0030 deferred this in as many words — "materialising a revision
-/// into a directory elsewhere ... needs no position and no safety rule beyond
-/// an empty destination, and it is export rather than checkout" — and left it
-/// waiting for something to need it. What needs it is a caller building a
-/// working tree of its own: `Working::read` takes any root and
-/// [`crate::record::record`] takes the working copy as an argument, so a tool
-/// can lay a past revision out somewhere, let a person work in it, and record
-/// the result against that revision without the folder beside the store ever
-/// moving.
+/// Decision 0030: "materialising a revision into a directory elsewhere ...
+/// needs no position and no safety rule beyond an empty destination, and it is
+/// export rather than checkout". It is for a caller building a working tree of
+/// its own: `Working::read` takes any root and [`crate::record::record`] takes
+/// the working copy as an argument, so a tool can lay a past revision out
+/// somewhere, let a person work in it, and record the result against that
+/// revision without the folder beside the store ever moving.
 ///
 /// This is not checkout and does not become it. 0030's refusal is about the
-/// folder `record` and `status` derive their position from, which still only
-/// ever holds a head; nothing here writes a position anywhere, and a caller
-/// that keeps one keeps it about a directory it made itself. What makes the
+/// folder `record` and `status` derive their position from, which only ever
+/// holds a head; nothing here writes a position anywhere, and a caller that
+/// keeps one keeps it about a directory it made itself. What makes the
 /// difference safe is the emptiness rule: a directory holding nothing cannot
 /// afterwards be asked which of its files came from the target and which were
 /// already there, because there were none.
@@ -1313,7 +1311,7 @@ pub fn apply<F: Filesystem, G: Filesystem, C: Cache>(
     // The look at the destination and the write are one question to the
     // filesystem — `write_if`, handed exactly what the plan saw — so a
     // backend with a conditional write of its own checks and writes in one
-    // operation, and every other performs the look this loop used to.
+    // operation, and every other performs the look and then the write.
     for write in &update.writes {
         let on_disk = on_disk(&write.path);
         let guarded = match &write.content {
@@ -1323,8 +1321,8 @@ pub fn apply<F: Filesystem, G: Filesystem, C: Cache>(
                     path: on_disk.clone(),
                     error,
                 })?,
-            // Decision 0067: the look and the write are two steps again for a
-            // file nobody is holding — the destination is hashed, and then the
+            // Decision 0067: the look and the write are two steps for a file
+            // nobody is holding — the destination is hashed, and then the
             // payload is streamed out of the store into it. The window between
             // them is exactly the trait default's, which decision 0025 already
             // treats as the answer a filesystem gives when it has no
@@ -1516,12 +1514,11 @@ impl<'a, F: Filesystem, C: Cache> RecordedBytes<'a, F, C> {
     /// Whether some revision records content hashing to this for a file that
     /// has held this path, and whether this store holds it.
     ///
-    /// Decision 0067: the comparison was two byte sequences and is now two
-    /// digests, which is the same question — decision 0002's, that identity
-    /// comes from content — asked without materialising either side. A file
-    /// of lines this store can replay is held by that fact. A file of bytes is
-    /// named by its digest whether or not the payload arrived, so for one of
-    /// those, holding it is asked separately.
+    /// Decision 0067: the comparison is of two digests, since identity comes
+    /// from content (decision 0002), and neither side is materialised to make
+    /// it. A file of lines this store can replay is held by that fact. A file
+    /// of bytes is named by its digest whether or not the payload arrived, so
+    /// for one of those, holding it is asked separately.
     fn standing(&self, path: &str, held: RevisionId) -> Standing {
         if self.wholesale() {
             return Standing::Held;

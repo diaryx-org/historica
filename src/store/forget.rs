@@ -323,8 +323,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     ///
     /// `None` where the name is taken or the payload sat somewhere this
     /// cannot describe, which sends the document to its digest instead: the
-    /// one name nothing else can claim, and where `forget` filed every
-    /// stand-in before this.
+    /// one name nothing else can claim.
     fn beside_destroyed(&self, destroyed: &[PathBuf]) -> Result<Option<String>, ForgetError> {
         let operations = self.root.join(OPERATIONS_DIR);
         let Some(name) = destroyed

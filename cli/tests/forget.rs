@@ -435,8 +435,7 @@ fn forgetting_a_payload_destroys_it_whole_and_says_how_much_there_was() {
     assert!(why.contains("24 bytes destroyed"), "{why}");
 
     // A forgotten store passes `check`, and the note says destroyed rather
-    // than not yet delivered — decision 0044's `bytes` branch, which said in
-    // as many words that it was waiting for this.
+    // than not yet delivered — decision 0044's `bytes` branch.
     let checked = run(&directory, &["check"]);
     assert!(
         checked.status.success(),
@@ -603,8 +602,8 @@ fn empty_cache(directory: &Path) {
 
 /// Decisions 0014 and 0050: a stand-in a sync brings in beside the
 /// resolution it forgets is applied on every reading, as an operation
-/// document's is. Cataloguing read every resolution as forgetting nothing,
-/// so only a scan found the stand-in, and `diff head` read the merge once
+/// document's is. Were a resolution catalogued as forgetting nothing, only a
+/// scan would find the stand-in, and `diff head` would read the merge once
 /// before its scan and once after it.
 #[test]
 fn a_stand_in_beside_a_held_resolution_is_read_on_every_reading() {
@@ -661,8 +660,7 @@ fn a_stand_in_beside_a_held_resolution_is_read_on_every_reading() {
     assert_eq!(forgetting, 2, "{offered}");
 
     // A catalogue in `cache/` that says the resolution's stand-in forgets
-    // nothing, as one a pass wrote before this was fixed does, is not
-    // believed about it.
+    // nothing, as one an older version wrote does, is not believed about it.
     let catalogue = cache_of(&here).join("operations.txt");
     let held = fs::read_to_string(&catalogue).expect("the catalogue the reads kept");
     let mut old = String::from("historica-catalogue-1\n");
@@ -721,9 +719,9 @@ fn a_long_history_read_once(directory: &Path) -> (String, String) {
 }
 
 /// Decision 0014: `receive` destroys an original a forgetting document it
-/// brings forgets, and what `cache/` derived from those bytes goes with
-/// them. A state is found by the digest the unredacted document states, so
-/// one kept from before was read in place of the redaction.
+/// brings forgets, and what `cache/` derived from those bytes goes with them.
+/// A state is found by the digest the unredacted document states, so one kept
+/// from before would be read in place of the redaction.
 #[test]
 fn receiving_a_forget_takes_no_state_kept_from_before_it() {
     let base = scratch("receive-states");

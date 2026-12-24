@@ -285,9 +285,9 @@ fn the_files_a_store_keeps_to_itself_are_never_named() {
     for kept in ["historica.txt", "format.txt"] {
         assert!(!text.contains(kept), "`{kept}` was offered:\n{text}");
     }
-    // Decision 0042 on `cache/`, unchanged and now alone in that sentence: a
-    // cache is nobody's, and the directory is not even walked, so a listing
-    // never names a file from it. `names/` is listed since decision 0062, and
+    // Decision 0042 on `cache/`: a cache is nobody's, and the directory is not
+    // even walked, so a listing never names a file from it. `names/` is listed
+    // (decision 0062), and
     // `an_offer_names_every_transferable_file_of_a_published_copy` pins that.
     assert!(!text.contains("cache/"), "`cache/` was offered:\n{text}");
     // A file of `skipped/` that states no rule states nothing a recipient
@@ -300,10 +300,10 @@ fn the_files_a_store_keeps_to_itself_are_never_named() {
 
 #[test]
 fn a_private_rule_is_not_named_even_where_the_store_still_holds_one() {
-    // Decision 0056 narrows 0052: an export's `skipped/` is shared-only by
-    // construction, and `offer` takes a directory rather than a provenance, so
-    // it applies 0051's axis itself. A rule file's name is derived from the
-    // rule (0045), so naming one would publish the rule.
+    // Decision 0056: an export's `skipped/` is shared-only by construction,
+    // and `offer` takes a directory rather than a provenance, so it applies
+    // 0051's axis itself. A rule file's name is derived from the rule (0045),
+    // so naming one would publish the rule.
     let (origin, root) = published("private");
 
     let published = out(&root, &["offer", "store"]);

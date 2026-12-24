@@ -20,15 +20,15 @@ categories = ["development-tools", "command-line-utilities"]
 [dependencies]
 # The library beside it, by path, and by version for publishing: `cargo
 # publish` drops the path and uploads the version as the requirement. Decision
-# 0001's boundary still holds, because it never rested on the registry: a
-# `pub(crate)` in historica is unreachable from another crate whichever way it
-# is found, and a fact the API does not expose is a change to historica rather
-# than a hole opened on this side.
+# 0001's boundary does not rest on the registry: a `pub(crate)` in historica is
+# unreachable from another crate whichever way it is found, and a fact the API
+# does not expose is a change to historica rather than a hole opened on this
+# side.
 #
-# What the path changes is when a change arrives. Here, one in the library is
-# built against on the commit that makes it, and CI runs this crate's tests on
-# that commit too. The version is written in full for the reason
-# `cli/Cargo.toml` gives: a caret requirement does not match a pre-release.
+# By path, a change in the library is built against on the commit that makes
+# it, and CI runs this crate's tests on that commit too. The version is written
+# in full for the reason `cli/Cargo.toml` gives: a caret requirement does not
+# match a pre-release.
 historica = { version = "1.0.0-rc.8", path = ".." }
 # Decision 0003 derives a file identifier as `SHA-256` of the commit's object ID
 # and a counter, so that a conversion re-run produces the store it produced

@@ -5,15 +5,15 @@
 //! `history/skipped/` names the exceptions. Nothing here is remembered between
 //! commands: reading a working copy is a walk of the filesystem, every time.
 //!
-//! Decision 0043 leaves that sentence standing and makes it cheaper to keep.
+//! Decision 0043 makes that walk cheaper without changing it.
 //! [`Working::digest`] is what a comparison against the store actually asks
 //! for, and a catalogue a host keeps ([`crate::cache`], decision 0078) says
 //! what each path hashed to last time — believed only where the directory
-//! still reports the size and the modification time that digest was taken
-//! at, and only where that time is
-//! strictly older than when the host kept it. It is not an index and holds no
-//! content: delete it and every command says exactly what it said before,
-//! having read the folder, which is what it would have done anyway.
+//! still reports the size and the modification time that digest was taken at,
+//! and only where that time is strictly older than when the host kept it. It
+//! is not an index and holds no content: delete it and every command says
+//! exactly what it said before, having read the folder, which is what it would
+//! have done anyway.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -34,11 +34,11 @@ pub use glob::{Glob, GlobPattern};
 
 /// The directory in the store that says what history does not take.
 ///
-/// Decision 0045: one rule to a file. What a single `skipped.txt` held was
-/// always a set — [`Skipped::skips`] is `any(covers)`, so there is no order to
-/// lose, a rule stated twice means what one means, and no rule can cancel
-/// another because 0011 refused negation. Only the container was a sequence,
-/// and a sequence is the thing two writers cannot both append to.
+/// Decision 0045: one rule to a file. The rules are a set — [`Skipped::skips`]
+/// is `any(covers)`, so there is no order to lose, a rule stated twice means
+/// what one means, and no rule can cancel another because 0011 refuses
+/// negation. One file holding them all would be a sequence, which is the thing
+/// two writers cannot both append to.
 pub const SKIPPED_DIR: &str = "skipped";
 
 /// What a rule file is called, after the label.
@@ -74,9 +74,9 @@ const LABEL_BYTES: usize = 200;
 /// meaning; what follows is the argument for the two readable kinds. The matching
 /// side stops at a path component — decision 0011 argues that the part people
 /// get wrong about gitignore is never the pattern but which of five files won,
-/// and 0045 found that precedence lived in the container. A star inside one
-/// component introduces no order and no negation; a `/` inside a pattern would
-/// introduce the whole dialect quarrel, so a value holds none.
+/// which is a matter of the container (0045). A star inside one component
+/// introduces no order and no negation; a `/` inside a pattern would introduce
+/// the whole dialect quarrel, so a value holds none.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Skipped {
     /// Each rule, with the file of `skipped/` that states it where one does.
@@ -93,10 +93,10 @@ pub struct Skipped {
 /// because a bit is a second fact per rule and a second fact has to merge —
 /// one rule held private on the laptop and shared on the desktop would leave
 /// the union either leaking or holding a precedence rule, in the one container
-/// 0045 spent a whole decision making order-free. The flag is part of the
-/// rule's identity instead, so `skip x` and `private x` are two rules that
-/// union like any other two, and both being present is a contradiction a
-/// person wrote rather than an ambiguity a reader has to resolve.
+/// 0045 makes order-free. The flag is part of the rule's identity instead, so
+/// `skip x` and `private x` are two rules that union like any other two, and
+/// both being present is a contradiction a person wrote rather than an
+/// ambiguity a reader has to resolve.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
     /// What the rule matches.
@@ -179,9 +179,9 @@ impl Rule {
             "private-name" => (true, Matching::Name),
             "skip-glob" => (false, Matching::Glob),
             "private-glob" => (true, Matching::Glob),
-            // Decision 0051 retires it: `skip-suffix .tmp` is `skip-name
-            // *.tmp` with the meaning it always had, since the old rule was
-            // already a match against the last component.
+            // Decision 0051 retires this key: `skip-suffix .tmp` is `skip-name
+            // *.tmp` with the same meaning, since both match against the last
+            // component.
             "skip-suffix" => {
                 return Err(MalformedSkip {
                     at,
@@ -702,7 +702,7 @@ impl Skipped {
     ///
     /// A file stating two rules is refused, and the error names the file
     /// rather than a line inside it — which is the better half of the trade
-    /// decision 0045 makes, since the fix is now to split one file in two.
+    /// decision 0045 makes, since the fix is to split one file in two.
     pub fn rule_in(text: &str) -> Result<Option<Rule>, MalformedSkip> {
         let mut found: Option<Reading> = None;
         for (index, line) in text.lines().enumerate() {
@@ -757,7 +757,7 @@ impl Skipped {
             Scope::Under(prefix) | Scope::Path(prefix) => path == prefix,
             // Decision 0051: the directory's own name, which is what keeps
             // 0039 able to tell "no such path" from "a rule keeps that path
-            // out" now that a rule can name a directory without spelling one.
+            // out" where a rule names a directory without spelling its path.
             Scope::NameUnder(pattern) => pattern.matches(last_component(path)),
             Scope::GlobUnder(glob) => glob.admits(&path.split('/').collect::<Vec<_>>()),
             Scope::Name(_) | Scope::Glob(_) => false,
@@ -779,10 +779,9 @@ impl Skipped {
 
     /// Every rule an `export` carries, in the order the directory states them.
     ///
-    /// Decision 0051 supersedes the half of 0042 that named rules: a copy that
-    /// silently dropped `skip target/` is a copy whose first `record` offers
-    /// to record the recipient's build output, which is the failure 0011 wrote
-    /// rules to prevent, arriving because the rules did not.
+    /// Decision 0051: a copy that silently dropped `skip target/` would be a
+    /// copy whose first `record` offers to record the recipient's build
+    /// output, which is the failure 0011's rules prevent.
     pub fn travelling(&self) -> impl Iterator<Item = &Rule> {
         self.rules
             .iter()
@@ -942,7 +941,7 @@ impl<F: Filesystem> Working<F> {
     /// name rather than skipped quietly: decision 0011 puts the difference
     /// between losing work and not at one error message.
     ///
-    /// Decision 0040 takes symbolic links off that list. A link is a thing a
+    /// A symbolic link is not refused (decision 0040). A link is a thing a
     /// folder holds, so the walk *reads* it — with
     /// [`Filesystem::link_target`], which follows nothing — and takes it as a
     /// tracked path whose content is a target rather than bytes.
@@ -996,8 +995,7 @@ impl<F: Filesystem> Working<F> {
         // Decision 0043: what the last command hashed, kept only where the
         // directory still reports the size and the time it hashed it at. A
         // filesystem that reports neither hands back nothing here, and every
-        // digest below is worked out by reading — which is what every command
-        // did before this existed.
+        // digest below is worked out by reading.
         let digests = match cache {
             Some(cache) => catalogue::believed(cache, &found.stamps),
             None => HashMap::new(),
@@ -1347,9 +1345,9 @@ impl<F: Filesystem> Working<F> {
     /// Where a tracked *regular* file is on disk.
     ///
     /// The one guard that keeps decision 0040's standing rule true by
-    /// construction: a link is tracked now, and reading its path through
-    /// `read` would open what it points at rather than the link. A caller that
-    /// wants a link asks for its target.
+    /// construction: a link is tracked, and reading its path through `read`
+    /// would open what it points at rather than the link. A caller that wants
+    /// a link asks for its target.
     fn regular(&self, path: &str) -> Result<&PathBuf, WorkingError> {
         if self.links.contains_key(path) {
             return Err(WorkingError::IsALink {
@@ -1804,8 +1802,8 @@ mod tests {
         assert!(rules.skips("docs/draft.tmp"));
         assert!(rules.skips("draft.tmp"));
         assert!(!rules.skips("docs.tmp/draft.md"));
-        // Decision 0051: any run, including an empty one, so `*.tmp` is the
-        // whole of what `skip-suffix .tmp` said and reaches `.tmp` besides.
+        // Decision 0051: any run, including an empty one, so `*.tmp` reaches
+        // `.tmp` too.
         assert!(rules.skips("docs/.tmp"));
     }
 
@@ -1876,8 +1874,8 @@ mod tests {
 
     #[test]
     fn a_file_states_one_rule() {
-        // Decision 0045: the second rule is refused where a line number used
-        // to be reported, because the fix is now to split the file in two.
+        // Decision 0045: the second rule is refused, because the fix is to
+        // split the file in two.
         let refused = Skipped::rule_in("skip target/\nskip-name *.tmp\n").expect_err("refused");
         assert_eq!(refused.at, 2);
         assert!(refused.to_string().contains("one rule"));

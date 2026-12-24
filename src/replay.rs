@@ -10,9 +10,9 @@
 //! > device, or any history that has already been merged — the internal
 //! > structure is never built and replay is application.
 //!
-//! [`State::apply`] is that application. Merging concurrent branches through
-//! Eg-walker is not here yet, and neither is the tree that would say which
-//! documents belong to which file, so a caller supplies the chain itself.
+//! [`State::apply`] is that application. Merging concurrent branches is
+//! [`crate::merge`]'s, and which documents belong to which file is
+//! [`crate::tree`]'s, so a caller supplies the chain itself.
 //!
 //! Replay is also where the redundancy in an operation document earns its
 //! keep. A `delete` records the items it removed as well as their count, so a
@@ -628,12 +628,11 @@ pub fn assemble<'a>(
     }
 
     let assembled = State { items };
-    // Decision 0031, which 0032 is what landed first for: a hand-assembled
-    // resolution is verified by `shasum` like everything else. Verification
-    // stops where forgetting begins, for 0014's reason.
-    // A forgetting resolution states no result at all, for the same reason
-    // the check below stops at a forgotten item: the file it assembles is the
-    // destroyed state, and a digest would confirm a guess at it.
+    // Decision 0031: a hand-assembled resolution is verified by `shasum` like
+    // everything else. Verification stops where forgetting begins, for 0014's
+    // reason. A forgetting resolution states no result at all, for the same
+    // reason the check below stops at a forgotten item: the file it assembles
+    // is the destroyed state, and a digest would confirm a guess at it.
     if let Some(stated) = document.result
         && !assembled.items.iter().any(|item| item.forgotten)
     {
@@ -992,8 +991,8 @@ mod tests {
 
     #[test]
     fn appending_past_an_unterminated_last_line_is_refused() {
-        // Decision 0007's third open question, in the linear case: the item is
-        // asserting two things at once, and the way out is to rewrite the line.
+        // The unterminated item is asserting two things at once, and the way
+        // out is to rewrite the line.
         assert_eq!(
             refuse("one\ntwo", &["insert 2", "+three"]),
             ReplayError::UnterminatedItemNotLast { position: 1 }

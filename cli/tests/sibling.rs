@@ -1,9 +1,9 @@
 //! Decision 0099: `historica` links no transport and starts `historica-fetch`.
 //!
 //! `tests/fetch.rs` and `tests/elsewhere.rs` are what check that a fetch
-//! still fetches, since every one of them now crosses this boundary. What is
-//! checked here is the boundary: which program is started, what it is handed,
-//! and what is said when there is none.
+//! fetches, since every one of them crosses this boundary. What is checked
+//! here is the boundary: which program is started, what it is handed, and what
+//! is said when there is none.
 #![cfg(all(unix, feature = "http"))]
 
 use std::fs;

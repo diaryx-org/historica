@@ -3,9 +3,9 @@
 //! Two of this crate's merges — [`crate::merge`] over one file's items and
 //! [`crate::tree`] over the file set — decide the same thing before they
 //! decide anything else: whether one revision was in another's causal past.
-//! Both walk a whole ancestry to answer it, both throw the answer away at the
-//! end, and both used to keep it as a set per revision. This is that structure,
-//! once, so the two cannot pay different prices for one question.
+//! Both walk a whole ancestry to answer it, and both throw the answer away at
+//! the end. This is that structure, once, so the two cannot pay different
+//! prices for one question.
 //!
 //! The question is asked O(events × items) times in a merge, so it has to be
 //! O(1). What changes is how much has to be stored to answer it.
@@ -19,7 +19,7 @@
 //! A history with concurrency in it has no such shortcut and pays a bit per
 //! pair. That is quadratic in the number of events, which is the honest cost
 //! of an ancestry question over a DAG; what it is not is quadratic in
-//! *allocations*, which is what a set per event was.
+//! *allocations*, which is what a set per event would be.
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;

@@ -3,9 +3,9 @@
 #
 # Nothing in this script is Historica. Every file it writes is typed out, and
 # every digest it needs comes from a checksum program. What it builds is a
-# store with a merge in it — the thing nobody could write by hand before 0032,
-# because the only spelling of a resolution was a delta positioned into a
-# state no editor can compute.
+# store with a merge in it, which a person can write because a resolution
+# states its file by reference: a delta would be positioned into a state no
+# editor can compute.
 #
 # What it produces is `tests/corpus/merged/`, byte for byte. The corpus is not
 # a fixture somebody generated: it is what these commands print.
@@ -109,7 +109,7 @@ EOF
 right=$(sum "$store/revisions/03-right.rev.txt")
 
 # ---------------------------------------------------------------------------
-# The merge. This is the part 0032 made possible.
+# The merge. This is the part decision 0032 is for.
 #
 # The person opens both branches, decides the file should read
 # alpha/delta/bravo/foxtrot/echo, and writes that down as a sequence of

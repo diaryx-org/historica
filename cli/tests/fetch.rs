@@ -577,9 +577,9 @@ fn a_step_fetched_after_an_acceptance_here_is_not_accepted() {
     assert_eq!(here.after.len(), 1, "{here:?}");
 }
 
-/// Decision 0088's first open question: a bookmark the publisher deleted stays
-/// where it is, since a deletion is local (decision 0073), and the fetch says
-/// so. Only a page can say a name went; a whole listing only leaves it out.
+/// Decision 0088: a bookmark the publisher deleted stays where it is, since a
+/// deletion is local (decision 0073), and the fetch says so. Only a page can
+/// say a name went; a whole listing only leaves it out.
 #[test]
 fn a_bookmark_the_publisher_deleted_is_kept_and_reported() {
     let (origin, root) = published("name-withdrawn");
@@ -623,9 +623,8 @@ fn two_bookmarks_on_one_change_both_arrive() {
 
 /// Decision 0071: a name may have structure in it, so a manifest line is a
 /// name rather than a filename — and a manifest is a file some other store
-/// wrote. The refusal that used to be "no `/` in a name" is now the grammar
-/// itself, which is what keeps a line naming `../..` from choosing where in
-/// this store to put bytes.
+/// wrote. The grammar itself is what keeps a line naming `../..` from choosing
+/// where in this store to put bytes.
 #[test]
 fn a_nested_bookmark_crosses_and_a_name_that_escapes_names_does_not() {
     let (origin, root) = published("nested-bookmarks");
@@ -935,11 +934,10 @@ fn the_files_another_tool_wrote_arrive_add_only() {
 
 #[test]
 fn a_reserved_directory_this_build_does_not_know_is_declined_and_said_so() {
-    // Decision 0056 left this open: 0053's default is to leave it behind, and
-    // what was not decided is whether the decline should be audible. Decision
-    // 0057 makes it an observation — not an error, because nothing is wrong,
-    // and not silence, because the recipient is the only party who could
-    // install the tool that reads those files.
+    // Decision 0053's default is to leave it behind, and decision 0057 makes
+    // the decline an observation — not an error, because nothing is wrong, and
+    // not silence, because the recipient is the only party who could install
+    // the tool that reads those files.
     let (_origin, root) = published("declined");
     let copy = root.join("store");
     let bytes = b"witness-0\nsaw 2026-08-25\n";
@@ -1103,7 +1101,8 @@ fn a_remote_that_has_diverged_is_fetched_from_rather_than_refused() {
 fn a_manifest_spelled_in_a_grammar_this_reader_does_not_know_is_discarded_whole() {
     // Decision 0048: the header is numbered because an offer is refetchable, so
     // a reader that meets a spelling it does not know falls back to fetching
-    // the archive — which never stopped working, and which the refusal says.
+    // the archive — which works whatever the spelling, and which the refusal
+    // says.
     let (_origin, root) = published("spelling");
     let manifest = fs::read_to_string(root.join(MANIFEST)).expect("the manifest");
     let ahead = manifest.replacen("historica-offer-1", "historica-offer-9", 1);

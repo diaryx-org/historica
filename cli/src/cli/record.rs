@@ -30,7 +30,7 @@ use super::{Failure, no_statement_of_a_plan, printing, render, target};
 ///
 /// A path narrows what is surveyed and nothing else: the files left out are
 /// not compared with the tree, so this records an observed state as much as
-/// the unrestricted command does. There is still no index — nothing here is
+/// the unrestricted command does. There is no index — nothing here is
 /// remembered past the end of the command.
 pub fn record(base: &Path, root: PathBuf, arguments: Vec<String>) -> Result<u8, Failure> {
     let mut message: Option<String> = None;
@@ -76,10 +76,10 @@ pub fn record(base: &Path, root: PathBuf, arguments: Vec<String>) -> Result<u8, 
                 moves.push((format::nfc(from).into_owned(), format::nfc(to).into_owned()));
             }
             // Decision 0017 fixes a file's kind when it is added and lets the
-            // recorder sniff it; `docs/cli.md` has always called that sniff
-            // the tool's rule rather than the format's, and these are how a
-            // person overrules it — for a path, at the one moment the
-            // question is open.
+            // recorder sniff it; `docs/cli.md` calls that sniff the tool's
+            // rule rather than the format's, and these are how a person
+            // overrules it — for a path, at the one moment the question is
+            // open.
             "--bytes" => {
                 let path = format::nfc(&value("--bytes")?).into_owned();
                 stated.push((path, Kind::Whole));
@@ -142,8 +142,8 @@ pub fn record(base: &Path, root: PathBuf, arguments: Vec<String>) -> Result<u8, 
         .collect::<Result<_, Failure>>()?;
 
     // Decision 0011: the head is the position, and several heads mean a person
-    // should be choosing rather than a tool. 0015 moved the rule to `target`,
-    // so `status` derives the same position this does.
+    // should be choosing rather than a tool. The rule is `target`'s, so
+    // `status` derives the same position this does (0015).
     let parents = target::parents(&store, onto.as_deref(), &joining)?;
 
     let recording = |author: String, when, message| Recording {
@@ -928,9 +928,9 @@ pub fn merge(root: PathBuf, arguments: Vec<String>) -> Result<u8, Failure> {
     }
     heads.sort();
 
-    // Decision 0023, amended: supersession is a statement about one change's
-    // revisions and does not travel along parent edges, so a head can stand on
-    // a revision somebody has since rewritten. Merging it is not merging
+    // Decision 0023: supersession is a statement about one change's revisions
+    // and does not travel along parent edges, so a head can stand on a
+    // revision somebody has since rewritten. Merging it is not merging
     // concurrent work. A rewrite mints its own items for lines its predecessor
     // already minted, so both sides hold the same lines under different names
     // and every one of them arrives here contested — which reads, in the
@@ -1220,9 +1220,9 @@ pub fn merge(root: PathBuf, arguments: Vec<String>) -> Result<u8, Failure> {
 /// Two rules shape how it is spelled.
 ///
 /// The marker carries no colon. `:` is a character NTFS and exFAT refuse in a
-/// name, so the older spelling could not be written at all on Windows or onto
-/// a removable drive — on the one path where a merge has to write a second
-/// file in order to make any progress at all.
+/// name, so a marker with one in it could not be written at all on Windows or
+/// onto a removable drive — on the one path where a merge has to write a
+/// second file in order to make any progress at all.
 ///
 /// And it goes *before* the final extension, because 0020's point is that the
 /// file a person double-clicks opens in the editor they already have, and a

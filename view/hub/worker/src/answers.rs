@@ -12,9 +12,9 @@
 //! itself; and nothing could empty it when a push takes history away, where
 //! a `forget` at the origin is to destroy what the hub has too.
 //!
-//! What is kept says nothing of who may read it. Only [`Granted`] reaches
-//! it, as only that reaches the object, so a private repository's pages are
-//! kept as a public one's are and read by no more people than before.
+//! What is kept says nothing of who may read it. Only [`Granted`] reaches it,
+//! as only that reaches the object, so a private repository's pages are kept
+//! as a public one's are and read only by those the gate lets through.
 //!
 //! An answer is under its repository's own prefix, [`kept`], and a push
 //! empties that ([`forget`]). One worked out while a push was landing could

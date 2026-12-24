@@ -98,7 +98,7 @@ fn a_created_file_is_stored_as_itself() {
     );
 
     // The payload is the file, with nothing in front of the lines: this is the
-    // whole of what decision 0017 was for.
+    // whole of what decision 0017 is for.
     let payload = fs::read(corpus().join("operations/01-entry.md")).expect("the payload");
     let text = String::from_utf8(payload).expect("a text payload is UTF-8");
     assert!(text.starts_with("# 2026-08-20\n"), "{text}");
@@ -259,16 +259,15 @@ fn a_forgotten_payload_is_two_headers_and_a_store_that_still_checks() {
         panic!("a file of bytes");
     };
     // Decision 0067: what `content_at` answers for a file of bytes is the
-    // payload's name, so the comparison is between two digests — which is
-    // what a comparison of two payloads always was.
+    // payload's name, so the comparison is between two digests — which is all
+    // a comparison of two payloads is.
     assert_eq!(
         held,
         digest(&fs::read(corpus().join("operations/02-photo.png")).expect("the payload"))
     );
 
     // A forgotten store passes `check`, and the absence is accounted for
-    // rather than merely observed — decision 0044's `bytes` branch, which
-    // waited for this.
+    // rather than merely observed — decision 0044's `bytes` branch.
     let report = Store::check(&root);
     assert!(report.is_ok(), "{report:?}");
     let notes: Vec<String> = report
@@ -433,10 +432,10 @@ fn every_invalid_file_is_refused_for_its_own_reason() {
 /// A payload larger than the run a filesystem hands over goes in, comes back,
 /// and lands in a folder byte for byte.
 ///
-/// Decision 0067: `record`, `cat` and `update` each read and write a payload in
-/// pieces now, and the seam between two pieces is the whole of what that
-/// introduces. `Disk` hands over 64 KiB at a time, so this file crosses several
-/// of them and ends part-way through one.
+/// Decision 0067: `record`, `cat` and `update` each read and write a payload
+/// in pieces, and the seam between two pieces is the whole of what that adds
+/// to go wrong. `Disk` hands over 64 KiB at a time, so this file crosses
+/// several of them and ends part-way through one.
 #[test]
 fn a_payload_that_crosses_every_piece_boundary_round_trips() {
     use historica::record::{Clock as _, Platform, Recording, Restriction, record};
@@ -482,7 +481,7 @@ fn a_payload_that_crosses_every_piece_boundary_round_trips() {
     .expect("recording");
 
     // The revision names the digest, and the store hands the bytes back
-    // through the streaming read every command now uses.
+    // through the streaming read every command uses.
     let tree = store.tree(&recorded.revision).expect("the tree");
     let (file, _) = tree.files().next().expect("the photograph");
     let Content::Whole(payload) = store
@@ -538,7 +537,7 @@ fn a_payload_that_crosses_every_piece_boundary_round_trips() {
 /// A streamed payload that does not hash to what it was promised to writes
 /// nothing at all.
 ///
-/// Decision 0067's one new failure: a copy learns the digest at its last piece,
+/// Decision 0067's own failure: a copy learns the digest at its last piece,
 /// and the refusal has to leave the destination as it stood — otherwise the
 /// store would hold a file named for bytes it does not have, which is exactly
 /// what `write_once` refuses for a document.

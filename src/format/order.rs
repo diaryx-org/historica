@@ -11,7 +11,7 @@
 //! every one before it, not only its neighbour — and an operation is refused
 //! exactly when admitting it would break that. Checking each operation
 //! against two others, the one before it and the last `delete`, is what makes
-//! the pairwise rule hold; a check against the one before alone let an
+//! the pairwise rule hold; a check against the one before alone would let an
 //! `insert` hide a deleted run from what followed it. The specification and
 //! the proof are in `order/proof.rs`, which only Verus compiles
 //! (`verus_keep_ghost`); an ordinary build sees none of it.

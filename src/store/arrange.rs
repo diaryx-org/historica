@@ -11,19 +11,15 @@
 //! default answer is: wherever it already does. Decision 0016 says a name that
 //! differs is usually a person filing their own history, and a revision is one
 //! file with nothing for a directory to group, so a folder around one is that
-//! person's statement rather than an accident to be tidied away. Decision 0041
-//! gave the writer a month to file under; [`Placement::Refiled`] is what
-//! applies that to a store written before it, and is the whole of the
-//! migration.
+//! person's statement rather than an accident to be tidied away. The writer
+//! files under a month (decision 0041); [`Placement::Refiled`] is what
+//! applies that to a store written flat, and is the whole of the migration.
 //!
 //! It lives here rather than in the command-line front end because the thing
-//! being offered is readability. A host syncing a store into somebody's iCloud
-//! folder wants the arranged names for exactly the reason a person at a
-//! terminal does, and 0025's open question — whether this belonged in the
-//! library — is answered by noticing that the interesting half of it,
-//! [`operation_names`], was already pure library work sitting in `src/cli/`.
-//! What stays in the front end is the rendering: what to print, and in what
-//! order.
+//! being offered is readability. A host syncing a store into somebody's
+//! iCloud folder wants the arranged names for exactly the reason a person at
+//! a terminal does. What stays in the front end is the rendering: what to
+//! print, and in what order.
 //!
 //! The one hard rule is determinism. Two replicas arranging the same history
 //! must produce the same filenames, or sync sees two files per revision and a
@@ -57,10 +53,10 @@ use super::{
 pub enum Placement {
     /// Rename a revision document where it sits.
     ///
-    /// The default, and what `arrange` did before decision 0041: a directory
-    /// a person put a revision in is a directory they meant, and the store
-    /// loads from any depth, so keeping it costs the reader nothing. A store
-    /// the writer produced is already in its month, so this leaves it there.
+    /// The default: a directory a person put a revision in is a directory
+    /// they meant, and the store loads from any depth, so keeping it costs
+    /// the reader nothing. A store the writer produced is already in its
+    /// month, so this leaves it there.
     #[default]
     Kept,
     /// File every revision document under decision 0041's month, wherever it
@@ -266,8 +262,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             // path, as directories. The stem is the whole stem, month and
             // all, so a revision's folder is named by what the revision is
             // rather than by where its document happens to sit — which is the
-            // relationship `operations/` has always had, and the only one that
-            // could be derived from the documents alone.
+            // only relationship that can be derived from the documents alone.
             let target = within(&operations_dir, &format!("{stem}/{name}"));
             self.place(&mut plan, path, target, Filed::Operation)?;
         }

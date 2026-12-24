@@ -431,7 +431,7 @@ fn a_payload_is_placed_where_its_writer_filed_it() {
     );
     assert_eq!(store.payload(&one).unwrap().as_deref(), Some(&b"one\n"[..]));
 
-    // A payload renamed has no hint and is found as it always was.
+    // A payload renamed has no hint and is found by hashing.
     let renamed = at_two.with_file_name("renamed");
     Disk.rename(&at_two, &renamed).unwrap();
     let store = Store::open(&root).unwrap();

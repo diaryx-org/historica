@@ -2,9 +2,8 @@
 //!
 //! `tests/corpus/tree/` is four revisions and four operation documents: a
 //! journal started with two files, an entry extended, the README filed under
-//! `docs/` in the same revision that edits it, and the entry withdrawn. It is
-//! the first corpus where the revisions and the operation documents describe
-//! one history together rather than two halves that only narrate the same one.
+//! `docs/` in the same revision that edits it, and the entry withdrawn. Its
+//! revisions and its operation documents describe one history together.
 //!
 //! The claim it exists to check is decision 0008's: a path is a fact about a
 //! file, so renaming one keeps everything recorded against it.
@@ -66,11 +65,10 @@ fn history() -> Vec<RevisionDocument> {
 
 /// Every operation document in the corpus, by digest.
 ///
-/// Keyed by content and never by name, which is decision 0003's rule arriving
-/// where it was always headed: the `edit` lines name digests, so the file names
-/// here are presentation and nothing reads them. Only `.ops.txt` files carry
-/// the grammar; everything else under `operations/` is a payload, the file
-/// itself.
+/// Keyed by content and never by name, which is decision 0003's rule: the
+/// `edit` lines name digests, so the file names here are presentation and
+/// nothing reads them. Only `.ops.txt` files carry the grammar; everything
+/// else under `operations/` is a payload, the file itself.
 fn documents() -> BTreeMap<RevisionId, OperationDocument> {
     manifest()
         .into_keys()
@@ -237,9 +235,9 @@ fn a_dropped_file_loses_its_path_and_keeps_its_history() {
 
 #[test]
 fn every_revision_replays_against_the_tree_it_was_recorded_from() {
-    // The check decision 0008 unblocks: the tree says which operation document
-    // belongs to which file, so every `-` line can be held to the parent it
-    // claims to have edited.
+    // The check decision 0008 makes possible: the tree says which operation
+    // document belongs to which file, so every `-` line can be held to the
+    // parent it claims to have edited.
     let history = history();
     let documents = documents();
 

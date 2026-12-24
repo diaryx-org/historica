@@ -184,10 +184,10 @@ pub fn log(
 /// choose it, not the whole history.
 ///
 /// A revision that will not parse is refused as soon as it is reached, and
-/// the refusal comes before anything is printed. A history is never shown
-/// with a hole in it. What `log` no longer does is parse a revision it would
-/// never have printed just to check it: that is `check`'s job, which reads
-/// every document whatever range it was asked about.
+/// the refusal comes before anything is printed. A history is never shown with
+/// a hole in it. `log` does not parse a revision it would never print just to
+/// check it: that is `check`'s job, which reads every document whatever range
+/// it was asked about.
 pub fn chosen(
     store: &Store,
     shown: &BTreeSet<RevisionId>,
@@ -230,7 +230,7 @@ pub const FIELDS_HEADER: &str = "historica-log-1";
 /// [`FIELDS_HEADER`]'s sibling is `historica::wrote::HEADER`, in the library
 /// along with the writer and the parser: `historica-minisign` and
 /// `historica-git` read this format from the far side of a pipe, and a parser
-/// in here is one neither of them can link. What stays here is the choosing —
+/// in here is one neither of them can link. What is here is the choosing —
 /// each command assembles its statement from the values the library returned
 /// it, and both `--fields` outputs are printed the same way.
 pub fn wrote(out: &mut impl Write, statement: &Statement) -> io::Result<()> {

@@ -189,8 +189,8 @@ fn an_export_is_a_repository_a_stranger_can_open() {
     );
     assert!(out(&copy, &["status"]).contains("nothing here differs"));
 
-    // Decision 0062 supersedes the bookmarks half of 0042's sentence on 0051's
-    // argument: the shared bookmark travels, and the private one does not.
+    // Decision 0062: the shared bookmark travels, and the private one does
+    // not.
     let names = out(&copy, &["names"]);
     assert!(
         names.contains("main"),
@@ -272,8 +272,8 @@ fn an_export_at_a_past_revision_ends_there() {
 
     // Decision 0042: an export's history *ends* at the target, so the target
     // is its head and the folder and the store agree. No position is written
-    // anywhere, which is why this is not the checkout-to-the-past 0030 still
-    // refuses in place.
+    // anywhere, which is why this is not the checkout-to-the-past 0030 refuses
+    // in place.
     let log = out(&copy, &["log"]);
     assert!(log.contains("Second"), "{log}");
     assert!(log.contains("First"), "{log}");
@@ -507,10 +507,9 @@ fn receiving_the_origin_catches_a_copy_up() {
 
 #[test]
 fn a_copy_keeps_a_supersedes_line_whose_other_end_it_does_not_hold() {
-    // Decision 0042's own open question, settled against `check`'s existing
-    // rules rather than new ones. An amendment supersedes a revision that is
-    // not its ancestor, so exporting the amendment leaves that edge dangling
-    // — and every rule the format already has says that is ordinary:
+    // An amendment supersedes a revision that is not its ancestor, so
+    // exporting the amendment leaves that edge dangling — and every rule the
+    // format has says that is ordinary:
     //
     //   * `History::superseded` is explicit that a superseded revision need
     //     not be present locally, because the successor carries the evidence;
@@ -656,7 +655,7 @@ fn a_reserved_directory_travels_by_the_class_it_declares() {
         "history/trust/adam.txt",
         "trust-0\nkey RWTd8LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3\n",
     );
-    // Decision 0046's tolerance, unchanged: historica reports none of this.
+    // Decision 0046's tolerance: historica reports none of this.
     assert!(out(&origin, &["check"]).ends_with("nothing to report\n"));
 
     let copy = scratch("reserved-copy").join("journal");
@@ -1280,13 +1279,13 @@ fn a_bookmark_made_in_the_copy_gives_way_to_the_origins() {
     out(&origin, &["name", "mine", "head"]);
     out(&origin, &["export", &copy.to_string_lossy()]);
 
-    // Decision 0062 reverses what 0052 said about this directory: the copy's
-    // `names/` is the origin's output, so the origin's bookmark arrives and
-    // one the copy made that the origin does not state goes. It has to be all
-    // of them rather than only the ones a previous export wrote, because
-    // nothing records which those were — and the alternative fails in the
-    // direction this decision exists to prevent, leaving a name in a
-    // world-readable copy after the origin made it `private`.
+    // Decision 0062: the copy's `names/` is the origin's output, so the
+    // origin's bookmark arrives and one the copy made that the origin does not
+    // state goes. It has to be all of them rather than only the ones a
+    // previous export wrote, because nothing records which those were — and
+    // the alternative fails in the direction this decision exists to prevent,
+    // leaving a name in a world-readable copy after the origin made it
+    // `private`.
     let names = out(&copy, &["names"]);
     assert!(names.contains("mine"), "{names}");
     assert!(

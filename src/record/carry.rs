@@ -1,13 +1,11 @@
 //! Carrying a descendant across a rewrite: decision 0059.
 //!
-//! Three decisions stopped at one wall and used the same words each time:
-//! restating a descendant's operations against a parent whose content moved
-//! is 0007's merge under another name. This module is that merge, run under
-//! that name. A revision standing on a superseded one — the state 0023's
-//! `## Since` taught `check` to note — is restated against the successor:
-//! everything that describes the work is copied, `revised` comes from the
-//! rewrite that caused it, and a file whose base moved is put through the
-//! merge machinery the store already trusts.
+//! Restating a descendant's operations against a parent whose content moved is
+//! 0007's merge under another name, and this module is that merge. A revision
+//! standing on a superseded one — the state `check` notes — is restated
+//! against the successor: everything that describes the work is copied,
+//! `revised` comes from the rewrite that caused it, and a file whose base
+//! moved is put through the merge machinery the store already trusts.
 //!
 //! Nothing here mints, stamps, or reads a clock. A carry is 0010's "carried
 //! along by an ancestor" row: every fact derives from what the store holds,

@@ -1279,7 +1279,7 @@ fn a_hand_written_file_bookmark_naming_nothing_is_a_note() {
     )
     .expect("a bookmark");
 
-    // Decision 0006's reason, unchanged: the name may be ahead of the sync.
+    // Decision 0006's reason: the name may be ahead of the sync.
     let report = stdout(&directory, &["check"]);
     assert!(report.contains("note: `elsewhere`"), "{report}");
     assert!(!report.contains("error:"), "{report}");
@@ -1432,11 +1432,12 @@ fn a_payload_and_a_document_one_path_apart_are_parted_by_a_digest() {
 
 #[test]
 fn a_file_of_this_formats_own_extension_is_still_content() {
-    // Found by recording Historica into itself: the corpus holds `.ops` files
-    // that are deliberately invalid, and filing one under its own name handed
-    // it to the parser, which refused it. A store that writes something it
-    // cannot read back is the one failure this format is least willing to
-    // produce, so a payload never carries the suffix that says "document".
+    // A file somebody tracks may carry the format's own suffix and not parse,
+    // as the corpus's deliberately invalid ones do. Filed under its own name
+    // it would reach the parser, which would refuse it. A store that writes
+    // something it cannot read back is the one failure this format is least
+    // willing to produce, so a payload never carries the suffix that says
+    // "document".
     let directory = repository("record-ops-payload");
     fs::create_dir_all(directory.join("corpus")).expect("directories");
     let invalid = "historica\n\ndelete 0 1\n-a\ndelete 1 2\n-b\n-c\n";
@@ -1451,8 +1452,8 @@ fn a_file_of_this_formats_own_extension_is_still_content() {
         filed.iter().all(|name| !name.ends_with(".ops.txt")),
         "a payload must not be filed as a document: {filed:?}"
     );
-    // Decision 0021 spent the format's one free moment on this: `.ops` is no
-    // longer a name a reader claims, so a file called that keeps its own.
+    // Decision 0021: `.ops` is not a name a reader claims, so a file called
+    // that keeps its own.
     assert!(
         filed
             .iter()
@@ -1484,12 +1485,12 @@ fn a_file_of_this_formats_own_extension_is_still_content() {
 
 #[test]
 fn a_file_browser_writing_into_the_store_breaks_nothing() {
-    // Found by opening a store in Finder, which writes a `.DS_Store` into
-    // every folder it displays and does not ask. The payload it landed on was
-    // destroyed, and every command that opened the store failed on content it
-    // said it held. Decision 0022: a payload is never filed under a name the
-    // store does not own, and a file inside the store carrying one is
-    // somebody else's rather than content.
+    // Finder writes a `.DS_Store` into every folder it displays and does not
+    // ask. A payload filed under that name would be destroyed, and every
+    // command that opened the store would fail on content it says it holds.
+    // Decision 0022: a payload is never filed under a name the store does not
+    // own, and a file inside the store carrying one is somebody else's rather
+    // than content.
     let directory = repository("record-platform-names");
     write(&directory, "notes.md", "an entry\n");
     // Recorded deliberately, so no default rule is what is under test: a
@@ -1520,8 +1521,8 @@ fn a_file_browser_writing_into_the_store_breaks_nothing() {
         directory.join("history"),
         directory.join("history/revisions"),
         directory.join("history/names"),
-        // Decision 0045 built one more folder for a person to open, which is
-        // one more folder Finder writes into.
+        // Decision 0045's folder is one a person opens, so it is one Finder
+        // writes into.
         directory.join("history/skipped"),
         operations.clone(),
     ];
@@ -1836,8 +1837,7 @@ fn refiling_files_a_flat_store_and_then_has_nothing_left_to_do() {
     write(&directory, "notes/a.md", "two\n");
     out(recorded(&directory, &["record", "-m", "Say more"]));
 
-    // The store as the version before this one would have left it: the same
-    // names, one level up.
+    // The store as an older version leaves it: the same names, one level up.
     let history = directory.join("history");
     flatten(&history);
     let before = stdout(&directory, &["log"]);
@@ -1847,10 +1847,10 @@ fn refiling_files_a_flat_store_and_then_has_nothing_left_to_do() {
         "the store is flat to start with: {flat:?}"
     );
 
-    // Plain `arrange` files `operations/`, which has been its territory since
-    // 0016 — the directory there says which revision and which path, which is
-    // a fact about the history rather than a folder anybody chose — and
-    // leaves the revision documents exactly where they are.
+    // Plain `arrange` files `operations/`, which is its territory (0016) — the
+    // directory there says which revision and which path, which is a fact
+    // about the history rather than a folder anybody chose — and leaves the
+    // revision documents exactly where they are.
     let kept = stdout(&directory, &["arrange"]);
     let still = walk_names(&history.join("revisions"));
     assert!(
@@ -1991,9 +1991,9 @@ fn receive_unions_independent_work_without_touching_either_working_copy() {
 /// Decision 0062: the target conflicts and the axis joins. A name marked
 /// private on one machine reaches the person's other machines by the transport
 /// already running, which is what 0051 calls the feature; a name pointing two
-/// ways is the conflict it always was, and a *privacy* disagreement is not one,
-/// because `ReceiveError::Mutable` refuses the whole receive and a deadlocked
-/// sync is the manufactured conflict 0045 removed.
+/// ways is a conflict, and a *privacy* disagreement is not one, because
+/// `ReceiveError::Mutable` refuses the whole receive and a deadlocked sync is
+/// the manufactured conflict 0045 avoids.
 #[test]
 fn receive_takes_a_private_bookmark_and_joins_the_axis() {
     let here = repository("receive-axis-here");
@@ -2132,9 +2132,9 @@ fn receive_unions_claims_and_never_writes_trust() {
 }
 
 /// Decision 0032 gave `operations/` a second grammar, and transport carries
-/// it. A receive that copied only operation documents delivered every
+/// it. A receive that copied only operation documents would deliver every
 /// revision of a merge and not the document its `edit` line names — and then
-/// said, on the next run, that there was nothing left to send, while the head
+/// say, on the next run, that there was nothing left to send, while the head
 /// it had just delivered would not read.
 #[test]
 fn receive_carries_the_resolution_a_merge_states() {
@@ -2175,9 +2175,9 @@ fn receive_carries_the_resolution_a_merge_states() {
     assert!(again.contains("received 0 content documents"), "{again}");
 }
 
-/// `show` prints what is stored, and decision 0032 made "what is stored" have
-/// two possible grammars. Asking only the older one reported a document the
-/// store was holding perfectly well as one it had not received.
+/// `show` prints what is stored, and decision 0032 gives "what is stored" two
+/// possible grammars. Asking only for an operation document would report a
+/// resolution the store holds perfectly well as one it has not received.
 #[test]
 fn show_prints_the_resolution_a_merge_states() {
     let (directory, mine, theirs) = diverged(
@@ -2204,8 +2204,8 @@ fn show_prints_the_resolution_a_merge_states() {
 /// Decision 0014 reaching decision 0032's second grammar.
 ///
 /// Text a person types while resolving a merge exists only as `insert` items
-/// in the resolution, so before the resolution grammar could say an item was
-/// destroyed there was no way to redact it at all.
+/// in the resolution, so the resolution grammar has to be able to say an item
+/// is destroyed, or there would be no way to redact it at all.
 #[test]
 fn forget_reaches_the_lines_a_merge_minted() {
     let (directory, mine, theirs) = diverged(
@@ -2267,8 +2267,8 @@ fn forget_reaches_the_lines_a_merge_minted() {
 /// leaves the recorder no way to name it and it is minted again, under the
 /// resolution's own name. That copy is the same text with a different name.
 ///
-/// Redacting the original alone destroyed the bytes, passed `check`, and left
-/// the text readable at the head, with `forget` reporting success.
+/// Redacting the original alone would destroy the bytes, pass `check`, and
+/// leave the text readable at the head, with `forget` reporting success.
 #[test]
 fn forget_reaches_the_copy_a_merge_made_of_a_moved_line() {
     let (directory, mine, theirs) =
@@ -2407,10 +2407,9 @@ fn receive_reports_mutable_conflicts_before_writing_history() {
 
 #[test]
 fn two_replicas_that_each_wrote_a_rule_union_them() {
-    // Decision 0045, and the failure it was written from: this was a conflict
-    // `receive` refused over, and the merge it refused to perform was *both
-    // lines*. `skips` asks every rule, so neither replica ever contradicted
-    // the other — only the file they were written into could.
+    // Decision 0045: two replicas stating different rules is not a conflict,
+    // because the merge is *both lines*. `skips` asks every rule, so neither
+    // replica contradicts the other.
     let here = repository("receive-rules-here");
     write(&here, "notes.md", "common\n");
     out(recorded(&here, &["record", "-m", "Common root"]));
@@ -2525,9 +2524,9 @@ fn arrange_renames_a_filed_revision_where_it_sits() {
     let done = stdout(&directory, &["arrange"]);
 
     // Renamed, not moved. A person who filed it there meant to — decision
-    // 0016's rule about a name that differs, which decision 0041's revision
-    // extends from `check` to `arrange` itself. The filename is the whole
-    // date either way, so the file still says when it is from.
+    // 0016's rule about a name that differs, which decision 0041 has `arrange`
+    // keep as `check` does. The filename is the whole date either way, so the
+    // file still says when it is from.
     assert!(
         filed.join("2025-08-19 Start a journal.rev.txt").exists(),
         "{done}"
@@ -2618,8 +2617,8 @@ fn a_history_with_a_merge_in_it_materialises_rather_than_being_refused() {
     let log = stdout(&directory, &["log"]);
     assert!(log.contains("merge"), "{log}");
 
-    // 0007's merge and 0008's tree rules are what the store now walks, so a
-    // merge is an ordinary place to ask what the file set is.
+    // 0007's merge and 0008's tree rules are what the store walks, so a merge
+    // is an ordinary place to ask what the file set is.
     let head = log
         .lines()
         .find(|line| line.contains("(head, merge"))
@@ -2652,9 +2651,8 @@ fn a_command_line_that_is_wrong_prints_the_usage_and_exits_two() {
 }
 
 /// Decision 0017 fixes a kind when a file is added and lets the recorder sniff
-/// it — valid UTF-8 with no NUL is lines. `docs/cli.md` has always called that
-/// the tool's rule rather than the format's, and these are what being the
-/// tool's means.
+/// it — valid UTF-8 with no NUL is lines. `docs/cli.md` calls that the tool's
+/// rule rather than the format's, and these are what being the tool's means.
 #[test]
 fn a_person_says_which_kind_a_file_being_added_is() {
     let directory = repository("stated-kinds");
@@ -3442,7 +3440,7 @@ fn a_pattern_that_holds_a_separator_or_only_stars_is_refused() {
     assert!(complaint.contains("one path component"), "{complaint}");
     let complaint = refused(&directory, &["skip", "--name", "*"]);
     assert!(complaint.contains("whole folder"), "{complaint}");
-    // And the retired flag says what to type instead.
+    // And `--suffix` is refused, saying what to type instead.
     let complaint = refused(&directory, &["skip", "--suffix", ".tmp"]);
     assert!(complaint.contains("`--suffix` is retired"), "{complaint}");
     assert_eq!(
@@ -3734,11 +3732,10 @@ fn a_merge_is_rendered_resolved_and_then_recorded() {
 /// Decision 0032's tool-less merge, carried out and then read.
 ///
 /// `tests/by-hand.sh` builds a whole store — root, two branches, a merge
-/// stating its resolution, and a revision counting into what that merge
-/// stated — with nothing but `cat` and a checksum program. Before 0032 the
-/// merge in it could not be written at all: not laboriously, not carefully,
-/// at all, because the only spelling of a resolution was a delta positioned
-/// into a state no editor can compute.
+/// stating its resolution, and a revision counting into what that merge stated
+/// — with nothing but `cat` and a checksum program. The merge can be written
+/// by hand because a resolution states its file by reference: a delta would be
+/// positioned into a state no editor can compute.
 ///
 /// What this asserts is the other direction of the same claim. The tool reads
 /// what the hand wrote, finds nothing to report, materialises the file, and
@@ -4274,8 +4271,8 @@ fn the_executable_bit_survives_a_round_trip_through_the_store() {
     assert!(shown.contains("executable"), "{shown}");
     assert!(shown.starts_with("historica"), "{shown}");
 
-    // A store gains the version the day it first holds a document that needs
-    // one, and not before.
+    // The marker names the format, and a document stating a mode changes
+    // nothing there.
     let header = fs::read_to_string(directory.join("history/historica.txt")).expect("the marker");
     assert!(header.starts_with("historica"), "{header}");
 
@@ -4380,12 +4377,9 @@ fn a_merge_writes_the_mode_it_resolved_into_the_folder() {
     assert!(out(recorded(&directory, &["status"])).contains("nothing here differs"));
 }
 
-/// Divergence is the state `merge` exists for, and in it the store already
-/// knows both answers — so naming neither is enough, and the command printed
-/// afterwards states every head it joined rather than only the ones typed.
-/// Decision 0023, amended: `amend` refuses to rewrite a revision something
-/// stands on, and a receive delivers exactly that anyway — one replica rewrote
-/// a revision, the other built on it, and a union holds both.
+/// Decision 0023: `amend` refuses to rewrite a revision something stands on,
+/// and a receive delivers exactly that anyway — one replica rewrote a
+/// revision, the other built on it, and a union holds both.
 ///
 /// Merging the two is not merging concurrent work. A rewrite mints its own
 /// items for the lines its predecessor already minted, so both sides carry the
@@ -4442,6 +4436,9 @@ fn merging_onto_a_rewrite_nobody_finished_says_so_first() {
     assert_eq!(held.matches("two").count(), 2, "{held}");
 }
 
+/// Divergence is the state `merge` exists for, and in it the store already
+/// knows both answers — so naming neither is enough, and the command printed
+/// afterwards states every head it joined rather than only the ones typed.
 #[test]
 fn merge_joins_the_standing_heads_without_being_told_which() {
     let (directory, _mine, _theirs) =
@@ -4818,9 +4815,9 @@ fn amending_a_revision_that_renamed_a_file_keeps_the_rename() {
         "the file is still the same file"
     );
 
-    // Decision 0019's third tier, which nothing could reach until an
-    // amendment existed: three revisions want one name here, and each is
-    // written under its own without anything being renamed or overwritten.
+    // Decision 0019's third tier, which an amendment reaches: three revisions
+    // want one name here, and each is written under its own without anything
+    // being renamed or overwritten.
     let filed: Vec<String> = walk_names(&directory.join("history/revisions"))
         .into_iter()
         .filter(|name| name.contains("File the notes"))
@@ -5876,8 +5873,8 @@ fn let_go(directory: &Path, path: &str, bytes: &[u8]) {
 }
 
 /// An amendment states again what the amended revision states, and a file of
-/// bytes it changed or added cannot be stated again without its bytes: a
-/// refusal, where it was a deletion or a file quietly left out.
+/// bytes it changed or added cannot be stated again without its bytes: that is
+/// a refusal, not a deletion and not a file quietly left out.
 #[test]
 fn amend_refuses_to_restate_bytes_the_store_does_not_hold() {
     let directory = repository("amend-changed-elsewhere");
@@ -6181,7 +6178,7 @@ fn a_link_inside_is_recorded_as_a_file_and_one_outside_as_a_string() {
     assert!(shown.contains(" file:"), "{shown}");
     // The other is a machine, and is the string a person wrote.
     assert!(shown.contains("/etc/journal"), "{shown}");
-    // Only a document with a link in it claims version 5.
+    // The first line names the format, with a link in the document as without.
     assert!(shown.starts_with("historica\n"), "{shown}");
 
     // And recording again states nothing: the round trip is stable.
@@ -6604,8 +6601,8 @@ fn amending_a_move_of_the_target_leaves_the_reference_alone() {
 
 /// A chain whose arithmetic does not add up is still reported.
 ///
-/// A history with no merge in it is replayed forward rather than walked, and
-/// the walk is what used to notice this. The document here quotes a line its
+/// A history with no merge in it is replayed forward rather than walked, so
+/// the replay is what has to notice this. The document here quotes a line its
 /// parent does not hold, with every digest around it recomputed so the store
 /// is self-consistent about everything except the one fact that matters.
 #[test]
@@ -6911,10 +6908,10 @@ fn carry_names_its_target_and_dry_run_writes_nothing() {
 
 #[test]
 fn a_store_further_down_is_not_recorded_and_its_folder_is() {
-    // Decision 0084, from the case that asked for it: a library holding a
-    // copy of a book somebody else wrote, and the book keeping a history of
-    // its own. The library records the book's chapters, since its folder
-    // holds them, and never the book's store.
+    // Decision 0084: a library holding a copy of a book somebody else wrote,
+    // and the book keeping a history of its own. The library records the
+    // book's chapters, since its folder holds them, and never the book's
+    // store.
     let library = repository("nested-store-recorded");
     write(&library, "journal/today.md", "an entry\n");
     let book = library.join("book");

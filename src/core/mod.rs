@@ -39,10 +39,9 @@ const REVERSE_HEX: [u8; 16] = *b"zyxwvutsrqponmlk";
 
 /// The identity of one immutable revision: a digest of its canonical bytes.
 ///
-/// The core cannot yet compute a digest, because canonical bytes are not yet
-/// specified, so it accepts an ID as given and keeps it opaque. Bare lowercase
-/// hex is a provisional spelling; whether the readable form carries an
-/// algorithm label belongs to the format decision.
+/// The core computes no digest: it accepts an ID as given and keeps it opaque.
+/// The canonical bytes and the digest over them are [`crate::format`]'s. An ID
+/// is spelled as bare lowercase hex.
 #[cfg_attr(verus_keep_ghost, verus_verify, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RevisionId([u8; REVISION_ID_LEN]);
@@ -363,9 +362,8 @@ impl std::error::Error for InvalidChangeId {}
 
 /// One immutable point in causal history: a single version of one change.
 ///
-/// Payloads, trees, and patches are intentionally absent from this first
-/// model. The core first establishes the convergence and causality rules they
-/// will live inside.
+/// Payloads, trees, and patches are intentionally absent. The core establishes
+/// the convergence and causality rules they live inside.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Revision {
@@ -620,9 +618,8 @@ impl History {
     /// silently show one of several answers.
     ///
     /// [`History::change_state`]'s rule, applied to every change in one pass:
-    /// asked change by change, each answer re-derived the superseded set and
-    /// scanned every revision, which is quadratic in the history and was most
-    /// of what `log` cost on a store of a few thousand revisions.
+    /// asked change by change, each answer would derive the superseded set
+    /// again and scan every revision, which is quadratic in the history.
     pub fn divergent_changes(&self) -> BTreeMap<ChangeId, BTreeSet<RevisionId>> {
         let superseded = self.superseded();
         let mut current: BTreeMap<ChangeId, BTreeSet<RevisionId>> = BTreeMap::new();
@@ -642,8 +639,8 @@ impl History {
 /// Two revisions with disagreeing bytes claimed one [`RevisionId`].
 ///
 /// A derived digest cannot disagree with its own content, so this is tampering
-/// or a broken digest rather than a situation to resolve. It remains
-/// load-bearing until the core can recompute a digest and verify it.
+/// or a broken digest rather than a situation to resolve. The check is
+/// load-bearing, because the core does not recompute a digest to verify it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RevisionIdCollision {
@@ -709,7 +706,7 @@ mod tests {
         }
     }
 
-    /// Deterministic stand-in for identities the core cannot yet compute or
+    /// Deterministic stand-in for identities the core does not compute or
     /// mint, so that tests read as labels rather than as digests.
     fn spread<const N: usize>(label: &str) -> [u8; N] {
         let mut state = 0xcbf2_9ce4_8422_2325_u64;

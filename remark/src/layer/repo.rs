@@ -22,10 +22,9 @@
 //! historica gives for its own: a `Repo` is `Clone`, `Send` or `Debug`
 //! exactly when its filesystem is, and nobody's filesystem is asked for more.
 //!
-//! [`Repo::at`] is a repository on [`Disk`], as it always was. [`Repo::on`]
-//! takes any other — an `Arc<`[`Memory`](super::Memory)`>` for a test that
-//! should not touch a disk, an `Arc<dyn Filesystem>` for a caller that
-//! decides at run time.
+//! [`Repo::at`] is a repository on [`Disk`]. [`Repo::on`] takes any other — an
+//! `Arc<`[`Memory`](super::Memory)`>` for a test that should not touch a disk,
+//! an `Arc<dyn Filesystem>` for a caller that decides at run time.
 //!
 //! # What a receive is
 //!
@@ -198,8 +197,8 @@ impl<F: Filesystem> Repo<F> {
     /// Whether a store is here — the marker file, not the directory: a folder
     /// merely named `history` is ordinary content.
     ///
-    /// A filesystem that cannot say is taken to be saying no, which is what
-    /// asking `std::fs` the same question always answered.
+    /// A filesystem that cannot say is taken to be saying no, as
+    /// `Path::exists` takes it.
     pub fn exists(&self) -> bool {
         files::is_file(&self.files, &self.store_dir().join(HEADER_FILE)).unwrap_or(false)
     }
@@ -483,9 +482,9 @@ pub(crate) fn materialised<F: Filesystem>(
     store: &Store<F>,
     revision: &RevisionId,
 ) -> Result<Vec<(String, String)>> {
-    // The tree is merged once and every file read from it: asking
-    // `content_at` per file merged the whole tree again for each one, which
-    // made receiving a chain of n documents cost n merges of n.
+    // The tree is merged once and every file read from it: `content_at` merges
+    // the whole tree again for each file, so asking it would make receiving a
+    // chain of n documents cost n merges of n.
     let tree = store.tree(revision).map_err(history)?;
     let heads = [*revision];
     let mut out = Vec::new();

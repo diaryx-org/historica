@@ -1,14 +1,14 @@
 //! The git facts historica has no word for, carried across as headers.
 //!
-//! Decision 0004 makes a commit a function of the revision it came from, and
-//! measured the set that does not hold: a committer distinct from the author,
-//! and a signature. Decision 0012 found a third, the order of a merge's
-//! parents. All three are in the commit's own bytes, so a revision that cannot
-//! state them cannot be written back as the commit it came from.
+//! A commit is a function of the revision it came from (decision 0004), except
+//! for three facts: a committer distinct from the author, a signature, and the
+//! order of a merge's parents (decision 0012). All three are in the commit's
+//! own bytes, so a revision that cannot state them cannot be written back as
+//! the commit it came from.
 //!
-//! Historica's decision 0065 has the door and its 0070 opened it: a key with a
-//! dot in it is another tool's vocabulary, parsed, hashed with everything else,
-//! never interpreted, and carried across an amendment. So the fact lives in the
+//! Historica's decisions 0065 and 0070 give them a place: a key with a dot in
+//! it is another tool's vocabulary, parsed, hashed with everything else, never
+//! interpreted, and carried across an amendment. So the fact lives in the
 //! revision's own bytes, the revision's identity covers it, and a rewrite does
 //! not silently drop what made the commit what it was.
 //!
@@ -222,10 +222,10 @@ mod tests {
     /// revision IDs, and the reproducibility decision 0003 exists for would fail
     /// only when somebody re-imported, which is the worst time to find out.
     ///
-    /// It is a pure function today and the point is to keep it one. In
-    /// particular `spell` ends in `String::from_utf8_lossy`, which is only
-    /// lossless because `quote` escapes every byte outside printable ASCII —
-    /// an invariant worth asserting rather than reasoning about once.
+    /// It has to stay a pure function. In particular `spell` ends in
+    /// `String::from_utf8_lossy`, which is only lossless because `quote`
+    /// escapes every byte outside printable ASCII — an invariant worth
+    /// asserting rather than reasoning about once.
     #[test]
     fn every_byte_spells_and_reads_back_the_same_way_twice() {
         let mut values: Vec<Vec<u8>> = Vec::new();

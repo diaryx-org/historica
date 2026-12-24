@@ -4,11 +4,11 @@
 //! month, a link to that month, and a link to a machine — the two spellings
 //! side by side, chosen by resolution rather than by preference. A second
 //! revision retargets the first link and nothing else. A third renames the
-//! file the link points at, states no `link` line at all, and claims version
-//! 1: that is the whole of the decision, since a reference is to the identity
-//! and the identity did not move. A fourth drops the target and restates the
-//! link as the string the folder holds, which is what keeps a `file:` link
-//! from ever naming a file the tree does not have.
+//! file the link points at and states no `link` line at all: that is the whole
+//! of the decision, since a reference is to the identity and the identity did
+//! not move. A fourth drops the target and restates the link as the string the
+//! folder holds, which is what keeps a `file:` link from ever naming a file
+//! the tree does not have.
 //!
 //! Eight invalid documents pin the rest: five the parser refuses and three the
 //! tree does, because a link is the one thing here whose truth a fact about a

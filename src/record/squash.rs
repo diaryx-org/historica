@@ -1,9 +1,8 @@
 //! Squashing: one revision standing for a run of them.
 //!
-//! Decision 0082. Decision 0001 already named the state this reaches — "a
-//! revision may supersede revisions of *other* changes, which is what
-//! squashing is" — and 0013 recorded the first act that reaches it on
-//! purpose. A squash is the other: where a tombstone says the work is gone, a
+//! Decision 0082. Decision 0001 names the state this reaches: "a revision may
+//! supersede revisions of *other* changes, which is what squashing is". A
+//! tombstone (0013) reaches it too: where a tombstone says the work is gone, a
 //! squash says the work is here, stated once.
 //!
 //! What it states needs no folder. The tip's file set and the base's are both

@@ -6,12 +6,11 @@
 //! carries, and nothing here is spelled a way that would make an artifact
 //! recognisable as this tool's rather than as minisign's.
 //!
-//! Both files are written with `create_new` and neither is ever rewritten.
-//! Decision 0003 moved the name off the digest and onto [`crate::naming`]'s
-//! scheme, and kept the property that mattered: a claim's *path* is still a
-//! function of the claim, so two copies of a store union without a conflict and
-//! signing twice still costs nothing. What changed is that the folder can be
-//! read, and that a claim can be written by hand before it has been hashed.
+//! Both files are written with `create_new` and neither is ever rewritten. The
+//! name is [`crate::naming`]'s (decision 0003): a claim's *path* is a function
+//! of the claim, so two copies of a store union without a conflict and signing
+//! twice costs nothing. The folder can be read, and a claim can be written by
+//! hand before it has been hashed.
 
 use std::fmt;
 use std::io;

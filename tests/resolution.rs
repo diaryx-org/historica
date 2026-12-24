@@ -1,12 +1,10 @@
 //! The merged half of the corpus: a history a person can replay by hand.
 //!
-//! `tests/corpus/merged/` is hand-written, like every other corpus, and it is
-//! the first one whose merge is legible without an algorithm. Decision 0032
-//! removed the cliff: before it, `04-merge` would have held a delta positioned
-//! into whatever a correct Fugue implementation produces, and no amount of
-//! patience with `shasum` would have replayed `notes.txt` past it. Here the
-//! merge states its file whole, by reference, and the rule a reader follows is
-//! four lines long:
+//! `tests/corpus/merged/` is hand-written, like every other corpus, and its
+//! merge is legible without an algorithm. Decision 0032: the merge states its
+//! file whole, by reference, rather than as a delta positioned into whatever a
+//! correct Fugue implementation produces. The rule a reader follows is four
+//! lines long:
 //!
 //! - a file created here is its payload;
 //! - a file edited on one line of history is the parent's state with the
@@ -371,10 +369,9 @@ fn a_keep_of_a_document_nothing_holds_is_a_note() {
 }
 
 /// A parent's own document not having arrived is an absence, whatever stands
-/// on it. Found by `tests/simulation.rs`, which copies a store a few files at
-/// a time: `check` read the merge's obligation from the side that had
-/// arrived, called the resolution needless, and replayed the merge's walk
-/// as though the parent had left the file alone — two contradictions
+/// on it. Reading the merge's obligation from the side that has arrived would
+/// call the resolution needless, and replaying the merge's walk as though the
+/// parent had left the file alone would find it wrong — two contradictions
 /// manufactured out of one note.
 #[test]
 fn a_parent_whose_document_has_not_arrived_is_a_note_and_nothing_more() {
@@ -418,8 +415,8 @@ fn a_keep_past_the_end_of_its_document_is_an_error() {
     );
 }
 
-/// Decision 0031 is what 0032 landed second for: a hand-assembled resolution
-/// is verified by `shasum` like everything else.
+/// Decision 0031: a hand-assembled resolution is verified by `shasum` like
+/// everything else.
 #[test]
 fn a_resolution_that_does_not_assemble_to_its_result_is_an_error() {
     let root = tampered(

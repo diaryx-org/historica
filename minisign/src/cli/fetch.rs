@@ -217,12 +217,11 @@ pub fn token(arguments: &[String]) -> Result<u8, Failure> {
 
 /// The store containing `base`, keeping nothing between commands.
 ///
-/// historica 1.0 keeps no caches in the library: a host that wants them
-/// implements `historica::cache::Cache`, and historica-cli's own is part of
-/// that binary. So this command reads what it needs, every time, and gives the
-/// same answers; what it no longer does is share historica-cli's memory of
-/// which pages of a paged manifest it already applied, so a fetch here reads
-/// every page.
+/// historica keeps no caches in the library: a host that wants them implements
+/// `historica::cache::Cache`, and historica-cli's own is part of that binary.
+/// So this command reads what it needs, every time, and gives the same
+/// answers. It does not share historica-cli's memory of which pages of a paged
+/// manifest were already applied, so a fetch here reads every page.
 fn open_caching(base: &Path) -> Result<Store, Failure> {
     Ok(Store::discover(base)?)
 }

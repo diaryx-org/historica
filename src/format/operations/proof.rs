@@ -4,12 +4,10 @@
 //!
 //! [`stood`] is the rule: the shape — the original, or with it destroyed the
 //! first document standing in for it — with each item forgotten exactly where
-//! the shape or some forgetting document of its shape forgets it. The laws are
-//! the Bend spike's (`standins_fold_in_any_order`,
-//! `standins_beside_only_forget`, `standins_beside_forget_all_they_say`),
-//! restated over it: what is read depends on which documents are held and not
-//! on their order or their count, more of them only forget more, and what they
-//! do to the shape is forget and nothing else.
+//! the shape or some forgetting document of its shape forgets it. The laws,
+//! stated over it: what is read depends on which documents are held and not
+//! on their order or their count, more of them only forget more, and what
+//! they do to the shape is forget and nothing else.
 
 use vstd::prelude::*;
 

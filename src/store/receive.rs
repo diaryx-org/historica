@@ -35,8 +35,9 @@ pub enum MutableConflict {
     /// axis out of this comparison deliberately: `ReceiveError::Mutable`
     /// refuses the whole receive, so privatising a bookmark on the laptop
     /// would deadlock every sync with the desktop until the person restated
-    /// it there — the manufactured conflict 0045 removed, arrived at from the
-    /// one direction where it would look principled. The axis unions instead.
+    /// it there — the manufactured conflict 0045 rules out, arrived at from
+    /// the one direction where it would look principled. The axis unions
+    /// instead.
     Name {
         /// The bookmark.
         name: String,
@@ -94,8 +95,7 @@ impl ReceivePlan {
     /// Rules the source states and the receiver does not.
     ///
     /// Decision 0045: a union, never a conflict. Two replicas that each wrote
-    /// a rule were never disagreeing — `skips` asks every rule, so both apply
-    /// — and the container that made it look like a disagreement is gone.
+    /// a rule were never disagreeing: `skips` asks every rule, so both apply.
     pub fn skipped(&self) -> &[Rule] {
         &self.skipped
     }
@@ -260,9 +260,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         }
 
         // Decision 0045: rules union like the documents do, because a set is
-        // what the file always held. What replaced three branches guessing
-        // whether a rule file was really stated or merely what `init` left is
-        // this line, and the guess was only ever a property of the container.
+        // what `skipped/` holds.
         for rule in source.skipped().rules() {
             if !self.skipped.rules().any(|had| had == rule) {
                 plan.skipped.push(rule.clone());

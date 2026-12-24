@@ -1,14 +1,12 @@
 //! What one snapshot costs a published copy, at two lengths of history.
 //!
-//! The measurement the task *An export restates its indexes whole* was written
-//! against, kept as a test: a store published once, one file added and
-//! recorded, the copy exported onto and the manifest kept again. Two numbers
-//! come out — how many files of the published directory the run added or
-//! rewrote, and how many bytes of listing a fetcher that was current reads to
-//! take the change — and neither may grow with the history. Before decision
-//! 0078 the first was seven, three of them whole rewrites of indexes; before
-//! decision 0080 the second was the whole listing, 12.7 KB at 40 revisions
-//! and 120 KB at 400.
+//! A store published once, one file added and recorded, the copy exported onto
+//! and the manifest kept again. Two numbers come out — how many files of the
+//! published directory the run added or rewrote, and how many bytes of listing
+//! a fetcher that was current reads to take the change — and neither may grow
+//! with the history. Decision 0078 keeps the first constant, by leaving no
+//! index in a store to rewrite, and decision 0080 the second, by paging the
+//! listing.
 
 /// The command line's own [`historica::cache::Cache`], for a test that opens a
 /// caching store through the library as the command line would.

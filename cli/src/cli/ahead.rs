@@ -7,7 +7,7 @@
 //! of a few hundred files spends a minute and a half waiting on the network
 //! and none of it working. So the hint starts a few requests at once and keeps
 //! what they answer, and [`get`](Source::get) hands a kept answer back where
-//! there is one and asks as it always did where there is not.
+//! there is one and asks for itself where there is not.
 //!
 //! `get` stays the answer, as the trait says. A prefetch that failed, or was
 //! never made, or was made for a plan the fetch has since left behind, changes

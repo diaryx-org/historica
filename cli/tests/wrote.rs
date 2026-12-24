@@ -9,8 +9,8 @@
 //! has that path, `unname` means it does not, and `gone <digest>` means
 //! nothing anywhere under the store hashes to it.
 //!
-//! That makes this the first end-to-end test of decision 0003's rule from the
-//! writing side, which is what 0074 says it is for.
+//! That makes this an end-to-end test of decision 0003's rule from the writing
+//! side, which is what 0074 says it is for.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -322,8 +322,8 @@ fn forget_states_the_digests_that_stopped_being_readable() {
     assert_eq!(gone_in(&statement).len(), statement.len(), "{said}");
 }
 
-/// The case 0074 had to be amended for: decision 0071 makes a name a path that
-/// may hold an interior space, so a reader splits the line once.
+/// Decision 0071 makes a name a path that may hold an interior space, so a
+/// reader splits the line once (0074).
 #[test]
 fn name_states_a_bookmark_whose_name_holds_a_space() {
     let directory = started("name");

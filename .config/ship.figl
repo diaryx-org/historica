@@ -9,8 +9,8 @@ release_branch = main
 # the bump rather than before it. `historica_requirement_tracks_the_workspace`
 # in xtask, which the `test` job runs, compares `[workspace.package] version`
 # against the `historica` requirement in `cli/Cargo.toml`, so running it first
-# judges the versions this release is replacing — which is how a bump that
-# moved the first and not the second got as far as `cargo update` refusing to
+# judges the versions this release is replacing, and a bump that moves the
+# first and not the second would get as far as `cargo update` refusing to
 # resolve. After the bump, that test is a real guard, and a failure restores
 # the tree.
 verify_after_bump = true
@@ -20,17 +20,15 @@ verify_after_bump = true
 # docs/CHANGELOG.md; git/, minisign/ and remark/ each have a `[package]
 # version` of their own, `<crate>-v<x.y.z>` tags and a CHANGELOG.md in their
 # directory. `ship -p <crate>` proposes or cuts one. view/ is `publish = false`
-# and is not released. The `v0.x` tags the three
-# brought from their old repositories are not this line's, so each one's first
-# release here is a bump, not `as-is`.
+# and is not released. No `v0.x` tag is of that shape, so each of the three's
+# first release here is a bump, not `as-is`.
 per_crate = true
 
 # No `tag_starts`: nothing runs on the tag. The GitHub release is cut by `ship`
 # itself, from the machine that pushed the tag — `ship github <tag>` is the
 # same step run on its own — and every upload to crates.io is a
 # `cargo publish --workspace` somebody runs deliberately. So the warning before
-# the push says exactly that, rather than naming a workflow that no longer
-# exists.
+# the push says exactly that.
 
 # CI. `.github/workflows/ci.yml` asks `ship ci --matrix` for these and runs one
 # per runner, as `ship ci <id>`; `ship ci` runs them all here, in this order,

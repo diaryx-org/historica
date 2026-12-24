@@ -580,16 +580,15 @@ impl Web {
         nyquest_preset::register();
         let client = nyquest::ClientBuilder::default()
             .user_agent(concat!("historica/", env!("CARGO_PKG_VERSION")))
-            // A fetch of a public directory says nothing about who is asking,
-            // which is also the shape decision 0048 left authentication in:
-            // deferred, and nothing sent in the meantime.
+            // A fetch of a public directory says nothing about who is asking:
+            // decision 0048 defers authentication, and nothing is sent.
             .no_cookies()
             // Caching is refused for one reason, and it is the retry. Decision
             // 0048 answers a moved path by reading the manifest *again*, and a
             // cache that served the same manifest twice would turn the one
             // recoverable failure into the one unrecoverable one. Every other
             // file here is named by the digest of its bytes and fetched once,
-            // so there was nothing for a cache to save.
+            // so there is nothing for a cache to save.
             .no_caching()
             .request_timeout(Duration::from_secs(60))
             .build_blocking()

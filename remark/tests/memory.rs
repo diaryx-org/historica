@@ -2,12 +2,12 @@
 //! suppression, with no directory on any disk.
 //!
 //! `loop.rs` drives the same machinery on a real disk, which is the check that
-//! it works where people keep their histories. This is the check that it
-//! works *only* through historica's `Filesystem`: every chain below — the
-//! writer's own, the copy kept of it, the copy carried onward — lives in one
-//! [`Memory`], and if anything in the crate still reached `std::fs` behind the
-//! seam, a receive here would find nothing where it looked, or leave something
-//! on the disk where it should not.
+//! it works where people keep their histories. This is the check that it works
+//! *only* through historica's `Filesystem`: every chain below — the writer's
+//! own, the copy kept of it, the copy carried onward — lives in one
+//! [`Memory`], and if anything in the crate reached `std::fs` behind the seam,
+//! a receive here would find nothing where it looked, or leave something on
+//! the disk where it should not.
 //!
 //! It is also the shape a caller's own tests are meant to take: a
 //! [`Layers::on`] or [`Repo::on`] over an `Arc<Memory>`, and no temporary

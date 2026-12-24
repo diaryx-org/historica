@@ -49,7 +49,7 @@ pub enum Finding {
         /// Why it was refused.
         error: ParseError,
     },
-    /// No `historica` file, or one naming a format this reader lacks.
+    /// No `historica.txt` file, or one naming a format this reader lacks.
     UnreadableStore {
         /// What the header said, if it said anything.
         found: Option<String>,
@@ -171,7 +171,7 @@ pub enum Finding {
     },
     /// Work standing on a revision something has since superseded.
     ///
-    /// Decision 0023, amended: supersession is a statement about one change's
+    /// Decision 0023: supersession is a statement about one change's
     /// revisions and does not travel along parent edges, so a rewrite reaches
     /// what was rewritten and nothing built on it. `amend` refuses to make
     /// this state and `receive` delivers it anyway — one replica rewrote a
@@ -294,9 +294,9 @@ pub enum Finding {
     },
     /// A document and a forgetting document naming it, both held.
     ///
-    /// Decision 0013's deferred resurrection, arriving by sync: a pruned or
-    /// forgotten file that returns is not an error, and the union rule means
-    /// the redaction still wins — for a reader that has read the forgetting
+    /// Decision 0013's resurrection, arriving by sync: a pruned or forgotten
+    /// file that returns is not an error, and the union rule means the
+    /// redaction still wins — for a reader that has read the forgetting
     /// document. Decision 0079 has every reader read it where `forget` filed
     /// it; one filed anywhere else a reader taking the cache's catalogue as
     /// it stands may not have read.
@@ -964,7 +964,7 @@ fn check_resolutions<F: Filesystem + ?Sized>(
     let Ok(store) = super::Store::open_reading_everything_on(files, root) else {
         return;
     };
-    // Opening no longer reads `operations/`, and this check is entirely about
+    // Opening does not read `operations/`, and this check is entirely about
     // what an `edit` line names there. A directory that will not parse has
     // already been reported file by file, on the same reasoning as above.
     if store.resolutions().is_err() {
@@ -988,8 +988,7 @@ fn check_resolutions<F: Filesystem + ?Sized>(
     // Parents before children, so that a merge's parents are read from where
     // an earlier merge's left off: each state is replayed once by this
     // command and held, rather than once for every merge above it. What is
-    // found is reported in digest order, as it was when that was the order
-    // they were read in.
+    // found is reported in digest order.
     let by_digest: BTreeMap<RevisionId, &RevisionDocument> = documents
         .iter()
         .map(|(revision, document)| (**revision, *document))
@@ -1037,9 +1036,9 @@ fn check_resolutions<F: Filesystem + ?Sized>(
                     // Anything undelivered is already a finding of its own,
                     // and a note: a store a sync has half-filled (0003,
                     // 0006). What the parents would agree about is not known
-                    // until it arrives, so neither half of the obligation
-                    // can be held yet — reading the side that did arrive as
-                    // the whole of it reported a resolution as needless.
+                    // until it arrives, so neither half of the obligation can
+                    // be held yet — reading the side that did arrive as the
+                    // whole of it would report a resolution as needless.
                     Err(_) => {
                         undelivered = true;
                         break;
@@ -1111,13 +1110,6 @@ fn check_resolutions<F: Filesystem + ?Sized>(
     }
 }
 
-/// Read `operations/` under the rules `revisions/` is read under.
-///
-/// Identity is content here too, so a document is keyed by its digest and its
-/// filename is checked only where the name claims to be one. Decision 0017
-/// puts two kinds of file here: only `*.ops` is an operation document, and
-/// every other file is a payload, hashed and kept as bytes. This is the one
-/// command that hashes every payload deliberately.
 type Stored = (
     BTreeMap<RevisionId, OperationDocument>,
     BTreeMap<RevisionId, ResolutionDocument>,
@@ -1126,6 +1118,13 @@ type Stored = (
     BTreeMap<RevisionId, u64>,
 );
 
+/// Read `operations/` under the rules `revisions/` is read under.
+///
+/// Identity is content here too, so a document is keyed by its digest and its
+/// filename is checked only where the name claims to be one. Decision 0017
+/// puts two kinds of file here: only `*.ops.txt` is an operation document, and
+/// every other file is a payload, hashed and dropped. This is the one command
+/// that hashes every payload deliberately.
 fn check_operations<F: Filesystem + ?Sized>(files: &F, root: &Path, report: &mut Report) -> Stored {
     let found = super::walk(files, root, OPERATIONS_DIR).unwrap_or_default();
     for link in &found.links {
@@ -1232,13 +1231,6 @@ fn check_operations<F: Filesystem + ?Sized>(files: &F, root: &Path, report: &mut
     (documents, resolutions, forgotten, payloads, payload_sizes)
 }
 
-/// Hold every revision to the tree and the files it claims to have edited.
-///
-/// This is what decision 0008 unblocked and 0007's merge completed: the walk
-/// is over the whole ancestry of each head rather than a chain, so a
-/// concurrent history is checked all the way through its merges. The tree
-/// comes from [`crate::tree::merge`] and every file from [`crate::merge`],
-/// which is the same machinery a person materialising the store would get.
 /// Decision 0083: every size a `bytes` line states, against the payload it
 /// names where this store holds it. A payload held elsewhere has nothing here
 /// to count, and the line is what the copy goes on.
@@ -1266,6 +1258,12 @@ fn check_sizes(
     }
 }
 
+/// Hold every revision to the tree and the files it claims to have edited.
+///
+/// The walk is over the whole ancestry of each head rather than a chain, so a
+/// concurrent history is checked all the way through its merges. The tree
+/// comes from [`crate::tree::merge`] and every file from [`crate::merge`],
+/// which is the same machinery a person materialising the store would get.
 fn check_replay<F: Filesystem + ?Sized>(
     files: &F,
     documents: &BTreeMap<RevisionId, RevisionDocument>,
@@ -1422,10 +1420,9 @@ fn check_replay<F: Filesystem + ?Sized>(
             if payloads.contains_key(named) {
                 continue;
             }
-            // Decision 0066, which decision 0044 wrote this branch's future
-            // down and waited for: an absence the store accounts for is
-            // *forgotten* rather than *missing*, and the difference is the
-            // whole of what a person reading the report can act on.
+            // Decision 0066: an absence the store accounts for is *forgotten*
+            // rather than *missing*, and the difference is the whole of what
+            // a person reading the report can act on.
             if forgetting_payloads.contains_key(named) {
                 report.push(Finding::Forgotten {
                     document: *named,
@@ -1486,10 +1483,8 @@ fn check_replay<F: Filesystem + ?Sized>(
         }
     }
 
-    // A payload no revision names. Reported for the reason `ForeignFile`
-    // reported a stray document before decision 0017 made every other file in
-    // `operations/` a payload: nothing reads it, and a person who put it there
-    // meant something by it.
+    // A payload no revision names. Reported because nothing reads it, and a
+    // person who put it there meant something by it.
     let mut named: BTreeSet<RevisionId> = BTreeSet::new();
     for document in documents.values() {
         named.extend(document.text.values().copied());
@@ -1746,11 +1741,6 @@ fn check_completeness(
     }
 }
 
-/// Documents still holding bytes another document says were destroyed.
-///
-/// An item forgotten at one quote and legible at another is a redaction that
-/// has not finished arriving: `forget` rewrites every document that quotes a
-/// run, and sync delivers them one file at a time.
 /// What `revision` states about `file`, where it is here.
 fn held_at<'h>(
     held: &'h BTreeMap<FileId, BTreeMap<RevisionId, Held>>,
@@ -1760,6 +1750,11 @@ fn held_at<'h>(
     held.get(file)?.get(revision)
 }
 
+/// Documents still holding bytes another document says were destroyed.
+///
+/// An item forgotten at one quote and legible at another is a redaction that
+/// has not finished arriving: `forget` rewrites every document that quotes a
+/// run, and sync delivers them one file at a time.
 fn still_quoted(
     documents: &BTreeMap<RevisionId, RevisionDocument>,
     held: &BTreeMap<RevisionId, Held>,
@@ -1802,7 +1797,6 @@ fn still_quoted(
     }
 }
 
-/// Every revision one head descends from, or `None` if one is undelivered.
 /// A head's ancestry as a chain, oldest first, or nothing if it is not one.
 ///
 /// Nothing when a revision on it has two parents — which is the state the
@@ -1832,6 +1826,7 @@ fn chain(
     Some(chain)
 }
 
+/// Every revision one head descends from, or `None` if one is undelivered.
 fn reachable(
     head: RevisionId,
     documents: &BTreeMap<RevisionId, RevisionDocument>,
@@ -1857,17 +1852,17 @@ fn reachable(
 /// `skip-name` line that replaces it. A rule stated twice is harmless and
 /// means somebody's `receive` met a label two replicas spelled differently.
 /// A rule covering a file the history holds is the one state a union can
-/// arrive at that `skip` refuses to write: rules no longer conflict, so
-/// nothing stops one reaching a store where it is not writable, and the fix is
-/// to delete the file that states it. And one path covered both privately and
+/// arrive at that `skip` refuses to write: rules do not conflict, so nothing
+/// stops one reaching a store where it is not writable, and the fix is to
+/// delete the file that states it. And one path covered both privately and
 /// shared is decision 0051's one way the travel axis fails — privacy defeated
 /// by addition, in the one container whose every other contradiction is
 /// resolved by taking both. A glob a readable rule says exactly is named with
 /// that rule, as a note: decision 0087 keeps the glob for what a name cannot
 /// say.
 fn check_skipped<F: Filesystem + ?Sized>(files: &F, root: &Path, report: &mut Report) {
-    // The file this directory replaced. It is not read, and a store carrying
-    // one is a store whose rules a reader cannot see.
+    // Rules live in `skipped/`. A `skipped.txt` is not read, and a store
+    // carrying one is a store whose rules a reader cannot see.
     let stale = root.join("skipped.txt");
     if read_to_string(files, &stale).is_ok() {
         report.push(Finding::StaleSkipped { file: stale });

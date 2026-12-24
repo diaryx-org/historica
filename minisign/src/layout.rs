@@ -1,9 +1,9 @@
 //! Where the tool's files are, and what they are called.
 //!
 //! Two directories at the store root, both reserved for this tool by
-//! Historica's decision 0046, which also made Historica's tolerance of them a
-//! promise rather than an accident: `check` walks the directories it names and
-//! says nothing about the rest.
+//! Historica's decision 0046, which also promises that Historica tolerates
+//! them: `check` walks the directories it names and says nothing about the
+//! rest.
 //!
 //! ```text
 //! history/
@@ -160,10 +160,9 @@ pub fn is_claim_name(name: &str) -> bool {
 /// The digest a claim's filename states, if the name states one at all.
 ///
 /// A name is a claim about the bytes under it, and [`crate::verify`] is what
-/// checks whether it is a true one. Under decision 0003 almost no name states a
-/// digest: this recognises the ones written before it, and the last-resort tier
-/// that still ends in one, so that a false digest stays the error it always
-/// was.
+/// checks whether it is a true one. No name decision 0003 gives states a whole
+/// digest: this recognises the names of a store written before it, so that a
+/// false one is an error.
 pub fn digest_of_name(name: &str) -> Option<RevisionId> {
     name.strip_suffix(CLAIM_SUFFIX)?.parse().ok()
 }
@@ -221,8 +220,8 @@ mod tests {
         assert!(!is_claim_name("notes.claim.txt.minisig"));
     }
 
-    /// A digest name still states a digest, which is the one thing a name can
-    /// be wrong about.
+    /// A digest name states a digest, which is the one thing a name can be
+    /// wrong about.
     #[test]
     fn a_digest_name_still_round_trips_through_its_digest() {
         let id = digest(b"whatever");

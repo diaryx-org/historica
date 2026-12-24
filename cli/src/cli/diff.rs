@@ -325,9 +325,8 @@ impl Pair {
             || self.modes.is_some()
             || self.targets.is_some()
             || match (&self.before, &self.after) {
-                // Decision 0067: a comparison of digests, which is what this
-                // was doing with two files in its hands. A photograph on each
-                // side is now two numbers.
+                // Decision 0067: a comparison of digests, so a photograph on
+                // each side is two numbers.
                 (Some(before), Some(after)) => before.digest() != after.digest(),
                 (None, None) => false,
                 _ => true,
@@ -671,9 +670,9 @@ const OFF: &str = "\x1b[0m";
 /// Whether this rendering is decorated.
 ///
 /// Off, every escape below is the empty string, so the bytes are the ones this
-/// command wrote before there was a `--color` at all. That is the property the
+/// command would write with no `--color` at all. That is the property the
 /// tests hold it to, and the reason colour is a decoration rather than a
-/// change: `historica diff | patch` sees exactly what it always saw.
+/// change: `historica diff | patch` never sees it.
 #[derive(Clone, Copy)]
 struct Paint(bool);
 
@@ -776,8 +775,7 @@ fn render(out: &mut impl Write, pair: &Pair, paint: Paint) -> std::io::Result<()
         //
         // Decision 0067: the digest is what the side *is* rather than
         // something computed from it, and the length was asked of the
-        // directory when the pair was built — so this line, which used to
-        // cost both files read whole and thrown away, now costs neither.
+        // directory when the pair was built — so this line reads neither file.
         let side = |content: Option<&Content>, size: Option<u64>| match content {
             Some(Content::Whole(payload)) => Some((*payload, size)),
             Some(Content::Lines(state)) => {

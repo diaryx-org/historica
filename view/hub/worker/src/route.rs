@@ -275,7 +275,7 @@ mod tests {
                 "{path}"
             );
         }
-        // A slug alone is no longer a repository.
+        // A slug alone is not a repository.
         assert_eq!(Route::of("/notes"), Route::NotHere);
         // The same slug under another owner is another repository: a fork.
         assert_eq!(

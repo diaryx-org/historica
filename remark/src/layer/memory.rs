@@ -103,10 +103,10 @@ impl Filesystem for Memory {
             return Err(missing(path));
         }
         let mut found = BTreeMap::new();
-        // A path orders before everything under it, and those form one run,
-        // so only what is under `path` is visited rather than everything
-        // held: a walk over an export of a few thousand files was a scan of
-        // every file for every directory in it.
+        // A path orders before everything under it, and those form one run, so
+        // only what is under `path` is visited. Visiting everything held
+        // would make a walk over an export scan every file once for every
+        // directory in it.
         let under = (std::ops::Bound::Excluded(path), std::ops::Bound::Unbounded);
         let children = held
             .files

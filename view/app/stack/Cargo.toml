@@ -54,11 +54,11 @@ icu_provider = { version = "2", default-features = false, features = ["deseriali
 x11rb = { version = "0.13", default-features = false, features = ["allow-unsafe-code", "dl-libxcb", "shm"] }
 rustix = { version = "1", default-features = false, features = ["mm"] }
 
-# What flower (~/Projects/flower) enables and diaryx's app now carries too:
-# accesskit_xplat's defaults are its Linux adapter (AT-SPI over D-Bus, a
-# no-op on a Mac), which reads this window to a screen reader as well; mio,
-# rustix and futures-io are features beneath it (and image, above, takes
-# flower's `bmp`).
+# What flower (~/Projects/flower) and diaryx's app both enable:
+# accesskit_xplat's defaults are its Linux adapter (AT-SPI over D-Bus, a no-op
+# on a Mac), which reads this window to a screen reader as well; mio, rustix
+# and futures-io are features beneath it (and image, above, takes flower's
+# `bmp`).
 # Only on the desktops, as diaryx's apps/diaryx/Cargo.toml has them.
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 accesskit_xplat = { version = "0.2" }

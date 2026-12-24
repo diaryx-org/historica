@@ -275,7 +275,7 @@ fn send(
     }
 
     // What git made of what was sent. `--export-marks` is how object IDs are
-    // learned, as decision 0004 said it would be.
+    // learned.
     let marks = read_marks(&marks_file);
     let _ = std::fs::remove_file(&marks_file);
     let marks = marks?;
@@ -908,13 +908,13 @@ impl<W: Write> Conversion<W> {
     /// stating it whole is the version with no way to be subtly wrong across a
     /// merge, which is the case a difference would have to get right.
     ///
-    /// What is not stated again is content. A file the revision below
-    /// states exactly as this one does ([`Store::stated_alike`]) is the blob
-    /// that commit already has, and it is named by that blob. Replaying
-    /// every file of the folder to send one commit that changed one of them
-    /// was nearly all of what keeping a repository current cost. The tree
-    /// is still stated whole, and the blob named is the one the same bytes
-    /// would hash to, so the commit is the same commit.
+    /// What is not stated again is content. A file the revision below states
+    /// exactly as this one does ([`Store::stated_alike`]) is the blob that
+    /// commit already has, and it is named by that blob. Replaying every file
+    /// of the folder to send one commit that changed one of them would be
+    /// nearly all of what keeping a repository current costs. The tree is
+    /// still stated whole, and the blob named is the one the same bytes would
+    /// hash to, so the commit is the same commit.
     fn files(
         &mut self,
         store: &Store,
@@ -1565,11 +1565,11 @@ fn read_marks(at: &Path) -> Result<BTreeMap<Mark, String>, Error> {
 /// Which branch a fresh repository has checked out.
 ///
 /// Nothing in the store says, so the conversion picks and says which. `main`
-/// and then `master` before anything else, because they are what a person means
-/// by "the branch" and taking the first in name order would not be: once a
-/// bookmark's name may hold a `/`, `claude/something` sorts above `main`, and a
-/// conversion that checked out somebody's scratch branch would be technically
-/// arbitrary and practically wrong.
+/// and then `master` before anything else, because they are what a person
+/// means by "the branch" and taking the first in name order would not be: a
+/// bookmark's name may hold a `/`, `claude/something` sorts above `main`, and
+/// a conversion that checked out somebody's scratch branch would be
+/// technically arbitrary and practically wrong.
 fn checked_out(branches: &[String]) -> Option<String> {
     for usual in ["main", "master"] {
         if let Some(found) = branches.iter().find(|branch| *branch == usual) {

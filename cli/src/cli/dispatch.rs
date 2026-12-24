@@ -7,14 +7,14 @@
 //! program `historica-git import` runs, with the same arguments, and every
 //! answer it gives is its own.
 //!
-//! What this is not is decision 0053's plugin mechanism, which is unchanged: a
-//! side tool is an ordinary crate against the published API, and nothing here
-//! lets it do anything it could not do when invoked by its own name. Nothing
-//! is registered, nothing is authorised, nothing is remembered, and no
-//! protocol is spoken. That is why this can exist at all — 0053 refuses
-//! subprocess dispatch as a *plugin* mechanism, because an embedding host that
-//! has no `PATH` would be second-class in it, and a host that has no command
-//! line loses nothing by a command line's spelling.
+//! What this is not is decision 0053's plugin mechanism: a side tool is an
+//! ordinary crate against the published API, and nothing here lets it do
+//! anything it could not do when invoked by its own name. Nothing is
+//! registered, nothing is authorised, nothing is remembered, and no protocol
+//! is spoken. That is why this can exist at all — 0053 refuses subprocess
+//! dispatch as a *plugin* mechanism, because an embedding host that has no
+//! `PATH` would be second-class in it, and a host that has no command line
+//! loses nothing by a command line's spelling.
 
 use std::path::Path;
 use std::process::Command;

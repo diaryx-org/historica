@@ -102,9 +102,9 @@ glifo = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
 vello_gpu = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
 vello_gpu_shaders = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
 # wgpu's hardware layer (the fork's patches/wgpu-hal/PATCH.md): a Mac window
-# covered, minimized or on another Space still gets its frames, where wgpu
-# refused them all and it stayed blank. flower made it and takes it too, so
-# the renderer is the same crates in all three.
+# covered, minimized or on another Space gets its frames, where wgpu's own
+# refuses them all and it stays blank. flower takes it too, so the renderer is
+# the same crates in all three.
 wgpu-hal = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
 winit-android = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }
 winit-web = { git = "https://github.com/diaryx-org/blitz", branch = "leaf" }

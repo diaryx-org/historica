@@ -1,13 +1,13 @@
 //! A file of bytes says how big it is: decision 0083 executed.
 //!
 //! A copy that holds the history of a photograph without the photograph —
-//! fetched with `--no-bytes`, or evicted since — could say which payload a
-//! file holds and nothing about it. The `bytes` line's third word is the one
-//! fact such a copy most often needs next, and the claim under test is that it
-//! is always the size of the bytes the digest beside it names: counted by
-//! `record` in the read that took the digest, kept by the tree, restated by a
-//! squash, required of every line (decision 0102), and held
-//! to by `check` wherever the bytes are here to count.
+//! fetched with `--no-bytes`, or evicted since — knows which payload a file
+//! holds, and the payload is not here to be asked about. The `bytes` line's
+//! third word is the one fact such a copy most often needs next, and the claim
+//! under test is that it is always the size of the bytes the digest beside it
+//! names: counted by `record` in the read that took the digest, kept by the
+//! tree, restated by a squash, required of every line (decision 0102), and
+//! held to by `check` wherever the bytes are here to count.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -124,7 +124,7 @@ fn a_recorded_photograph_states_its_size_beside_its_digest() {
 #[test]
 fn a_line_that_stops_at_its_digest_is_refused() {
     // Decision 0102: the size is part of the line. A `bytes` line two words
-    // long was what releases before 0083 wrote, and no document states one.
+    // long, which releases before 0083 wrote, is refused.
     let photo = "swtlmnkqvzyrxopwstlnmkqv";
     let payload = "1e4e224e93380a25d4cd1be85d35db37f4064be4388822eba250894c6d6daa0d";
     let document = format!(
@@ -261,7 +261,7 @@ fn a_size_is_spelled_one_way() {
         );
     }
 
-    // Only `bytes` has a size: on `edit` a third word is what it always was.
+    // Only `bytes` has a size: on `edit` a third word is a malformed digest.
     let edit = document(&format!("edit {photo} {payload} 7"));
     let refused = RevisionDocument::parse(edit.as_bytes()).expect_err("an edit has no size");
     assert!(

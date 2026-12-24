@@ -416,9 +416,10 @@ const LABEL_CHARS: usize = 60;
 /// The label a key gets when nobody chose one: who it speaks for.
 ///
 /// Decisions 0001 and 0046 both say the filename here is a label for whoever
-/// opens the folder and that nothing reads it — so it should be the one thing
+/// opens the folder and that nothing reads it, so it should be the one thing
 /// the person opening the folder wants to know, which is whose key it is. A
-/// digest satisfied the letter of "nothing reads it" and none of the point.
+/// digest would satisfy the letter of "nothing reads it" and none of the
+/// point.
 ///
 /// `who` is free text, so what comes back is scrubbed rather than trusted: the
 /// part before any `<`, with path separators and control characters turned to
@@ -927,9 +928,9 @@ mod tests {
         ));
     }
 
-    /// A key with slashes all through it, which is the shape that made the
-    /// digest the fallback: whatever `who` turns out to be, what comes back is
-    /// one filename. Found originally by a test that failed one run in four.
+    /// A key with slashes all through it, which is why the fallback is the
+    /// digest and not the key's text: whatever `who` turns out to be, what
+    /// comes back is one filename.
     fn slashy() -> Key {
         "RWR1w/Qc/pmAfGpNp/rGIihJys120vcNACuzskkIWVdxuUe3Dzk3MlLz"
             .parse()

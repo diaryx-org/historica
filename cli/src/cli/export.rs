@@ -80,9 +80,9 @@ pub fn export(base: &Path, root: PathBuf, arguments: Vec<String>) -> Result<u8, 
                     writes.forgetting
                 )?;
             }
-            // Decision 0051 puts both counts on the same footing as the
-            // rest: a copy that quietly dropped rules is what it fixes, so
-            // the withheld count is printed even where it is the only one.
+            // Decision 0051 puts both counts on the same footing as the rest:
+            // a copy does not drop rules quietly, so the withheld count is
+            // printed even where it is the only one.
             if !plan.rules().is_empty() || plan.withheld() != 0 {
                 writeln!(out, "would export {} rules", plan.rules().len())?;
             }

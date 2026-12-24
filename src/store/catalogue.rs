@@ -2,8 +2,8 @@
 //!
 //! Decision 0036. 0003 puts identity in content and makes filenames
 //! presentation, which is what lets a person file a history however they
-//! please — and what left the store no way to find a digest except to read
-//! every file in the directory and hash it.
+//! please — and what leaves a store on its own no way to find a digest except
+//! to read every file in the directory and hash it.
 //!
 //! A catalogue is the other half. It says, for every file under
 //! `operations/`, the digest of its bytes and — for a forgetting document —
@@ -254,8 +254,8 @@ pub(super) fn cached<C: Cache + ?Sized>(cache: &C) -> Option<Catalogue> {
     };
     for filing in filings {
         let document = claims(&filing.path, &OPERATION_SUFFIXES);
-        // Only duplicate digests need path comparison. Keep the first in
-        // walk order, just as a stable sort by path followed by insertion did.
+        // Only duplicate digests need path comparison. Keep the first in walk
+        // order, just as a stable sort by path followed by insertion would.
         let located = Located {
             path: filing.path,
             forgets: filing.forgets,
@@ -330,11 +330,11 @@ pub(super) fn read<F: Filesystem + ?Sized, C: Cache + ?Sized>(
 /// there (decisions 0016 and 0041). A payload at a hinted path is placed by
 /// its name and not read. That is the claim a held catalogue makes, *where a
 /// digest is*, and every reader already checks it by hashing what it finds
-/// (0049): a path that holds other bytes costs the search a misplaced
-/// digest always cost, never an answer. A payload no hint names is hashed
-/// here, so every file is placed, and every document is read and parsed as
-/// [`read`] reads it, because what forgets what is the claim nothing can
-/// check without reading.
+/// (0049): a path that holds other bytes costs the search a misplaced digest
+/// always costs, never an answer. A payload no hint names is hashed here, so
+/// every file is placed, and every document is read and parsed as [`read`]
+/// reads it, because what forgets what is the claim nothing can check without
+/// reading.
 ///
 /// One caller takes a placement without reading the file it names:
 /// `status`'s comparison of digests ([`super::Store::stated_digest`]), which
@@ -372,7 +372,7 @@ fn pass<F: Filesystem + ?Sized, C: Cache + ?Sized>(
         "a placement nothing hashed is not kept"
     );
     // The directory as it stands, which is names and no contents. This is the
-    // walk the store performed anyway, and it is what every belief below is
+    // walk the store performs anyway, and it is what every belief below is
     // checked against.
     let mut here: Vec<PathBuf> = walk(files, root, OPERATIONS_DIR)?.files;
     // Decision 0022: a file the platform wrote into our folder is not content
@@ -486,9 +486,9 @@ fn pass<F: Filesystem + ?Sized, C: Cache + ?Sized>(
                 } else if format::is_resolution(&bytes) {
                     // Decision 0050 gives a resolution stand-ins of its own,
                     // and a sync can bring one in beside the resolution it
-                    // forgets. Catalogued as forgetting nothing, it was found
-                    // only by a scan, so whether a reader applied it depended
-                    // on what the same command had read before.
+                    // forgets. Catalogued as forgetting nothing, it would be
+                    // found only by a scan, so whether a reader applied it
+                    // would depend on what the same command had read before.
                     match ResolutionDocument::parse(&bytes) {
                         Ok(document) => {
                             let forgets = document.forgets;

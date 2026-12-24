@@ -1,8 +1,7 @@
 //! A change set: a line of work proposed beside a history, and the decision on
 //! it.
 //!
-//! Decision 0091. A change set is three things this format already had, put
-//! together under one name:
+//! Decision 0091. A change set is three things put together under one name:
 //!
 //! - **An opening revision.** It stands on the revisions the change set is
 //!   proposed against, records nothing, and carries the proposal in its
@@ -462,7 +461,7 @@ pub enum Reconciled {
 ///   reading's revision is in the ancestry of the other's, the one further
 ///   along wins on both sides. `history` must hold both revisions for this to
 ///   be seen: on a receive, the union of the two stores.
-/// - Anything else that disagrees is a conflict, as it always was.
+/// - Anything else that disagrees is a conflict.
 pub fn reconcile(history: &History, name: &str, here: Bookmark, there: Bookmark) -> Reconciled {
     if here.target == there.target {
         let joined = here.joined(there);

@@ -1,7 +1,7 @@
 //! The forgetting document that stands in for a payload of bytes.
 //!
 //! Specified by `docs/decisions/0066-forgetting-a-payload.md`, and shaped by
-//! decision 0017, which wrote it out before anything could parse it:
+//! decision 0017:
 //!
 //! ```text
 //! historica

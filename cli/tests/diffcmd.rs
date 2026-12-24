@@ -355,8 +355,8 @@ fn undecorated(text: &str) -> String {
 }
 
 /// The property that makes colour a decoration rather than a change: a pipe
-/// sees the bytes it saw before there was a `--color` at all, so
-/// `historica diff | patch` is unaffected and no caller has to be told.
+/// sees the bytes it would see with no `--color` at all, so a caller piping
+/// into `patch` is unaffected and nobody has to be told.
 #[test]
 fn a_pipe_is_never_decorated() {
     let directory = edited("piped");

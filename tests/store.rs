@@ -2,7 +2,7 @@
 //!
 //! The claim under test throughout is decision 0003's: identity comes from
 //! content and filenames are presentation. The corpus is the best evidence
-//! available, because it was hand-arranged before any of this code existed —
+//! available, because it is hand-arranged rather than written by this code —
 //! "the corpus is not a stand-in for a store, it *is* one".
 
 /// The command line's [`historica::cache::Cache`], used here as the host a
@@ -211,8 +211,7 @@ fn renaming_every_file_changes_no_identity_and_breaks_no_reference() {
 fn a_store_filed_into_directories_is_the_same_store() {
     // Decision 0016: the walk recurses, so a person may arrange the store
     // into whatever directories narrate their history. This is 0003's claim
-    // one level up — a filename means nothing, and now neither does a
-    // directory.
+    // one level up — a filename means nothing, and neither does a directory.
     let (root, before) = corpus_store("nested");
     let revisions = root.join("revisions");
 
@@ -391,9 +390,9 @@ fn a_root_directory_this_format_does_not_name_is_left_alone() {
     assert!(Store::check(&root).is_ok(), "arranging broke nothing");
 }
 
-/// Decision 0023, amended: a rewrite reaches what it rewrote and nothing
-/// standing on it, because supersession is a statement about one change's
-/// revisions and parenthood is a different graph.
+/// Decision 0023: a rewrite reaches what it rewrote and nothing standing on
+/// it, because supersession is a statement about one change's revisions and
+/// parenthood is a different graph.
 ///
 /// The corpus is a finished rewrite and the shape the half-delivered one
 /// arrives in. 05 amends 02, and 06 is the rebase that carried the merge
@@ -553,8 +552,8 @@ fn a_filename_that_claims_a_digest_must_not_lie() {
 
 #[test]
 fn a_bookmark_follows_its_change_through_an_amendment() {
-    // The question decision 0001 deferred, answered by 0006: `change` is the
-    // default because the bookmark then follows amend and rebase by itself.
+    // Decision 0006: `change` is the default because the bookmark then follows
+    // amend and rebase by itself.
     let (root, mut store) = corpus_store("bookmark");
     let documents: Vec<_> = store
         .documents()
@@ -1004,7 +1003,7 @@ fn a_header_of_nothing_but_the_format_line_is_a_store() {
 
 /// Decision 0004's rule that an error carries its correction, applied to the
 /// one person the gate can inconvenience: someone who hand-wrote a note where
-/// the block is and whose store this release stops opening.
+/// the block is and whose store does not open.
 #[test]
 fn a_note_written_without_its_blank_line_is_told_what_to_do() {
     let root = scratch("layout-note").join("history");
@@ -1211,8 +1210,8 @@ fn renaming_every_operation_document_changes_nothing() {
 
 #[test]
 fn a_document_that_disagrees_with_its_file_is_an_error() {
-    // The error decision 0007 asked for by name, which needed 0008's tree to
-    // know which document belongs to which file.
+    // The error decision 0007 asks for by name. 0008's tree is what says which
+    // document belongs to which file.
     let (root, mut store) = tree_corpus_store("disagreeing-content");
     let head = head_of(&store);
     let (file, _) = {
@@ -1262,7 +1261,7 @@ fn a_document_that_disagrees_with_its_file_is_an_error() {
 /// computes, since no state is computed from a stated digest. So a later
 /// revision that edits the file again reads; the revision that states it, and
 /// one that holds what it holds, do not; and a refusal names the first
-/// document that is wrong, as every step being hashed named it.
+/// document that is wrong, as hashing every step would.
 #[test]
 fn a_wrong_digest_on_the_way_is_checks_and_the_one_asked_for_is_the_readers() {
     let (root, mut store) = tree_corpus_store("a-wrong-digest-on-the-way");
@@ -1445,7 +1444,7 @@ fn refuses_naming(
 
 /// Decision 0092: a reader that skipped an earlier digest and then fails on
 /// a later step for any other reason walks again with every step hashed, so
-/// the refusal names the earlier document, as it did when every step was.
+/// the refusal names the earlier document, as hashing every step would.
 #[test]
 fn a_wrong_digest_on_the_way_is_named_before_a_later_step_that_fails() {
     let (root, mut store) = tree_corpus_store("a-wrong-digest-before-a-failing-step");
@@ -1722,8 +1721,8 @@ fn an_undelivered_operation_document_is_a_note() {
 
 #[test]
 fn a_concurrent_history_materialises_rather_than_being_refused() {
-    // The revisions corpus has a merge in it, and the store now walks it:
-    // 0008's rules for the tree, 0007's replay for content.
+    // The revisions corpus has a merge in it, and the store walks it: 0008's
+    // rules for the tree, 0007's replay for content.
     let (_, store) = corpus_store("concurrent");
     let merge = store
         .revisions()
@@ -1788,17 +1787,16 @@ fn record_folder_by(
     .expect("recording")
 }
 
-/// Decision 0030 deferred "materialising a revision into a directory
-/// elsewhere", which needs no position and no rule beyond an empty
-/// destination, and left it waiting for something to need it.
+/// Materialising a revision into a directory elsewhere needs no position and
+/// no rule beyond an empty destination.
 ///
-/// This is that, and the whole shape of what needs it: lay a past revision out
-/// somewhere, work in it, and record the result against that revision — with
-/// the folder beside the store never moving, so 0030's refusal is untouched
-/// and no position is written anywhere. What makes it worth sharing `update`'s
-/// machinery rather than writing the loop per caller is the three files here:
-/// a payload is written as its bytes rather than as text, and a mode comes
-/// with the file it belongs to.
+/// What it is for: lay a past revision out somewhere, work in it, and record
+/// the result against that revision — with the folder beside the store never
+/// moving, so decision 0030's refusal holds and no position is written
+/// anywhere. What makes it worth sharing `update`'s machinery rather than
+/// writing the loop per caller is the three files here: a payload is written
+/// as its bytes rather than as text, and a mode comes with the file it belongs
+/// to.
 #[test]
 fn a_revision_is_laid_out_in_an_empty_directory_and_recorded_back_from_it() {
     use historica::fs::{Disk, Filesystem as _};

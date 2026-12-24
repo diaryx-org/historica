@@ -42,26 +42,25 @@
 //! notices, because every command reads the file. A copy believed on
 //! immutability alone would go on printing the old message.
 //!
-//! Completeness is 0036's condition unchanged: the walk happens anyway, every
-//! path it finds that the host did not keep is opened, and every copy whose
-//! path the directory has lost is dropped.
+//! Completeness is 0036's condition: the walk happens anyway, every path it
+//! finds that the host did not keep is opened, and every copy whose path the
+//! directory has lost is dropped.
 //!
 //! # The graph, kept as well
 //!
-//! Decision 0101, and the one thing here that is believed. 0058 kept nothing
-//! derived: parents, heads, ancestry and supersession were computed from the
-//! documents on every command, and a cache changed only where the documents
-//! came from. That made every command hash and read all of them to learn
-//! the graph, including the commands that want nothing else of most.
+//! Decision 0101, and the one thing here that is believed. Computing parents,
+//! heads, ancestry and supersession from the documents would have every
+//! command hash and read all of them to learn the graph, including the
+//! commands that want nothing else of most.
 //!
 //! So a host may also keep what each document says of the graph
 //! ([`Cache::graph`]), and [`open`] takes it while the filesystem says
 //! nothing under `revisions/` has moved: every directory and every document
 //! reporting the stamp it was kept with. The store then holds no document
 //! until something asks what one says, and the heads, ancestry and
-//! supersession are derived as before from what the host says the documents
-//! say. What keeps that honest is in `Store::bytes_of`: a document read later
-//! is hashed, and held to what the graph said of it.
+//! supersession are derived from what the host says the documents say. What
+//! keeps that honest is in `Store::bytes_of`: a document read later is
+//! hashed, and held to what the graph said of it.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -90,10 +89,10 @@ pub(super) const KEPT_AFTER: usize = 32;
 /// at or under `revisions/` reports the stamp it was kept with, so nothing
 /// has been added, removed or renamed there and the directory need not be
 /// listed. And every revision document reports the stamp it was kept with,
-/// which is 0058's condition unchanged: a document somebody edited by hand
-/// is read, not believed. Each stamp must be older than the graph, 0043's
-/// racy rule. Then the store opens holding each revision's place in the
-/// graph and no document: those are read when something asks what one says
+/// which is 0058's condition: a document somebody edited by hand is read, not
+/// believed. Each stamp must be older than the graph, 0043's racy rule. Then
+/// the store opens holding each revision's place in the graph and no
+/// document: those are read when something asks what one says
 /// ([`Store::bytes_of`]), and each is hashed when it is.
 ///
 /// [`Store::bytes_of`]: super::Store
@@ -162,10 +161,10 @@ fn same(now: Stamp, kept: Stamp, written: i128) -> bool {
 ///
 /// Mended is what the command after a `record` needs. The directories are
 /// listed; each document that still reports the stamp it was kept with is
-/// believed as before; each that does not, which is a revision that arrived,
-/// is read and hashed; one the directory has lost is dropped; and the host
-/// is handed the graph that makes. One document is read for one revision
-/// arriving, not all of them.
+/// believed; each that does not, which is a revision that arrived, is read
+/// and hashed; one the directory has lost is dropped; and the host is handed
+/// the graph that makes. One document is read for one revision arriving, not
+/// all of them.
 ///
 /// `None` where there is no graph to start from, where a document's stamp
 /// moved in a directory whose stamp did not (somebody edited it), or where
@@ -302,7 +301,7 @@ fn load_stamped<F: Filesystem + ?Sized, C: Cache>(
     StoreError,
 > {
     // The directory as it stands, which is names and no contents. This is the
-    // walk opening performed anyway, and it is what every belief below is
+    // walk opening performs anyway, and it is what every belief below is
     // checked against.
     let paths = files_claiming(files, root, REVISIONS_DIR, &REVISION_SUFFIXES)?;
 
@@ -400,11 +399,12 @@ fn load_stamped<F: Filesystem + ?Sized, C: Cache>(
 
     // Handed back when this pass and the host disagreed by enough to be
     // worth a write: a host that kept nothing, a path it kept and the
-    // directory has since lost, or [`KEPT_AFTER`] paths this had to open. A write is every document this
-    // store holds, replaced durably, and a `record` adds one path, so handing
-    // back for each made every capture rewrite the whole history for the
-    // command after it. A few documents nobody kept cost that command one
-    // open each, which is less than the write by a wide margin.
+    // directory has since lost, or [`KEPT_AFTER`] paths this had to open. A
+    // write is every document this store holds, replaced durably, and a
+    // `record` adds one path, so handing back for each would make every
+    // capture rewrite the whole history for the command after it. A few
+    // documents nobody kept cost that command one open each, which is less
+    // than the write by a wide margin.
     if let Some(cache) = cache
         && (opened.len() >= KEPT_AFTER
             || taken.len() != held.len()

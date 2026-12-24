@@ -110,7 +110,7 @@ pub struct ResolutionDocument {
 }
 
 impl ResolutionDocument {
-    /// Parse one resolution document from the bytes of an `.ops` file.
+    /// Parse one resolution document from the bytes of an `.ops.txt` file.
     pub fn parse(bytes: &[u8]) -> Result<Self, ParseError> {
         check_byte_order_mark(bytes)?;
         let text =

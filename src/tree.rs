@@ -13,15 +13,15 @@
 //! There are no directories here, because 0008 says there are none anywhere: a
 //! directory exists exactly when some file's path names it.
 //!
-//! An entry also says what it points at, which is 0008's question and decision
-//! 0017's answer: a file is lines, accumulated by the operation documents its
-//! chain names, or it is one payload whole. Which of the two is fixed when the
-//! file is added, so that no operation chain can become unreplayable
-//! underneath the identity that names it.
+//! An entry also says what it points at (decisions 0017 and 0040): a file is
+//! lines, accumulated by the operation documents its chain names, or one
+//! payload whole, or a link. Which of them is fixed when the file is added, so
+//! that no operation chain can become unreplayable underneath the identity
+//! that names it.
 //!
-//! Like [`crate::replay`], this does the linear case. Merging concurrent tree
-//! facts — where a `drop` loses to an edit, and two files may legitimately
-//! claim one path — is decided in 0008 and not built.
+//! [`replay`] does the linear case, as [`crate::replay`] does for content.
+//! [`merge`] joins concurrent tree facts by 0008's rules, where a `drop` loses
+//! to an edit, and two files may legitimately claim one path.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -32,9 +32,8 @@ use crate::format::{LinkTarget, Mode, RevisionDocument};
 
 /// What a file's entry points at.
 ///
-/// Decision 0008 asked the question and left the second answer unbuilt; 0017
-/// builds it and 0040 adds a third. A file is one kind for its whole life, and
-/// changing kind is `drop` and `add`.
+/// Lines and bytes are decision 0017's, and links are 0040's. A file is one
+/// kind for its whole life, and changing kind is `drop` and `add`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     /// Lines, which merge: the operation chain the revisions name.
@@ -92,7 +91,7 @@ pub struct Entry {
     /// is a fact about a file that changes, and `chmod +x` is a thing people
     /// do to files they already have. A file no `mode` line has ever named is
     /// [`Mode::Plain`], which is every file in every store written before
-    /// version 4.
+    /// decision 0034.
     pub mode: Mode,
 }
 
@@ -890,8 +889,8 @@ pub(crate) struct Statement<'a> {
 ///
 /// Decision 0081. A file's content at a revision is what the nearest revision
 /// stating it says (0031, 0032), and finding that revision one file at a time
-/// was a walk from the revision asked about, per file. This is the one pass
-/// that answers it for every file and every revision: each revision that
+/// would be a walk from the revision asked about, per file. This is the one
+/// pass that answers it for every file and every revision: each revision that
 /// states a file's content, in causal order, with the ancestry that orders
 /// them.
 ///

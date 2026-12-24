@@ -328,14 +328,14 @@ impl fmt::Debug for Hasher {
 
 /// The revision a document states, read without interpreting the rest of it.
 ///
-/// Decision 0061. [`RevisionDocument::parse`] turns a document into every fact
-/// it holds, and opening a store did that to every document in `revisions/` in
-/// order to ask questions of the graph. But the graph is [`Revision`], and
-/// every field of a `Revision` is a header of rank 0 to 2 or the verbatim
-/// message: the author, the moment, the rewriting stamps and the whole of the
-/// tree were being read for nobody. Reading a document whole costs what the
-/// revision *did* — one line per file it touched — where reading the revision
-/// costs the same for every document there has ever been.
+/// Decision 0061. [`RevisionDocument::parse`] turns a document into every
+/// fact it holds, and opening a store asks questions only of the graph. The
+/// graph is [`Revision`], and every field of a `Revision` is a header of rank
+/// 0 to 2 or the verbatim message: the author, the moment, the rewriting
+/// stamps and the whole of the tree would be read for nobody. Reading a
+/// document whole costs what the revision *did* — one line per file it
+/// touched — where reading the revision costs the same for every document
+/// there has ever been.
 ///
 /// So this walks the header block, holds it to every rule that compares a key
 /// or a raw value (`check_order`, and the required headers below), reads the
@@ -465,10 +465,10 @@ pub fn revision_named(bytes: &[u8], id: RevisionId) -> Result<Revision, ParseErr
 /// Decision 0098. [`revision_named`] reads three headers and walks every
 /// line of the block to do it, holding each to the rules 0061 lists; on a
 /// document that touched thirty files that walk is most of the reading, and
-/// opening a store pays it for every document there has ever been. This
+/// opening a store would pay it for every document there has ever been. This
 /// reads `change`, `parent` and `supersedes`, which the fixed order puts
-/// first, steps to the separator without looking at a line between, and
-/// takes the message.
+/// first, steps to the separator without looking at a line between, and takes
+/// the message.
 ///
 /// Two promises, and [`RevisionDocument::parse`] is the other half of both.
 /// What the whole reading accepts, this accepts, and the two agree about
@@ -600,10 +600,10 @@ pub fn content_named(bytes: &[u8]) -> Option<Vec<(FileId, RevisionId)>> {
 ///
 /// Eight bytes at a time, because [`revision_graph`] steps over every header
 /// line of every document a store holds to reach the message, and asking one
-/// byte at a time was most of what that reading cost. A word with the line
-/// feed taken out of each byte holds a zero byte exactly where one was, and
-/// the lowest byte the subtraction marks is always a true one: a borrow only
-/// travels upward, from a byte that was zero.
+/// byte at a time would be most of what that reading costs. A word with the
+/// line feed taken out of each byte holds a zero byte exactly where one was,
+/// and the lowest byte the subtraction marks is always a true one: a borrow
+/// only travels upward, from a byte that was zero.
 fn line_feed(bytes: &[u8]) -> Option<usize> {
     const ONES: u64 = u64::from_ne_bytes([0x01; 8]);
     const TOPS: u64 = u64::from_ne_bytes([0x80; 8]);
@@ -693,7 +693,7 @@ pub struct RevisionDocument {
 }
 
 impl RevisionDocument {
-    /// Parse one revision document from the bytes of a `.rev` file.
+    /// Parse one revision document from the bytes of a `.rev.txt` file.
     ///
     /// Every rejection names the line and says what to do about it, because a
     /// strict parser that cannot explain itself is only an obstacle.
@@ -1199,7 +1199,7 @@ impl<'a> Parser<'a> {
                     // Decisions 0083 and 0102: a payload stated whole says how
                     // big it is, as a third word, and a `bytes` line without
                     // one is refused. Only `bytes` has one; on `edit` and
-                    // `text` a second space is a malformed digest, as it was.
+                    // `text` a second space is a malformed digest.
                     let named = if this_rank == BYTES_RANK {
                         let Some((named, size)) = named.split_once(' ') else {
                             return Err(ParseError::new(at, ParseErrorKind::MissingSize));
@@ -2136,8 +2136,7 @@ mod tests {
         accept(&[CHANGE, AUTHOR, WHEN, &moved, &edited], Some("m"));
         accept(&[CHANGE, AUTHOR, WHEN, &moved, &bytes], Some("m"));
 
-        // A file added here did not exist at the parent to be edited, which is
-        // what version 0 spelled a creation as and version 1 refuses.
+        // A file added here did not exist at the parent to be edited.
         assert_eq!(
             refuse(&[CHANGE, AUTHOR, WHEN, &add, &edited], Some("m")),
             ParseErrorKind::ContradictoryFileFacts {
@@ -2246,8 +2245,8 @@ mod tests {
                 found: "2".to_owned()
             }
         );
-        // And the spelling 0017 retired — a creation as `add` with `edit` —
-        // is a contradiction here, whatever it once was.
+        // And a creation spelled as `add` with `edit` is a contradiction here
+        // (decision 0017).
         let retired = format!(
             "{PREAMBLE}\nchange {}\nauthor {}\nwhen {}\nadd {FILE} a.md\nedit {FILE} {A}\n\nm",
             &CHANGE[7..],

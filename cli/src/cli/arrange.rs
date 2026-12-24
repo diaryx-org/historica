@@ -1,9 +1,9 @@
 //! `arrange`, as a person reads it.
 //!
-//! The arranging itself is [`historica::store`]'s — decision 0025's first open
-//! question, answered: readability is the offering, so the command that makes
-//! a folder readable belongs where a host can call it too. What is left here
-//! is the report, which is a front end's whole job.
+//! The arranging itself is [`historica::store`]'s (decision 0025): readability
+//! is the offering, so the command that makes a folder readable belongs where
+//! a host can call it too. What is here is the report, which is a front end's
+//! whole job.
 //!
 //! `--dry-run` asks for the plan and prints it. Without it the plan is carried
 //! out and what is printed is what happened, which is the same pairing `prune`
@@ -11,8 +11,8 @@
 //!
 //! `--refile` is decision 0041's month, applied to revision documents a person
 //! filed somewhere of their own. Without it those stay where they are, which
-//! is what `arrange` has always promised them; with it a flat store becomes a
-//! filed one, which is the only reason the flag exists.
+//! is what `arrange` promises them; with it a flat store becomes a filed one,
+//! which is the only reason the flag exists.
 
 use std::io::{self, Write as _};
 use std::path::Path;
@@ -74,8 +74,8 @@ fn report(
             shown(&left.holder, directory)
         );
     }
-    // The whole path, as it always has been: a person running this from
-    // somewhere else in the repository is told which folder was tidied.
+    // The whole path: a person running this from somewhere else in the
+    // repository is told which folder was tidied.
     let within = root.join(directory);
     let _ = writeln!(out, "{}", line(done.tally(filed), &within, dry_run));
 }

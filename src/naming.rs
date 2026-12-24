@@ -17,22 +17,22 @@
 //! operations/2026-08/2026-08-20 Say more/src/cli/mod.rs.ops.txt
 //! ```
 //!
-//! Decision 0041 is the `2026-08/` in front. The names already began with a
-//! date, and a store kept the way a journal is kept passes ten thousand
-//! entries without ever having been large; a directory of five thousand is not
-//! a folder a person opens, which is the whole thing these names exist for.
-//! The month comes from the revision's own `when` as spelled — the wall clock
-//! in its own offset, exactly as the date in the filename already is — so no
-//! replica consults its own clock or zone for any part of a name.
+//! Decision 0041 is the `2026-08/` in front. A store kept the way a journal is
+//! kept passes ten thousand entries without ever having been large; a
+//! directory of five thousand is not a folder a person opens, which is the
+//! whole thing these names exist for. The month comes from the revision's own
+//! `when` as spelled — the wall clock in its own offset, exactly as the date
+//! in the filename already is — so no replica consults its own clock or zone
+//! for any part of a name.
 //!
 //! The one hard rule is determinism. Two replicas arranging one history must
 //! produce one set of filenames, or sync sees two files per document and a
 //! scheme meant to make a folder readable fills it with conflicted copies.
 //! That is why a collision appends a change ID rather than a counter: a
 //! counter depends on what else is in the directory, and a content-derived
-//! suffix does not. The month directory is the scope a collision is judged in
-//! now, which changes nothing about the rule, since a suffix that does not
-//! depend on the directory does not depend on which one either.
+//! suffix does not. A collision is judged within the month directory, which
+//! changes nothing about the rule, since a suffix that does not depend on the
+//! directory does not depend on which one either.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -123,11 +123,11 @@ pub fn stems<'a>(
 /// collision nor hides one: `existing` is the whole store either way, and the
 /// month is part of the base being compared.
 ///
-/// The three tiers are [`stems`]'s, and the third had no caller until decision
-/// 0023: two revisions *of one change* under one summary is what an amendment
-/// that reworded nothing produces, and only the digest tells those apart. That
-/// is why this needs the digest of the revision it is naming — which it can
-/// have, because a revision document says nothing about what it is called.
+/// The three tiers are [`stems`]'s. The third is for two revisions *of one
+/// change* under one summary, which is what an amendment that reworded nothing
+/// produces (decision 0023), and only the digest tells those apart. That is
+/// why this needs the digest of the revision it is naming — which it can have,
+/// because a revision document says nothing about what it is called.
 pub fn stem_for<'a>(
     when: &Timestamp,
     message: &str,
@@ -169,12 +169,11 @@ pub struct Filing {
 
 /// What each of one revision's files is called, inside its directory.
 ///
-/// Decision 0018 files a path as a path, so two different paths can no longer
-/// produce one name. Two things can still meet, and both are parted here by a
-/// digest suffix rather than by a counter: a payload and a document one path
-/// apart — a file called `x.ops` beside a document for `x` — and a file at a
-/// path that is another file's directory, which 0008 permits and no filesystem
-/// can hold.
+/// Decision 0018 files a path as a path, so two different paths cannot produce
+/// one name. Two things can still meet, and both are parted here by a digest
+/// suffix rather than by a counter: a payload and a document one path apart —
+/// a file called `x.ops` beside a document for `x` — and a file at a path that
+/// is another file's directory, which 0008 permits and no filesystem can hold.
 pub fn filed(filings: &[Filing]) -> BTreeMap<RevisionId, String> {
     let mut sharing: Vec<(&Filing, String)> = filings
         .iter()
@@ -313,10 +312,10 @@ fn base(document: &RevisionDocument) -> String {
 /// which is what makes two replicas file one history alike.
 ///
 /// The filename keeps the whole date, so a file separated from its folder
-/// still says when it is from and a name that sorted correctly flat still
-/// does. The prefix is the one thing decision 0041 adds; the `SUMMARY_CHARS`
-/// arithmetic below is untouched by it, because a directory component and a
-/// filename are measured separately by every filesystem in use.
+/// still says when it is from, and names sort by date even laid flat. Decision
+/// 0041's prefix takes nothing from the `SUMMARY_CHARS` budget below, because
+/// a directory component and a filename are measured separately by every
+/// filesystem in use.
 fn compose(when: &Timestamp, message: &str, change: &ChangeId) -> String {
     let spelled = when.as_str();
     let month: String = spelled.chars().take(MONTH_CHARS).collect();
@@ -326,12 +325,12 @@ fn compose(when: &Timestamp, message: &str, change: &ChangeId) -> String {
 
 /// Characters a stem gives up at either end, because a filesystem takes them.
 ///
-/// Whitespace was always trimmed and a leading `.` always was, so that a
-/// summary does not hide the file. A trailing `.` joins them for 0006's
-/// `## Since` reason: this stem is a *directory* name in `operations/`, and
-/// Windows drops a trailing dot from one silently, so two stems that differed
-/// only there would arrive as one folder and the determinism the scheme is
-/// held to would be broken by the copy rather than by the scheme.
+/// Whitespace is trimmed and so is a leading `.`, so that a summary does not
+/// hide the file. A trailing `.` goes too, for 0006's `## Since` reason: this
+/// stem is a *directory* name in `operations/`, and Windows drops a trailing
+/// dot from one silently, so two stems that differed only there would arrive
+/// as one folder and the determinism the scheme is held to would be broken by
+/// the copy rather than by the scheme.
 fn spare(character: char) -> bool {
     character == '.' || character.is_whitespace()
 }
@@ -568,8 +567,8 @@ mod tests {
     #[test]
     fn two_months_are_two_directories_and_the_filename_still_says_the_date() {
         // The filename carries the whole date, so a file separated from its
-        // folder still says when it is from, and a name that sorted correctly
-        // flat still does.
+        // folder still says when it is from, and names sort by date even laid
+        // flat.
         let documents = [
             document(
                 "qpvuntsmwlrkzxonmvtplsyq",
@@ -629,9 +628,9 @@ mod tests {
         for (name, document) in names.iter().zip([&one, &two]) {
             assert!(name.starts_with("2025-08/2025-08-19 Notes qpvuntsm "));
             // Both tiers of suffix land on the filename. A collision is two
-            // names meeting in one directory, and decision 0041 made that
-            // directory the month — which is the one place a suffix must not
-            // go, or the two would be parted by living in different folders.
+            // names meeting in one directory, and that directory is the month
+            // (decision 0041) — which is the one place a suffix must not go,
+            // or the two would be parted by living in different folders.
             assert_eq!(name.matches('/').count(), 1, "{name}");
             assert!(name.ends_with(&document.id().abbreviate(DIGEST_CHARS)));
         }
@@ -639,10 +638,9 @@ mod tests {
 
     #[test]
     fn a_writer_reaches_the_same_three_tiers_arranging_does() {
-        // Decision 0019 wrote two of them, because two revisions of one change
-        // could only arrive from another replica. Decision 0023 made the third
-        // reachable from the writing side: an amendment that reworded nothing
-        // wants exactly the name its predecessor already has.
+        // Decision 0023: an amendment that reworded nothing wants exactly the
+        // name its predecessor already has, and only the digest tells the two
+        // apart.
         let one = document(
             "qpvuntsmwlrkzxonmvtplsyq",
             "2025-08-19T00:47:11-06:00",

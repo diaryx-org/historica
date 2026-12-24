@@ -19,11 +19,10 @@
 //!
 //! # Who the reader is
 //!
-//! Today a reader is known by the hub's session cookie alone, which the auth
-//! worker reads. A browser carries one; `historica fetch` and `git clone` do
-//! not, and so read public repositories only. [`reader`] is where the two
-//! other ways will go, both deferred until historica-minisign can sign a
-//! request:
+//! A reader is known by the hub's session cookie alone, which the auth worker
+//! reads. A browser carries one; `historica fetch` and `git clone` do not, and
+//! so read public repositories only. [`reader`] is where two other ways
+//! belong, and neither is built:
 //!
 //! - `Authorization: Minisign <key-id> <time> <signature>`, a signature over
 //!   the method, host, path and time by a device key registered to an

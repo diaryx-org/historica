@@ -161,11 +161,11 @@ pub struct Entry {
 
 /// The folder a store lives in, whoever is holding it.
 ///
-/// Nine methods, and the fewest that the store, the working copy, `check` and
-/// `arrange` between them actually perform. Every one takes `&self`, because a store
-/// reads through its filesystem while handing out references to its own
-/// documents — so an implementation that needs mutable state of its own keeps
-/// it behind a cell or a lock.
+/// Nine required methods, and the fewest that the store, the working copy,
+/// `check` and `arrange` between them actually perform. Every one takes
+/// `&self`, because a store reads through its filesystem while handing out
+/// references to its own documents — so an implementation that needs mutable
+/// state of its own keeps it behind a cell or a lock.
 ///
 /// **No supertraits.** Not `Send`, not `Sync`, not `Debug`. Whatever this is,
 /// a [`Store`](crate::store::Store) holding it is exactly as capable: a
@@ -181,8 +181,8 @@ pub struct Entry {
 /// absent file must report the first, from every method that can meet one, and
 /// [`create_new`](Filesystem::create_new) must report the second. An
 /// implementation that returns [`Other`](io::ErrorKind::Other) for a missing
-/// file turns "this store has no `skipped.txt`", which is ordinary, into an
-/// error that stops a store opening.
+/// file turns "this store has no `skipped/`", which is ordinary, into an error
+/// that stops a store opening.
 ///
 /// **`create_new` is one operation.** It is the whole of this format's
 /// concurrency story. Decision 0003 makes a store append-only and names every
@@ -220,10 +220,9 @@ pub struct Entry {
 /// [`read_in_pieces`](Filesystem::read_in_pieces) are decision 0043's, and
 /// they are the two methods here that nothing is allowed to *mean* anything
 /// by. Both default to `None`; a filesystem that takes the default makes every
-/// command read what it would have read before either existed, and gets the
-/// same answers in the same words. That is what lets the trait offer a size
-/// and a modification time at all, which decision 0025 kept out of it for the
-/// good reason that identity comes from content — nothing here decides
+/// command read each file whole, and gets the same answers in the same words.
+/// That is what lets the trait offer a size and a modification time at all,
+/// though identity comes from content (decision 0025) — nothing here decides
 /// anything by a clock, it only declines to re-read a file the directory says
 /// nobody has written to.
 ///
@@ -246,14 +245,14 @@ pub trait Filesystem {
 
     /// Write a file, atomically replacing whatever was there.
     ///
-    /// Used for the store's mutable files — the version header, a bookmark,
-    /// `skipped.txt` — which decision 0003 counts on one hand and calls the
-    /// store's entire conflict surface, and for the working files an `update`
-    /// replaces, which decision 0030 holds to the same contract: a reader
-    /// mid-update meets a complete old file or a complete new one. Every
-    /// store document is written with [`create_new`](Filesystem::create_new)
-    /// instead. Until replacement commits, a reader must see the complete old
-    /// file; afterwards it must see the complete new one, never a missing or
+    /// Used for the store's mutable files — the version header, a bookmark —
+    /// which decision 0003 counts on one hand and calls the store's entire
+    /// conflict surface, and for the working files an `update` replaces, which
+    /// decision 0030 holds to the same contract: a reader mid-update meets a
+    /// complete old file or a complete new one. Every store document is
+    /// written with [`create_new`](Filesystem::create_new) instead. Until
+    /// replacement commits, a reader must see the complete old file;
+    /// afterwards it must see the complete new one, never a missing or
     /// partially written destination.
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
     /// Atomically replace a disposable cache file. Its directory entry need not survive a crash.
@@ -327,12 +326,12 @@ pub trait Filesystem {
     ///
     /// The default is the look performed by hand — read, compare, and then
     /// [`write`](Filesystem::write) — which leaves a window between the
-    /// comparison and the write exactly as wide as when the caller did both,
-    /// so a filesystem that takes the default answers precisely as before. A
-    /// backend that can check and write in one operation — a conditional
-    /// write, a compare-and-swap — overrides this to narrow the window, and
-    /// [`Disk`] does. On 0043's terms: a capability declined here costs a
-    /// wider race window, and never an answer.
+    /// comparison and the write exactly as wide as if the caller did both,
+    /// so a filesystem that takes the default gives the same answers with that
+    /// window in them. A backend that can check and write in one operation — a
+    /// conditional write, a compare-and-swap — overrides this to narrow the
+    /// window, and [`Disk`] does. On 0043's terms: a capability declined here
+    /// costs a wider race window, and never an answer.
     fn write_if(&self, path: &Path, replaces: Option<&[u8]>, bytes: &[u8]) -> io::Result<Guarded> {
         write_by_reading(self, path, replaces, bytes)
     }
@@ -410,13 +409,14 @@ pub trait Filesystem {
     /// What this directory already says about a file, or `None` where it says
     /// nothing.
     ///
-    /// Decision 0043, on 0034's terms doing 0034's work. Decision 0025 keeps
-    /// this trait free of metadata for a reason that still holds — *identity
+    /// Decision 0043, on 0034's terms doing 0034's work. Decision 0025's
+    /// reason to keep metadata out of this trait holds here too: *identity
     /// comes from content*, and a store that decided anything by a clock would
-    /// be deciding it by something two replicas disagree about. So nothing here
-    /// is ever consulted for an answer. It is consulted for whether an answer
-    /// already worked out may be taken again instead of worked out afresh, and
-    /// `None` means only that a command reads what it would have read anyway.
+    /// be deciding it by something two replicas disagree about. So nothing
+    /// here is ever consulted for an answer. It is consulted for whether an
+    /// answer already worked out may be taken again instead of worked out
+    /// afresh, and `None` means only that a command reads what it would have
+    /// read anyway.
     ///
     /// Answered about the link itself where a path holds one, like everything
     /// else this trait reports.
@@ -501,16 +501,16 @@ pub trait Filesystem {
     /// Say where a set of writes ends: everything written before this call
     /// lands before anything written after it.
     ///
-    /// Decision 0075's deferred half, and the one thing the store knows that
-    /// a filesystem cannot: which write is the last of a set. Every writer
-    /// here lands content first and the revision that names it last, and a
-    /// revision must never survive a crash its content did not — so the
-    /// store calls this once, before the revision, and every payload and
-    /// document written since the last call is ordered ahead of it. That is
-    /// what lets [`create_new`](Filesystem::create_new) and
-    /// [`write_in_pieces`](Filesystem::write_in_pieces) hand each file over
-    /// to the device and order it against nothing, which on the platforms
-    /// where the two differ is most of the cost of landing a large capture.
+    /// Decision 0075, and the one thing the store knows that a filesystem
+    /// cannot: which write is the last of a set. Every writer here lands
+    /// content first and the revision that names it last, and a revision must
+    /// never survive a crash its content did not — so the store calls this
+    /// once, before the revision, and every payload and document written since
+    /// the last call is ordered ahead of it. That is what lets
+    /// [`create_new`](Filesystem::create_new) and
+    /// [`write_in_pieces`](Filesystem::write_in_pieces) hand each file over to
+    /// the device and order it against nothing, which on the platforms where
+    /// the two differ is most of the cost of landing a large capture.
     ///
     /// `path` is the store's root, because a barrier on some platforms is
     /// issued on an open handle and needs a path to open; the promise is
@@ -747,7 +747,7 @@ forwarding!(Box<T>);
 /// [`InvalidData`](io::ErrorKind::InvalidData); the trait has no such method,
 /// because a decoding rule is not a filesystem's business and an
 /// implementation should not have to know that this one exists. So the rule
-/// lives here, once, and every caller gets the same error kind it used to.
+/// lives here, once, and every caller gets the same error kind.
 pub fn read_to_string<F: Filesystem + ?Sized>(files: &F, path: &Path) -> io::Result<String> {
     let bytes = files.read(path)?;
     String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
@@ -758,11 +758,10 @@ pub fn read_to_string<F: Filesystem + ?Sized>(files: &F, path: &Path) -> io::Res
 /// Decision 0043. Identity comes from content, so a great deal of this crate
 /// asks a file only what it hashes to — which path holds a payload, whether a
 /// document is one this store may delete, whether the folder still holds what
-/// was recorded. None of those wants the file, and every one of them used to
-/// read it whole to find out. This is the same SHA-256, taken over the pieces
-/// [`Filesystem::read_in_pieces`] hands over, falling back to reading the file
-/// whole where that is all a filesystem offers — so the answer never depends
-/// on which of the two happened.
+/// was recorded. None of those wants the file. This is the SHA-256 of its
+/// bytes, taken over the pieces [`Filesystem::read_in_pieces`] hands over,
+/// falling back to reading the file whole where that is all a filesystem
+/// offers — so the answer never depends on which of the two happened.
 pub fn digest_of<F: Filesystem + ?Sized>(
     files: &F,
     path: &Path,
@@ -801,8 +800,8 @@ pub fn measure_of<F: Filesystem + ?Sized>(
 /// fallback is spelled: `feed` writes the file's bytes into the sink it is
 /// handed, and which of [`Filesystem::write_in_pieces`] and
 /// [`Filesystem::write`] lands them changes how much memory this cost and
-/// nothing else. A filesystem that takes the default gets exactly the write it
-/// would have got before either existed.
+/// nothing else. A filesystem that takes the default gets one ordinary write
+/// of the whole.
 ///
 /// An error out of `feed` leaves the destination as it stood, on both paths —
 /// which is what lets a caller hash while it writes and refuse the whole file
@@ -913,9 +912,9 @@ impl Filesystem for Disk {
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         use fs_transaction::fs::Storage as _;
 
-        // Decision 0026's atomic replacement, with the flushes it always
-        // implied: the bytes are staged in a temporary sibling, barriered so
-        // the rename cannot be seen before what it publishes, renamed over the
+        // Decision 0026's atomic replacement, with the flushes it implies: the
+        // bytes are staged in a temporary sibling, barriered so the rename
+        // cannot be seen before what it publishes, renamed over the
         // destination, and the directory entry is flushed durable. `write` is
         // what lands the store's mutable files — a bookmark, the marker — and
         // those are the writes that *name* documents, so this durable landing
@@ -924,7 +923,7 @@ impl Filesystem for Disk {
         // nothing it names can be lost to a power cut it survived. Decision
         // 0075 is the whole of that bargain, write by write.
         //
-        // On Linux there was nothing to cap: decision 0095 creates there
+        // On Linux there is nothing to cap: decision 0095 creates there
         // without flushing, so what a name stands for is settled first, and
         // this write's own flushes then order the name after it.
         owed::settle()?;
@@ -939,8 +938,9 @@ impl Filesystem for Disk {
         // that names documents, so the name cannot outlive them, and a cache
         // names nothing. What it says of a path is checked against the path
         // by whoever reads it, and a path a crash took is one it is wrong
-        // about. Settling here made every cached `record` flush the whole
-        // filesystem a second time, for the revision it had just written.
+        // about. Settling here would make every cached `record` flush the
+        // whole filesystem a second time, for the revision it has just
+        // written.
         fs_transaction::exec::block_on(fs_transaction::StdFs.replace(path, bytes))
     }
 
@@ -952,19 +952,19 @@ impl Filesystem for Disk {
         // batch is a legal state — what it cannot tolerate is a *name* that
         // survives a crash the bytes it stands for did not. So every document
         // lands as one tier of an ordered batch with `Pushed` finality: the
-        // exclusive create (the whole concurrency story, unchanged), then the
-        // file and every directory that gained an entry, freshly minted
-        // parents included, handed over to the device and ordered against
-        // nothing. Nothing here barriers, and nothing drains: the order a
-        // document owes — its bytes ahead of the revision that names them —
-        // is bought once for every document since the last, by the barrier
-        // the store issues through [`barrier`](Filesystem::barrier) before
-        // it writes a revision, and a barrier speaks only for what has been
-        // handed over, which is why every file has to be. What turns that
-        // durable is the next mutable write — the bookmark or marker that
-        // *names* the revision lands through [`write`](Filesystem::write)'s
-        // durable flush, which carries everything ordered before it. Decision
-        // 0075 is the whole of that bargain, write by write.
+        // exclusive create (the whole concurrency story), then the file and
+        // every directory that gained an entry, freshly minted parents
+        // included, handed over to the device and ordered against nothing.
+        // Nothing here barriers, and nothing drains: the order a document owes
+        // — its bytes ahead of the revision that names them — is bought once
+        // for every document since the last, by the barrier the store issues
+        // through [`barrier`](Filesystem::barrier) before it writes a
+        // revision, and a barrier speaks only for what has been handed over,
+        // which is why every file has to be. What turns that durable is the
+        // next mutable write — the bookmark or marker that *names* the
+        // revision lands through [`write`](Filesystem::write)'s durable flush,
+        // which carries everything ordered before it. Decision 0075 is the
+        // whole of that bargain, write by write.
         let directory = path.parent().filter(|held| !held.as_os_str().is_empty());
         if owed::CREATES_UNFLUSHED {
             // Decision 0095: Linux has no barrier to hand a push to, so a
@@ -1003,10 +1003,9 @@ impl Filesystem for Disk {
 
         // The look and the write, staged as one fs-transaction apply: the
         // expectation is checked inside the same call that lands the bytes,
-        // so nothing of this crate sits between the comparison and the rename
-        // any more. The window narrows rather than closes — nothing here
-        // takes a lock — but what remains is fs-transaction's own, not a seam
-        // in `update`.
+        // so nothing of this crate sits between the comparison and the rename.
+        // The window narrows rather than closes — nothing here takes a lock —
+        // but what remains is fs-transaction's own, not a seam in `update`.
         //
         // A set of one op takes fs-transaction's journal-free fast path: the
         // expectation is still checked, and no journal file ever appears
@@ -1153,12 +1152,12 @@ impl Filesystem for Disk {
         use fs_transaction::fs::Storage as _;
 
         // Made at a temporary sibling and renamed over the destination, so
-        // there is no instant at which the path names nothing — remove-then-
-        // symlink had one, and a crash inside it lost the file that was there
-        // without leaving the link that was promised. Decision 0040's standing
-        // rule holds unchanged: every write here addresses the entry itself,
-        // never the entry's referent, which is why 0026's open-the-destination
-        // replace path is still not what this reaches for.
+        // there is no instant at which the path names nothing — removing and
+        // then linking would have one, and a crash inside it would lose the
+        // file that was there without leaving the link that was promised.
+        // Decision 0040's standing rule holds: every write here addresses the
+        // entry itself, never the entry's referent, which is why 0026's
+        // open-the-destination replace path is not what this reaches for.
         fs_transaction::exec::block_on(fs_transaction::StdFs.set_link(path, Path::new(target)))
     }
 
@@ -1265,9 +1264,7 @@ impl Filesystem for Disk {
         // for what has reached the device. What a crash between the two can
         // leave is a payload under its final name without all of its bytes,
         // which `check` reports as a file whose name claims a digest its
-        // bytes do not have. This used to ask for two drains per payload
-        // (`sync_all` is `F_FULLFSYNC` on Apple platforms) and then for two
-        // barriers; decision 0075 has the argument and the numbers.
+        // bytes do not have. Decision 0075 has the argument and the numbers.
         let Some(directory) = path.parent().filter(|held| !held.as_os_str().is_empty()) else {
             // A bare relative name has no sibling directory to stage in, and
             // inventing one would put the temporary somewhere the caller did
@@ -1348,11 +1345,11 @@ impl Filesystem for Disk {
 /// Elsewhere a file is pushed as it lands and [`Filesystem::barrier`] orders
 /// the pushes. Linux has no barrier between the two, so a push there is the
 /// whole drain — `fsync(2)` waits for the drive — and a capture of five
-/// thousand files paid ten thousand of them. What Linux does have is
+/// thousand files would pay ten thousand of them. What Linux does have is
 /// `syncfs(2)`: every dirty page and every pending entry of one filesystem,
-/// written and flushed in one call. So on Linux a document is created and
-/// left in the page cache, its filesystem is marked as owing a flush, and
-/// the next barrier or naming write pays every debt at once.
+/// written and flushed in one call. So on Linux a document is created and left
+/// in the page cache, its filesystem is marked as owing a flush, and the next
+/// barrier or naming write pays every debt at once.
 ///
 /// The marks are per process, not per `Disk`, because the debt is: the page
 /// cache a file waits in belongs to the machine, and `Disk` is a unit any
@@ -1518,11 +1515,11 @@ mod owed {
         fn a_disk_create_makes_the_directories_the_batch_used_to() {
             use crate::fs::{Disk, Filesystem as _};
 
-            // The unflushed create replaces an ordered batch that minted
-            // missing parents, so it has to mint them too. Whether the debt
-            // is paid is the tests above's question: the process's own
-            // debts are shared with every other test, which may pay or mark
-            // them at any moment.
+            // The ordered batch used elsewhere mints missing parents, so the
+            // unflushed create has to mint them too. Whether the debt is paid
+            // is the tests above's question: the process's own debts are
+            // shared with every other test, which may pay or mark them at any
+            // moment.
             let directory = scratch("disk");
             Disk.create_new(&directory.join("made/below/payload"), b"bytes")
                 .unwrap();

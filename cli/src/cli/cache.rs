@@ -75,7 +75,6 @@ fn platform() -> Option<PathBuf> {
     given("HOME").map(|home| home.join(".cache/historica"))
 }
 
-/// The directory one store's caches go in, or `None` where there is no base.
 /// Where caches are kept, as this process settled it.
 ///
 /// Decision 0099: what `historica` hands the program it starts as
@@ -105,8 +104,8 @@ fn for_store(root: &Path, base: PathBuf) -> PathBuf {
 /// Open the store at `root`, caching where this run decided.
 ///
 /// Never inside the store: a cache there is one a sync carries to devices it
-/// was never true for, which is what decision 0078 moved it out of. A base
-/// that would put it there keeps nothing.
+/// was never true for, which is decision 0078's reason. A base that would put
+/// it there keeps nothing.
 pub(crate) fn open(root: &Path) -> Result<Store, StoreError> {
     let (base, disabled) = settings();
     let directory = base

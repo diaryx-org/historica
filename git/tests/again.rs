@@ -206,8 +206,6 @@ fn importing_again_takes_what_the_repository_gained() {
     );
 }
 
-/// A second write sends what the store gained and names the rest by object
-/// ID, so the commits it wrote before are exactly the commits still there.
 /// The repository's record is about the store an earlier conversion made, and
 /// says nothing about a new one. An import into an empty folder, after the
 /// repository was imported somewhere else, converts every commit rather than
@@ -234,6 +232,8 @@ fn importing_into_a_new_folder_ignores_what_another_store_holds() {
     );
 }
 
+/// A second write sends what the store gained and names the rest by object
+/// ID, so the commits it wrote before are exactly the commits still there.
 #[test]
 fn writing_again_sends_only_what_the_store_gained() {
     let Some(_) = git() else { return };
@@ -665,11 +665,12 @@ fn explicit_colocated_import_gives_git_precedence() {
 }
 
 /// A ref that is neither a branch nor a tag is a fact about somewhere else
-/// (decision 0006), and so is everything reachable only through it. An
-/// editor that checkpoints under a ref directory of its own writes parentless
-/// snapshot commits there, and each one `--all` brought across became a root:
-/// a store with one root per checkpoint cannot record a merge, because every
-/// path in it was placed once per root. Branches and tags are the history.
+/// (decision 0006), and so is everything reachable only through it. An editor
+/// that checkpoints under a ref directory of its own writes parentless
+/// snapshot commits there, and each one `--all` brought across would become a
+/// root: a store with one root per checkpoint cannot record a merge, because
+/// every path in it was placed once per root. Branches and tags are the
+/// history.
 #[test]
 fn a_ref_that_is_neither_branch_nor_tag_brings_no_commits() {
     let Some(_) = git() else { return };

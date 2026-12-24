@@ -15,7 +15,7 @@
 //! modification time. An entry that matches supplies a digest without the
 //! file being opened. Everything else — a path the host did not keep, a size
 //! that moved, a time that moved, a host that kept nothing — is read and
-//! hashed exactly as before.
+//! hashed.
 //!
 //! ## The racy-mtime rule
 //!

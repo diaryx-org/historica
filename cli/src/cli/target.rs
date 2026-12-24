@@ -319,10 +319,10 @@ pub fn file_by_name(store: &Store, spelling: &str) -> Result<FileId, Failure> {
 
 /// The revisions a command is taken against.
 ///
-/// Decision 0015 moves this out of `record` so that `status` resolves its
-/// position by exactly the rule the record it is previewing will use. The rule
-/// is subtler than it looks: the head is derived only where it is needed, so
-/// `--onto` alone means that revision, `--merge` alone means that revision
+/// `record` and `status` share this (decision 0015), so that `status` resolves
+/// its position by exactly the rule the record it is previewing will use. The
+/// rule is subtler than it looks: the head is derived only where it is needed,
+/// so `--onto` alone means that revision, `--merge` alone means that revision
 /// *and* the head, and the two together mean what was named and nothing else.
 pub fn parents(
     store: &Store,

@@ -6,13 +6,13 @@
 //! in, and hands the block to `fig` to read, with the prose on either side of
 //! it as the body.
 //!
-//! Finding the block was fig's own job until fig 6 took embedding out of fig
-//! (fig's `docs/migrating-to-6.md`, "Embedding has left fig"); its successor,
-//! twig's `twig::meta`, reads Markdown frontmatter and endmatter and nothing
-//! else. So the rules here are fig 5's `Embed::detect` and `Embed::extract`,
-//! kept as they were, so that every document that read as a remark before
-//! still does: the archetypes on the first line, then a trailing
-//! ```` ```endmatter ```` block, then an HTML data island anywhere in the page.
+//! Neither library this could ask finds the block: fig reads a value and
+//! leaves embedding to others, and twig's `twig::meta` reads Markdown
+//! frontmatter and endmatter and nothing else. The rules here are those of fig
+//! 5's `Embed::detect` and `Embed::extract`, so that every document written to
+//! them reads as a remark: the archetypes on the first line, then a trailing
+//! ```` ```endmatter ```` block, then an HTML data island anywhere in the
+//! page.
 //!
 //! Which format a store's documents use is not this crate's to decide, so
 //! nothing here names one: [`split`] reads whichever it finds. What it will
@@ -45,8 +45,8 @@ pub fn split(text: &str) -> Result<Option<(fig::Value, String)>> {
         Inner::Yaml => fig_yaml::format()?,
         Inner::Json => fig_json::format()?,
         Inner::Toml => fig_toml::format()?,
-        // fig's authoring dialect is recognised, as it always was, and not
-        // read: this crate does not link the language.
+        // fig's authoring dialect is recognised and not read: this crate does
+        // not link the language.
         Inner::Figl => return Err(fig::Error::UnsupportedFormat.into()),
     };
     let meta = fig::Document::parse(text[block.content.clone()].as_bytes(), format)?;
@@ -91,8 +91,8 @@ struct Block {
 
 const BOM: &str = "\u{feff}";
 
-/// The first block in `text`, as fig 5 found it: a block opening on the
-/// first line (after a byte-order mark), else a trailing ```` ```endmatter ````
+/// The first block in `text`, by fig 5's rules: a block opening on the first
+/// line (after a byte-order mark), else a trailing ```` ```endmatter ````
 /// block, else an HTML `<script>` or `<code>` island on a line of its own.
 /// `None` for no open, or for an open with no close after it.
 fn locate(text: &str) -> Option<Block> {

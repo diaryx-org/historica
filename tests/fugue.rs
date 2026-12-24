@@ -4,9 +4,8 @@
 //! Kleppmann, *The Art of the Fugue: Minimizing Interleaving in Collaborative
 //! Text Editing*, arXiv:2305.00583). `tests/conformance.rs` holds two
 //! implementations of that rule to each other, which is a strong check on the
-//! two agreeing and no check at all on either matching the paper — the defect
-//! recorded in 0007 was exactly a specification line both had transcribed the
-//! same wrong way.
+//! two agreeing and no check at all on either matching the paper — a
+//! specification line both transcribe the same wrong way passes it.
 //!
 //! These are the other kind of test: executions taken from the paper, with the
 //! answer the paper states. Nothing here consults `historica`'s reading of

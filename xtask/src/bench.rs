@@ -23,8 +23,8 @@
 //! capture — every file a payload, into a store that holds nothing — and a
 //! capture of one edit to every file. Those are the two shapes a record
 //! takes, and the first is the one a person waits through on the day they
-//! start; decision 0075 is what made it worth a number. `files=2000
-//! revisions=1 lines=3` is the shape that task was measured against.
+//! start; decision 0075 is about its cost. `files=2000 revisions=1 lines=3` is
+//! the shape to measure it with.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -40,13 +40,12 @@ struct Shape {
     runs: usize,
     /// How many files each round edits, `None` for every one of them.
     ///
-    /// Every file every round is the shape the reading commands were first
-    /// measured against, and it never makes a walk go past the head: every
-    /// file was edited there. A few files a round, recorded with the paths
-    /// named, is a writer that records every few seconds, and there a file
-    /// untouched since the import is found only by walking every revision
-    /// back to it — the shape *The state at a revision without the walk* is
-    /// about.
+    /// Every file every round is the default, and it never makes a walk go
+    /// past the head: every file was edited there. A few files a round,
+    /// recorded with the paths named, is a writer that records every few
+    /// seconds, and there a file untouched since the import is found only by
+    /// walking every revision back to it — the shape *The state at a revision
+    /// without the walk* is about.
     edits: Option<usize>,
 }
 

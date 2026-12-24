@@ -3,7 +3,7 @@
 //! Decision 0042. Copying a store is already transport, and there is no
 //! directory on disk whose bytes are *the thing a stranger should have*: the
 //! folder holds unrecorded edits and every file a `skip` rule exists to keep
-//! private, and `history/` alone holds bookmarks, rules, and a cache that are
+//! private, and `history/` alone holds private bookmarks and rules that are
 //! nobody's but the exporter's. So the sending half is not a protocol. It is
 //! a command that **builds that directory**, and then any pipe carries it.
 //!
@@ -26,20 +26,18 @@
 //! `format.txt` are written fresh, because decision 0021 promises the copy
 //! explains itself to whoever opens it.
 //!
-//! Every **shared** rule travels, which is decision 0051 superseding the half
-//! of 0042 that called rules the exporter's. A copy that quietly dropped
-//! `skip target/` is one whose first `record` offers to record the recipient's
-//! build output — the failure 0011 wrote rules to prevent, arriving because
-//! the rules did not. A `private` rule stays behind, and the copy is told how
-//! many did.
+//! Every **shared** rule travels (decision 0051). A copy that quietly dropped
+//! `skip target/` is one whose first `record` offers to record the
+//! recipient's build output — the failure 0011 wrote rules to prevent,
+//! arriving because the rules did not. A `private` rule stays behind, and the
+//! copy is told how many did.
 //!
-//! Every **shared** bookmark travels too, if the copy holds what it points at,
-//! which is decision 0062 superseding the other half of 0042's sentence on
-//! 0051's argument: an export is a replica and `receive` is its pull, so a
-//! name withheld from a copy comes straight back the moment the copy meets its
-//! origin, and an exclusion that binds only where it is useless is a gap. What
-//! stays behind is what 0042 was right about — `fix-acme-layoffs` states in its
-//! own filename the fact `private clients/acme-layoffs/` exists to withhold.
+//! Every **shared** bookmark travels too, if the copy holds what it points at
+//! (decision 0062): an export is a replica and `receive` is its pull, so a
+//! name withheld from a copy comes straight back the moment the copy meets
+//! its origin, and an exclusion that binds only where it is useless is a gap.
+//! What stays behind is a private one — `fix-acme-layoffs` states in its own
+//! filename the fact `private clients/acme-layoffs/` exists to withhold.
 //!
 //! The second test is `check`'s own, and the rule it enforces is that **an
 //! export never manufactures a finding the origin did not have**: a bookmark
@@ -70,8 +68,8 @@
 //! revision need not be present locally: the successor carries the evidence";
 //! `check` has no finding for the missing predecessor, because there is
 //! nothing to find; and head discovery — heads by parent edge, less whatever
-//! anything supersedes — reads a dangling edge exactly as it reads a delivered
-//! one. `tests/export.rs` pins all three.
+//! anything supersedes — reads a dangling edge exactly as it reads a
+//! delivered one. `cli/tests/export.rs` pins all three.
 //!
 //! # Exporting onto a copy this store already made
 //!
@@ -79,9 +77,9 @@
 //! and re-copying a whole store on every publish is not a thing anybody does
 //! on a timer — so a destination that already holds a copy of *this* store is
 //! updated in place rather than refused. The set is unchanged: the target's
-//! ancestry, closed, exactly as [`Store::export_plan`] states it. What is new
-//! is that the copy is **diffed** against that set, so every file has three
-//! outcomes rather than one — write it, leave it, or withdraw it.
+//! ancestry, closed, exactly as [`Store::export_plan`] states it. What an
+//! update adds is that the copy is **diffed** against that set, so every file
+//! has three outcomes rather than one — write it, leave it, or withdraw it.
 //!
 //! Withdrawal is the point rather than a tidy-up. A `forget` at the origin
 //! has to destroy bytes in the published copy or the redaction is defeated by
@@ -98,7 +96,7 @@
 //! understates what is reachable, which is `receive`'s rule and 0048's, and
 //! the next run finishes the job.
 //!
-//! Two of 0052's sentences needed a clause the decision leaves implicit, and
+//! Two of 0052's sentences need a clause the decision leaves implicit, and
 //! both are argued where the code is. The refusal over a revision the origin
 //! lacks asks whether the origin *names* it too, or a `prune` — which leaves
 //! the successor's `supersedes` line pointing at what it deleted — would
@@ -110,21 +108,20 @@
 //!
 //! Two things the copy holds are not the exporter's to touch. A `cache/`,
 //! which a copy made before decision 0078 may hold, is neither written nor
-//! removed here, which is 0042 unchanged — opening the copy removes it, as
-//! opening any store does. Nor is a reserved
-//! travelling directory: decision 0054 makes the update add-only there,
-//! because `travels-and-unions` is a class whose whole justification is that a
-//! name historica cannot read needs no merge rule — and deleting such a file
-//! on the strength of its absence somewhere else is a judgement about a
-//! grammar 0046 refused historica.
+//! removed here (0042) — opening the copy removes it, as opening any store
+//! does. Nor is a reserved travelling directory: decision 0054 makes the
+//! update add-only there, because `travels-and-unions` is a class whose whole
+//! justification is that a name historica cannot read needs no merge rule —
+//! and deleting such a file on the strength of its absence somewhere else is
+//! a judgement about a grammar 0046 refused historica.
 //!
-//! `names/` is neither of those any more. Decision 0062 makes the copy's
-//! bookmarks the origin's output, on the footing 0051's rules already have: one
-//! the origin deleted, made `private`, or moved off the copy's own history is
-//! withdrawn, and one that moved within it is rewritten. It is not a merge,
-//! because a published copy is not a replica holding an opinion — `receive` is
-//! where two stores reconcile, and `fetch` is where a reader of the copy takes
-//! only what it lacks.
+//! `names/` is neither of those. Decision 0062 makes the copy's bookmarks the
+//! origin's output, on the footing 0051's rules already have: one the origin
+//! deleted, made `private`, or moved off the copy's own history is withdrawn,
+//! and one that moved within it is rewritten. It is not a merge, because a
+//! published copy is not a replica holding an opinion — `receive` is where
+//! two stores reconcile, and `fetch` is where a reader of the copy takes only
+//! what it lacks.
 //!
 //! [`History::superseded`]: crate::core::History::superseded
 
@@ -314,7 +311,7 @@ impl ExportPlan {
     /// Whether the destination already holds a copy this export will update.
     ///
     /// Decision 0052: false is a fresh repository written into an empty
-    /// directory, which is what an export was before.
+    /// directory.
     pub fn updating(&self) -> bool {
         self.updating
     }
@@ -409,7 +406,7 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
 
         // Parent edges, and only parent edges. A `supersedes` line naming a
         // revision outside the closure is left dangling on purpose: see the
-        // module documentation, and `tests/export.rs`.
+        // module documentation, and `cli/tests/export.rs`.
         let reachable = self.reachable(target)?;
         // Everything those revisions name, followed through decision 0032's
         // `keep` lines: a resolution is not self-contained prose, and the
@@ -608,12 +605,12 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
 
     /// The copy at `directory`, or nothing where a fresh export belongs there.
     ///
-    /// Decision 0052 narrows the old refusal rather than removing it: a
-    /// destination holding a store that is related (0029) and passes `check`
-    /// is a copy to update, and unrelated, broken, or simply not a store still
-    /// refuses. A copy holding a revision this store neither holds nor names
-    /// refuses too, naming `receive` — somebody recorded in the published
-    /// copy, and export assembles rather than merges.
+    /// Decision 0052: a destination holding a store that is related (0029)
+    /// and passes `check` is a copy to update, and one that is unrelated,
+    /// broken, or simply not a store is refused. A copy holding a revision
+    /// this store neither holds nor names refuses too, naming `receive` —
+    /// somebody recorded in the published copy, and export assembles rather
+    /// than merges.
     fn copy_at<'a, G: Filesystem>(
         &self,
         files: &'a G,
@@ -864,11 +861,11 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         // meets decision 0030 here and the meeting needs saying: a `forget` or
         // a withdrawal at the origin takes with it the record of what the
         // copy's folder holds, so 0030's overwrite rule — asked afterwards, as
-        // it would be — calls the exporter's own last output "work nothing has
-        // recorded" and refuses to replace it. Asked beforehand it answers the
-        // question that was actually meant: has anybody touched this folder
-        // since the export wrote it. Nobody has, and it is the export's to
-        // rewrite; somebody has, and 0030 refuses exactly as it always did.
+        // it would be — calls the exporter's own last output "work nothing
+        // has recorded" and refuses to replace it. Asked beforehand it
+        // answers the question that is actually meant: has anybody touched
+        // this folder since the export wrote it. Nobody has, and it is the
+        // export's to rewrite; somebody has, and 0030 refuses.
         //
         // Only where something is being taken away, because that is the only
         // case where the two rules disagree — and it is the run that is
@@ -1012,11 +1009,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         // The folder half is `update`'s, materialised out of the copy's own
         // history — which is the first thing that proves the copy can produce
         // it — and written through the destination filesystem. Decision 0030
-        // catches a non-empty folder up, which is the whole of what is new
-        // here; what the call site loses is the assumption that the folder was
-        // empty, and it happens before the withdrawals because 0030's
-        // overwrite rule reads the very revisions they remove. A copy of the
-        // history alone has no folder to catch up.
+        // catches a non-empty folder up, and it happens before the
+        // withdrawals because 0030's overwrite rule reads the very revisions
+        // they remove. A copy of the history alone has no folder to catch up.
         let mut laid_out = Default::default();
         if folder {
             let working = Working::read_on(copy.filesystem(), directory, copy.skipped())

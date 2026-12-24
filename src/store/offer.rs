@@ -1,13 +1,13 @@
 //! `offer`: the listing a directory has no way to give.
 //!
-//! Decision 0048, as decision 0052 amends it. Every other way a store travels
-//! hands the reader a directory it can walk — `cp -r`, rsync, a mounted disk,
-//! an archive somebody unpacked — and every one of decision 0029's rules is
-//! written against a source that can be listed. A URL cannot be listed. There
-//! is no `entries()` over HTTP, no listing a static file server is obliged to
+//! Decisions 0048 and 0052. Every other way a store travels hands the reader
+//! a directory it can walk — `cp -r`, rsync, a mounted disk, an archive
+//! somebody unpacked — and every one of decision 0029's rules is written
+//! against a source that can be listed. A URL cannot be listed. There is no
+//! `entries()` over HTTP, no listing a static file server is obliged to
 //! serve, and no guessing at the answer: decision 0003 made filenames
-//! presentation, 0019 made the readable names the default and 0041 put a month
-//! directory in front of them, so where a document sits is a thing the
+//! presentation, 0019 made the readable names the default and 0041 put a
+//! month directory in front of them, so where a document sits is a thing the
 //! publisher chose and `arrange` exists to change.
 //!
 //! So what is missing at the far end of a URL is not a set difference — a
@@ -45,8 +45,7 @@
 //! The header carries a number, unlike a document's preamble (decision 0047).
 //! A document is permanent and a store's grammar is a promise; an offer is
 //! neither. It is refetchable, and a reader that meets a spelling it does not
-//! know discards it whole and falls back to fetching the archive, which never
-//! stopped working.
+//! know discards it whole and falls back to fetching the archive.
 //!
 //! The heads answer *relatedness* and nothing else. Decision 0052 is explicit
 //! that they are not a currency check: a forgetting document changes the set
@@ -58,10 +57,10 @@
 //!
 //! # The kinds
 //!
-//! Decision 0048 named three, which is what `receive` already sorts the world
-//! into: `revision`, `operation` and `payload`. Decision 0056 adds the two
-//! that decisions 0051 and 0053 put into the transferable set after it, and
-//! the parting line between them is what historica can read:
+//! Decision 0048 names three, which is what `receive` sorts the world into:
+//! `revision`, `operation` and `payload`. Decision 0062 adds `name`, for a
+//! bookmark. Decision 0056 adds two more, and the parting line between them
+//! is what historica can read:
 //!
 //! - **`rule`** is a file of `skipped/`. Historica owns that grammar, answers
 //!   for it in `check`, and can therefore say which rules travel — so the
@@ -97,14 +96,13 @@
 //!
 //! `historica.txt` and `format.txt` are neither listed nor fetched: a fetcher
 //! has a store already, with its own, and a store that did not would have
-//! nothing to fetch into. `cache/` is not listed, on decision 0042's answer
-//! unchanged: a cache is nobody's, and the directory is not walked, so a store
-//! that has one costs a listing nothing. `names/` is listed, which is decision
-//! 0062 superseding the other half of that sentence — otherwise a stranger who
-//! copies a published export would get bookmarks and a stranger who fetches
-//! from it would not, and the manifest is what a static host offers *of an
-//! export*. Every bookmark that travels is named; a private one is not, for
-//! the reason a private rule is not.
+//! nothing to fetch into. `cache/` is not listed (decision 0042): a cache is
+//! nobody's, and the directory is not walked, so a store that has one costs a
+//! listing nothing. `names/` is listed (decision 0062) — otherwise a stranger
+//! who copies a published export would get bookmarks and a stranger who
+//! fetches from it would not, and the manifest is what a static host offers
+//! *of an export*. Every bookmark that travels is named; a private one is
+//! not, for the reason a private rule is not.
 //!
 //! # What it costs, and what it does not write
 //!
@@ -116,13 +114,10 @@
 //! set of bytes to one path; the pass that *builds* it does not, and this
 //! takes the pass, because a listing names every file at the path it is at.
 //!
-//! `revisions/` has no catalogue, and decision 0048 left the choice between
-//! giving it one and walking it as a measurement rather than a design. It is
-//! walked. A revision document is a few hundred bytes and there is one per
-//! revision rather than one per file per revision, so the directory is the
-//! small half of the store by construction — the store reads all of it at
-//! `open` already, and what `open` does not keep is *where* each one is, which
-//! is one walk away. A second index in the cache would buy back the hashing of
+//! `revisions/` has no catalogue: it is walked and hashed. A revision
+//! document is a few hundred bytes and there is one per revision rather than
+//! one per file per revision, so the directory is the small half of the store
+//! by construction. A second index in the cache would buy back the hashing of
 //! the cheapest files in the store and cost a second thing that can be stale.
 //!
 //! One claim here is believed rather than read, and it is the catalogue's:
@@ -157,8 +152,8 @@
 //!
 //! That is the one place this module writes, and it writes beside the copy
 //! rather than into it: the tip and the pages are the publisher's, as a
-//! redirected listing always was, and the previous tip is what the next
-//! publish reads to learn what it listed last.
+//! redirected listing is, and the previous tip is what the next publish reads
+//! to learn what it listed last.
 //!
 //! [`Travel::TravelsAndUnions`]: super::Travel::TravelsAndUnions
 
@@ -187,8 +182,8 @@ pub const OFFER_HEADER: &str = "historica-offer-1";
 /// What sort of file one line of a manifest names.
 ///
 /// Decision 0048 named the first three and decision 0056 the last two. Not
-/// exhaustive, because the set has grown once and a reader is expected to
-/// discard a line it cannot classify rather than to refuse the manifest.
+/// exhaustive, because the set may grow and a reader is expected to discard a
+/// line it cannot classify rather than to refuse the manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum OfferKind {
@@ -350,13 +345,12 @@ impl Offer {
     ///
     /// Two kinds of strictness, and the parting between them is decision
     /// 0056's. **An unknown kind is a discarded line**, because the set of
-    /// kinds has grown once and may grow again, and a file nobody here could
-    /// classify is a file this fetcher does not take — which is the
-    /// recoverable way to be wrong about it. **An unknown header spelling is a
-    /// refused manifest**, because the number is what the grammar changes
-    /// under, and a reader that met one and carried on would be guessing at a
-    /// format somebody deliberately renumbered. What such a reader does
-    /// instead is what has always worked: fetch the archive.
+    /// kinds may grow, and a file nobody here could classify is a file this
+    /// fetcher does not take — which is the recoverable way to be wrong about
+    /// it. **An unknown header spelling is a refused manifest**, because the
+    /// number is what the grammar changes under, and a reader that met one
+    /// and carried on would be guessing at a format somebody deliberately
+    /// renumbered. What such a reader does instead is fetch the archive.
     ///
     /// Everything else is refused where a document is refused. A line with
     /// fewer than four fields, a digest that is not one, or a `head` line
@@ -572,8 +566,8 @@ const MOST_PAGES: usize = 16;
 /// A manifest as a fetcher finds it at the URL it was given.
 ///
 /// Decision 0080 adds the second shape. A whole listing is what `historica
-/// offer` prints and what every publisher wrote before; a paged manifest is
-/// what `historica offer --into` keeps, and names the pages a fetcher reads.
+/// offer` prints; a paged manifest is what `historica offer --into` keeps,
+/// and names the pages a fetcher reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Manifest {
@@ -857,11 +851,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
             }
         }
 
-        // Walked and hashed, which is the measurement decision 0048 deferred:
-        // these are the small files, the store reads all of them at `open`
-        // regardless, and the only thing `open` does not keep is where each one
-        // sits. Decision 0043 takes the digest in pieces, so nothing here is
-        // held whole to be hashed.
+        // Walked and hashed, since these are the small files. Decision 0043
+        // takes the digest in pieces, so nothing here is held whole to be
+        // hashed.
         let mut revisions: Vec<Offered> = Vec::new();
         for path in files_claiming(&self.files, &self.root, REVISIONS_DIR, &REVISION_SUFFIXES)? {
             let Some(label) = label_of(&self.root, &path) else {

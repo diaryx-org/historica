@@ -1129,10 +1129,10 @@ mod tests {
         assert_eq!(Motivation::parse("assessing"), Some(Motivation::Assessing));
     }
 
-    /// The property that decided the serialisation. `prefix` ends in a space
-    /// and `suffix` begins with one, and an anchor whose context lost its
-    /// edge whitespace stops matching — silently, in the one piece of
-    /// machinery whose whole job is surviving an edit.
+    /// The property the serialisation is chosen for. `prefix` ends in a space
+    /// and `suffix` begins with one, and an anchor whose context lost its edge
+    /// whitespace stops matching — silently, in the one piece of machinery
+    /// whose whole job is surviving an edit.
     #[test]
     fn a_selectors_edge_whitespace_and_newlines_survive_the_document() {
         let text = "That winter we had no idea the lake would freeze and Dad laughed";

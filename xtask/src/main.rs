@@ -180,8 +180,8 @@ fn main() -> ExitCode {
         ["bare"] => bare(&sh),
         ["wasi"] => wasi(&sh),
         ["proofs"] => proofs::proofs(&sh),
-        // These moved to ship rather than being retired, and a muscle-memory
-        // `cargo xtask ci` or `cargo xtask release` should say where they went.
+        // These are ship's, and a `cargo xtask ci` or `cargo xtask release`
+        // typed from habit should say what to type instead.
         [
             command @ ("ci" | "ci-matrix" | "fmt" | "clippy" | "doc" | "msrv"),
             ..,
@@ -274,15 +274,14 @@ fn usage() -> String {
 // The workspace
 // ---------------------------------------------------------------------------
 //
-// This came across from `release.rs` when releasing left xtask. Its only
-// remaining caller is a CI test: a member asking for a version of
-// `historica` that is not the one beside it would publish against the wrong
-// library, and nothing else catches that.
+// Its only caller is a CI test: a member asking for a version of `historica`
+// that is not the one beside it would publish against the wrong library, and
+// nothing else catches that.
 
 #[cfg(test)]
 /// The version `historica = { version = "…", … }` asks for, from the line that
-/// asks for it — and `None` from every other line. Shared with the test in
-/// `main.rs` that checks the committed manifests agree.
+/// asks for it — and `None` from every other line. For the test below that
+/// checks the committed manifests agree.
 fn requirement(line: &str) -> Option<&str> {
     line.trim_start()
         .strip_prefix("historica = {")?
@@ -363,9 +362,8 @@ impl Sh {
         }
     }
 
-    /// Read a workspace file, by its path from the root. Test-only since
-    /// releasing moved out: the tests read the manifests, and no job touches a
-    /// file directly.
+    /// Read a workspace file, by its path from the root. Test-only: the tests
+    /// read the manifests, and no job touches a file directly.
     #[cfg(test)]
     fn read(&self, path: &str) -> Result<String> {
         let path = self.root.join(path);
@@ -375,10 +373,8 @@ impl Sh {
 
     /// Every `.rs` file of the library, which is every `.rs` file under `src/`.
     ///
-    /// It was not always: the command-line front end lived at `src/cli/` and
-    /// `src/main.rs` and had to be filtered back out, because a CLI is
-    /// `std::fs` on purpose. It is the `historica-cli` package now, so the
-    /// directory this walks holds nothing the `bare` job should excuse.
+    /// The command-line front end is `std::fs` on purpose, and is a package of
+    /// its own, so none of it is here for the `bare` job to excuse.
     fn library_sources(&self) -> Result<Vec<String>> {
         fn walk(directory: &Path, into: &mut Vec<String>) -> Result<()> {
             let entries = std::fs::read_dir(directory)
@@ -412,14 +408,13 @@ mod tests {
     /// `remark`, `view`) depend on it by version as well as by path, because that is
     /// what publishing needs, and each is a literal in its own manifest.
     ///
-    /// The two are compared in full rather than by major, which is what this
-    /// once did. By major it cannot catch the case that actually bites: a
-    /// pre-release. `"1.0"` is a caret requirement, a caret requirement does not
-    /// match `1.0.0-rc.1`, and the majors agree the whole time — so `cargo
-    /// publish -p historica-cli` would go asking crates.io for a `1.0.x` that
-    /// the pre-release deliberately is not. Comparing the whole string costs
-    /// nothing and fails on the commit that introduces the drift rather than at
-    /// the publish.
+    /// The two are compared in full rather than by major. By major it could
+    /// not catch the case that actually bites: a pre-release. `"1.0"` is a
+    /// caret requirement, a caret requirement does not match `1.0.0-rc.1`, and
+    /// the majors agree the whole time — so `cargo publish -p historica-cli`
+    /// would go asking crates.io for a `1.0.x` that the pre-release
+    /// deliberately is not. Comparing the whole string costs nothing and fails
+    /// on the commit that introduces the drift rather than at the publish.
     #[test]
     fn historica_requirement_tracks_the_workspace() {
         let sh = Sh::new();

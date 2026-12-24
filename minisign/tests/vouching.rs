@@ -107,8 +107,8 @@ fn signature_of(store: &Store, claim: &Claim) -> PathBuf {
     layout::signature_file(store.root(), &filed(store, claim))
 }
 
-/// Every file under a directory, at any depth — which is what a claims
-/// directory needs now that decision 0041's month sits inside it.
+/// Every file under a directory, at any depth, since decision 0041's month
+/// sits inside a claims directory.
 fn under(directory: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(directory) else {
@@ -273,9 +273,8 @@ fn a_claim_edited_under_its_own_name_is_an_error() {
     believe(&store, &key);
     let claim = vouch(&store, head(&store), "author", &secret);
 
-    // Edit the claim where it lies. Decision 0003 took the digest out of the
-    // name, so the name is no longer what catches this — the signature is, and
-    // it is the thing that was always doing the catching.
+    // Edit the claim where it lies. Its name states no digest (decision 0003),
+    // so the signature is what catches this.
     let path = file_of(&store, &claim);
     let text = fs::read_to_string(&path).expect("the claim");
     fs::write(&path, text.replace("role author", "role release")).expect("it damaged");
@@ -298,8 +297,8 @@ fn a_claim_edited_under_its_own_name_is_an_error() {
     );
 }
 
-/// The store this crate wrote before decision 0003, which must keep verifying
-/// exactly as it did — including the one thing its names could be wrong about.
+/// A store written before decision 0003 keeps verifying, and the one thing its
+/// names can be wrong about is an error.
 #[test]
 fn a_digest_name_that_lies_is_still_an_error() {
     let directory = scratch("false-digest");
@@ -328,8 +327,8 @@ fn a_digest_name_that_lies_is_still_an_error() {
     assert_eq!(report.vouched().len(), 0);
 }
 
-/// A store written before decision 0003 verifies unchanged, and every claim in
-/// it counts for exactly what it counted for.
+/// A store written before decision 0003 verifies, and every claim in it counts
+/// in full.
 #[test]
 fn a_claim_under_a_true_digest_name_still_counts() {
     let directory = scratch("legacy");
@@ -1105,10 +1104,8 @@ fn a_claim_1_with_a_bad_signature_is_refused() {
     assert!(!report.vouches_for_file(&file, &content_of("forged\n")));
 }
 
-/// Decision 0004 changes nothing a store already holds: a whole-revision
-/// claim is still written as the same five lines of `claim-0`, so it is the
-/// same file it would have been before, and a reader that predates 0004 reads
-/// it.
+/// A whole-revision claim is written as the five lines of `claim-0`, so a
+/// reader that predates decision 0004 reads it.
 #[test]
 fn a_whole_revision_claim_is_still_written_as_claim_0() {
     let directory = scratch("still-claim-0");

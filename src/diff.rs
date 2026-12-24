@@ -233,8 +233,8 @@ pub fn resolve(
         // that it stands in for something: decision 0014's `forgets` is
         // written by `forget` and by nothing else.
         forgets: None,
-        // Decision 0031, which 0032 is what landed first for: the digest a
-        // hand-assembled resolution is checked against.
+        // Decision 0031: the digest a hand-assembled resolution is checked
+        // against.
         result: Some(digest(after.text().as_bytes())),
         pieces,
     }
@@ -524,7 +524,8 @@ mod tests {
 
     #[test]
     fn a_replacement_is_anchored_at_the_removed_runs_start() {
-        // Decision 0009 settling what 0007 spelled two ways.
+        // Decision 0009: a replacement has one spelling, the insert at the
+        // start of the removed run.
         assert_eq!(
             text("a\nb\nc\n", "a\nB\nc\n"),
             format!(
@@ -588,7 +589,7 @@ mod tests {
             )
         );
         // Appending past an unterminated last line rewrites it, which is what
-        // replay demands and what decision 0007's third question asked about.
+        // replay demands.
         assert_eq!(
             text("one\ntwo", "one\ntwo\nthree\n"),
             format!(

@@ -1,10 +1,10 @@
 //! `fetch`: taking what is missing from a directory nothing can list.
 //!
-//! Decision 0048's other half. [`offer`](super::offer) writes the listing a URL
-//! cannot give; this reads one and takes the difference. Everything between
-//! those two sentences was already settled in 0003: every file under a store is
-//! immutable and named by the digest of its bytes, so a reader that has been
-//! handed a listing can ask for exactly the ones it lacks, hash each on
+//! Decision 0048's other half. [`offer`](super::offer) writes the listing a
+//! URL cannot give; this reads one and takes the difference. Everything
+//! between those two sentences is settled by 0003: every file under a store
+//! is immutable and named by the digest of its bytes, so a reader that has
+//! been handed a listing can ask for exactly the ones it lacks, hash each on
 //! arrival, and stop. No session, no negotiation, no state at either end, and
 //! nothing on the server but files.
 //!
@@ -90,8 +90,8 @@
 //! history and every text payload and leaves every payload that only `bytes`
 //! headers name, which is every file historica never has to read to do its
 //! work. To know which those are, the revision documents are asked for before
-//! any payload and still written last, so the order that makes an interruption
-//! safe is the order things reach the disk in, as it always was.
+//! any payload and still written last, so the order that makes an
+//! interruption safe is the order things reach the disk in.
 //!
 //! What was left is remembered beside the pages it was listed in, by digest
 //! and address, because a later fetch reads only the pages after those and
@@ -101,7 +101,7 @@
 //! digest the whole listing does not name any more; one it names and the
 //! source will not serve there either is still left, and still remembered.
 //! Neither takes bytes something here forgets. Deleting the memory costs
-//! reading every page, as it always did.
+//! reading every page.
 //!
 //! # The two kinds nothing here reads
 //!
@@ -121,20 +121,20 @@
 //! not written, so a manifest cannot talk a store into filling a directory it
 //! does not know.
 //!
-//! 0056 deferred whether that decline should be said out loud. It should, and
-//! decision 0057 settles it: an **observation**, counted per directory in
-//! [`Fetched::declined`] and printed. Not an error, because there is nothing
-//! wrong — the publisher and the recipient simply run tools of different ages,
-//! which is the case decision 0053 built the registry for. And not silence,
-//! because the recipient is the only party who can install the tool that would
-//! read those files, and they cannot go looking for what nobody mentioned.
+//! That decline is said out loud (decision 0057): an **observation**, counted
+//! per directory in [`Fetched::declined`] and printed. Not an error, because
+//! there is nothing wrong — the publisher and the recipient simply run tools
+//! of different ages, which is the case decision 0053 built the registry for.
+//! And not silence, because the recipient is the only party who can install
+//! the tool that would read those files, and they cannot go looking for what
+//! nobody mentioned.
 //!
 //! # What is not touched
 //!
 //! **The folder.** A fetch adds history and stops; `update` is the folder's
-//! catch-up as it has been since decision 0030. Two commands, because a fetch
-//! that moved a person's files under them is a different operation than the one
-//! they asked for.
+//! catch-up (decision 0030). Two commands, because a fetch that moved a
+//! person's files under them is a different operation than the one they asked
+//! for.
 //!
 //! **Divergence.** A fetch from a remote whose head is not this store's head is
 //! a fetch, not a refusal. Divergence is a thing this store holds and `merge`
@@ -1564,12 +1564,12 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
                 fetched.destroyed += self.comply_with_forgetting(&plan.destroys)?;
             }
             // Decision 0067: a payload goes from the transport into the store's
-            // own file without ever being one buffer, so fetching a repository
-            // of photographs costs a piece at a time. The check that made the
-            // whole-body path safe is unchanged and is what makes the streamed
-            // one safe: the digest is taken as the pieces pass, and a total
-            // that is not what the manifest offered refuses at the last piece,
-            // which leaves nothing written.
+            // own file without ever being one buffer, so fetching a
+            // repository of photographs costs a piece at a time. What makes
+            // the streamed path safe is what makes the whole-body one safe:
+            // the digest is taken as the pieces pass, and a total that is not
+            // what the manifest offered refuses at the last piece, which
+            // leaves nothing written.
             if kind == OfferKind::Payload {
                 if self.fetch_payload(source, entry, fetched)? {
                     fetched.payloads += 1;
@@ -1732,12 +1732,8 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
     /// caller answers by reading the manifest again.
     ///
     /// The digest is taken over the pieces as they pass and checked before
-    /// anything lands, so the two things the whole-body path promised are both
-    /// kept: a source that offered one digest and served another is
-    /// [`FetchError::Tampered`], and nothing it served is on disk. What is
-    /// given up is nothing, because the whole body was never trusted either —
-    /// it was hashed after being buffered, and this hashes it instead of
-    /// buffering it.
+    /// anything lands, so a source that offered one digest and served another
+    /// is [`FetchError::Tampered`], and nothing it served is on disk.
     fn fetch_payload<S: Source + ?Sized>(
         &mut self,
         source: &S,
@@ -1907,18 +1903,17 @@ fn filed_under(path: &str) -> Option<&str> {
 /// Decision 0062: every other kind's path is an address and this one's is a
 /// name, because a bookmark's filename is its identity. So the reading is a
 /// parse of the path rather than a place to put bytes, and a path that is not
-/// one bookmark file directly under `names/` names no bookmark at all.
+/// a bookmark file under `names/` names no bookmark at all.
 fn named_by(path: &str) -> Option<&str> {
     let label = filed_under(path)?;
     let name = label.strip_prefix(&format!("{NAMES_DIR}/"))?;
     let name = name.strip_suffix(NAME_SUFFIX)?;
-    // Decision 0071: a name may have structure in it, so the refusal that
-    // used to be "no `/`" is now the grammar itself. It is doing the same work
-    // it was doing before and more of it: a manifest is a file written
-    // elsewhere, and `..` or a leading `/` in a name is that file choosing
-    // where in this store to put bytes. `set_bookmark` asks again when the
-    // bookmark is written, which is the guard rather than this; this is what
-    // keeps an unplaceable line out of the plan.
+    // Decision 0071: a name may have structure in it, so the refusal is the
+    // grammar itself: a manifest is a file written elsewhere, and `..` or a
+    // leading `/` in a name is that file choosing where in this store to put
+    // bytes. `set_bookmark` asks again when the bookmark is written, which is
+    // the guard rather than this; this is what keeps an unplaceable line out
+    // of the plan.
     check_name(name).ok()?;
     Some(name)
 }

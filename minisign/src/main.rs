@@ -1,11 +1,10 @@
 //! `historica-minisign`, the trust layer Historica's decision 0046 declined to
 //! build inside Historica.
 //!
-//! The whole program is four commands over files a person could write by hand:
-//! a claim is text, its signature is minisign's, and the policy saying whose
-//! word to take is a directory of text files. Nothing here reaches inside
-//! Historica — the library is asked which revisions exist and where the store
-//! is, and nothing else.
+//! The whole program is a few commands over files a person could write by
+//! hand: a claim is text, its signature is minisign's, and the policy saying
+//! whose word to take is a directory of text files. Nothing here reaches
+//! inside Historica: every command goes through the library's public API.
 
 mod cli;
 

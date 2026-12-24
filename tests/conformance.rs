@@ -20,8 +20,7 @@
 //! carrying a carriage return, and files that end without a terminator. The
 //! last of those is what lets the search reach the one file shape no single
 //! history can state — an item that is neither terminated nor last — which
-//! decision 0007 left open and `historica::merge` reports rather than
-//! resolves.
+//! `historica::merge` reports rather than resolves.
 //!
 //! Each round is drawn as a value before it runs, from a seed the environment
 //! may replace. That is what lets CI search somewhere new every run without
@@ -464,8 +463,7 @@ impl Rng {
 
 /// One line, the way a person's file actually holds one.
 ///
-/// Ordinary text most of the time. The other two are the shapes the first
-/// version of this generator could not produce: an empty line, and a line
+/// Ordinary text most of the time. The other two are an empty line, and a line
 /// whose text ends in a carriage return — a file written on the other kind of
 /// machine, whose `\r` decision 0007's item keeps rather than strips.
 fn line(rng: &mut Rng, verb: &str, salt: usize) -> String {
@@ -534,10 +532,10 @@ enum At {
 
 /// The shapes only concurrency can produce, counted while the suite runs.
 ///
-/// The generator was widened to reach them; counting says whether it still
-/// does. A later change to the generator that stops producing files ending
-/// without a terminator would leave every assertion below passing and quietly
-/// stop exercising the branch, which is the failure this catches.
+/// The generator is shaped to reach them; counting says whether it does. A
+/// change to the generator that stops producing files ending without a
+/// terminator would leave every assertion below passing and quietly stop
+/// exercising the branch, which is the failure this catches.
 #[derive(Debug, Clone, Copy, Default)]
 struct Reached {
     /// Merges reporting [`Contest::Terminator`].
@@ -721,7 +719,7 @@ impl Sim {
         }
     }
 
-    /// Record which of the widened generator's targets this merge reached.
+    /// Record which of the generator's targets this merge reached.
     fn note(&self, merged: &Merged) {
         let mut reached = self.reached.get();
         if merged
@@ -1085,8 +1083,8 @@ fn the_event_graph_replay_conforms_to_the_reference_crdt() {
         }
     }
 
-    // The generator is widened to reach these, and a suite that stops
-    // reaching them fails rather than passing quietly on a narrower search.
+    // The generator is shaped to reach these, and a suite that stops reaching
+    // them fails rather than passing quietly on a narrower search.
     assert!(
         reached.unterminated_not_last > 0,
         "no round produced a merged file whose unterminated item was not last \
@@ -1236,9 +1234,8 @@ fn a_terminator_two_concurrent_files_disagree_about_is_reported() {
     // The shape a chain cannot produce and `crate::replay` refuses a document
     // for producing: an item that is neither terminated nor last. One replica
     // takes the file's trailing newline away; the other, not having seen
-    // that, appends past the line it was on. Neither file is malformed and
-    // the merge of them holds an item that is, which is decision 0007's third
-    // open question arriving the only way it can.
+    // that, appends past the line it was on. Neither file is malformed and the
+    // merge of them holds an item that is, which is the only way one arises.
     //
     // Pinned here rather than left to the search above, so that the branch
     // stays covered whatever the generator is later tuned to.
@@ -1314,19 +1311,16 @@ fn the_reference_and_the_replay_agree_at_the_end_of_a_tombstoned_file() {
 
 #[test]
 fn a_keep_of_a_name_two_concurrent_revisions_share_lands_once_per_element() {
-    // Found by the search (seed 0x8cca01c9b8940881, round 95), and the shape
-    // that matters survives the shrink: two replicas concurrently insert an
-    // empty line, and the two operation documents come out byte-identical, so
-    // both elements are minted under one `(document, ordinal)` name — the
-    // coarseness `Element::reference` in `src/merge.rs` describes. The merge
-    // then keeps both empty lines, which the resolution can only spell as the
-    // same `keep` twice. The walk resolved every occurrence to the first
-    // element in view order; the reference resolved them to whichever node it
-    // had applied first, which is delivery order, not causal history. Each
-    // side dropped an element the author kept — different ones — so the two
-    // architectures read one file in two orders, and neither read the file
-    // the resolution assembles to by hand. Both now consume the next element
-    // still standing under the name, in view order.
+    // Two replicas concurrently insert an empty line, and the two operation
+    // documents come out byte-identical, so both elements are minted under one
+    // `(document, ordinal)` name — the coarseness `Element::reference` in
+    // `src/merge.rs` describes. The merge then keeps both empty lines, which
+    // the resolution can only spell as the same `keep` twice. Resolving every
+    // occurrence to one element, the first in view order or the first
+    // delivered, would drop an element the author kept, and the file read
+    // would not be the one the resolution assembles to by hand. So both
+    // architectures consume the next element still standing under the name, in
+    // view order.
     let plan = Plan {
         replicas: 2,
         blank: None,
