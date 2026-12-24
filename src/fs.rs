@@ -565,78 +565,8 @@ fn write_by_reading<F: Filesystem + ?Sized>(
     Ok(Guarded::Written)
 }
 
-/// A reference to a filesystem is a filesystem.
-impl<T: Filesystem + ?Sized> Filesystem for &T {
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        (**self).read(path)
-    }
-    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        (**self).write(path, bytes)
-    }
-    fn write_cache(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        (**self).write_cache(path, bytes)
-    }
-    fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        (**self).create_new(path, bytes)
-    }
-    fn create_directory(&self, path: &Path) -> io::Result<()> {
-        (**self).create_directory(path)
-    }
-    fn entries(&self, path: &Path) -> io::Result<Vec<Entry>> {
-        (**self).entries(path)
-    }
-    fn look(&self, path: &Path) -> io::Result<Option<Kind>> {
-        (**self).look(path)
-    }
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        (**self).rename(from, to)
-    }
-    fn remove_file(&self, path: &Path) -> io::Result<()> {
-        (**self).remove_file(path)
-    }
-    fn remove_directory(&self, path: &Path) -> io::Result<()> {
-        (**self).remove_directory(path)
-    }
-    fn write_if(&self, path: &Path, replaces: Option<&[u8]>, bytes: &[u8]) -> io::Result<Guarded> {
-        (**self).write_if(path, replaces, bytes)
-    }
-    fn executable(&self, path: &Path) -> io::Result<Option<bool>> {
-        (**self).executable(path)
-    }
-    fn set_executable(&self, path: &Path, executable: bool) -> io::Result<()> {
-        (**self).set_executable(path, executable)
-    }
-    fn link_target(&self, path: &Path) -> io::Result<Option<String>> {
-        (**self).link_target(path)
-    }
-    fn set_link(&self, path: &Path, target: &str) -> io::Result<()> {
-        (**self).set_link(path, target)
-    }
-    fn stamp(&self, path: &Path) -> io::Result<Option<Stamp>> {
-        (**self).stamp(path)
-    }
-    fn stamp_with_mode(&self, path: &Path) -> io::Result<(Option<Stamp>, Option<bool>)> {
-        (**self).stamp_with_mode(path)
-    }
-    fn digest_batch(&self, paths: &[&Path]) -> Option<Vec<io::Result<crate::core::RevisionId>>> {
-        (**self).digest_batch(paths)
-    }
-    fn read_in_pieces(&self, path: &Path, each: &mut dyn FnMut(&[u8])) -> io::Result<Option<()>> {
-        (**self).read_in_pieces(path, each)
-    }
-    fn write_in_pieces(
-        &self,
-        path: &Path,
-        feed: &mut dyn FnMut(&mut dyn io::Write) -> io::Result<()>,
-    ) -> io::Result<Option<()>> {
-        (**self).write_in_pieces(path, feed)
-    }
-    fn barrier(&self, path: &Path) -> io::Result<()> {
-        (**self).barrier(path)
-    }
-}
-
-/// Forward every method to whatever is inside the pointer.
+/// Forward every method to whatever is behind the pointer. `tests/forwarding.rs`
+/// fails where one is left to its default.
 ///
 /// This is what keeps dynamic dispatch a choice: `Arc<dyn Filesystem>` is
 /// itself a `Filesystem`, so `Store<Arc<dyn Filesystem>>` is the store that
@@ -737,6 +667,7 @@ macro_rules! forwarding {
     };
 }
 
+forwarding!(&T);
 forwarding!(std::sync::Arc<T>);
 forwarding!(std::rc::Rc<T>);
 forwarding!(Box<T>);

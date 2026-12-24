@@ -27,7 +27,7 @@
 //! 404. A 404 is ordinary here, and the answer to it is to read the manifest
 //! again and want what is still wanted.
 //!
-//! The error is opaque prose, unlike [`Filesystem`](crate::fs::Filesystem),
+//! The error is opaque prose, unlike [`Filesystem`],
 //! which trades in [`std::io::Error`] because it branches on two of its kinds.
 //! Nothing here branches on anything: the one distinction a fetch reasons about
 //! is absence, and absence is in the return type. So what is left is a sentence
@@ -59,7 +59,7 @@
 //!
 //! **Nothing enters unverified.** Every arriving file is hashed against the
 //! digest the manifest gave before it is written, and it is written through
-//! *this* store's own [`Filesystem`](crate::fs::Filesystem) under *this*
+//! *this* store's own [`Filesystem`] under *this*
 //! store's digest-derived names. A fetched path is an address, not a name
 //! (decision 0048): it is used to ask and then discarded, `arrange` gives the
 //! file a readable name here, and no two stores ever have to agree about a

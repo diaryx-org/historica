@@ -7,7 +7,7 @@
 //! that waited for the same revision close into it.
 //!
 //! `web/src/graph.ts` is the same layout, for the page that draws a graph
-//! without asking this library.
+//! without asking this library. Both are tested against `tests/lanes.json`.
 
 use std::collections::BTreeSet;
 
@@ -155,6 +155,31 @@ mod tests {
 
     fn edge(from: usize, to: usize, lane: usize) -> Edge {
         Edge { from, to, lane }
+    }
+
+    /// `web/test/graph.test.mjs` holds `web/src/graph.ts` to the same file.
+    #[test]
+    fn the_page_and_this_lay_a_graph_out_alike() {
+        #[derive(Deserialize)]
+        struct Row {
+            id: String,
+            parents: Vec<String>,
+        }
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            rows: Vec<Row>,
+            lanes: Lanes,
+        }
+        let cases: Vec<Case> = serde_json::from_str(include_str!("../tests/lanes.json")).unwrap();
+        assert!(!cases.is_empty());
+        for Case { name, rows, lanes } in cases {
+            let rows: Vec<(&str, &[String])> = rows
+                .iter()
+                .map(|row| (row.id.as_str(), row.parents.as_slice()))
+                .collect();
+            assert_eq!(Lanes::of(&rows), lanes, "{name}");
+        }
     }
 
     #[test]

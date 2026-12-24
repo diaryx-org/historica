@@ -13,6 +13,8 @@
 //! they can start, so its build time is paid several times over per push.
 
 mod bench;
+#[cfg(test)]
+mod comments;
 mod proofs;
 mod search;
 
@@ -453,6 +455,39 @@ mod tests {
                 ours, theirs,
                 "{manifest} asks for historica {ours} while the workspace is {theirs} — \
                  the crate would publish against a library that is not the one beside it",
+            );
+        }
+    }
+    /// The command line takes `jiff` and `similar` at the library's own
+    /// requirements, so that cargo builds one of each, and historica-minisign
+    /// takes the transport at the command line's exact pin.
+    #[test]
+    fn a_shared_dependency_is_asked_for_alike() {
+        let sh = Sh::new();
+        let asked = |manifest: &str, name: &str| {
+            sh.read(manifest)
+                .unwrap()
+                .lines()
+                .find_map(|line| {
+                    let value = line.strip_prefix(name)?.strip_prefix(" = ")?;
+                    let version = value
+                        .strip_prefix("{ version = ")
+                        .unwrap_or(value)
+                        .strip_prefix('"')?;
+                    Some(version.split('"').next()?.to_owned())
+                })
+                .unwrap_or_else(|| panic!("`{name}` in {manifest}"))
+        };
+        for (name, one, other) in [
+            ("jiff", "cli/Cargo.toml", "Cargo.toml"),
+            ("similar", "cli/Cargo.toml", "Cargo.toml"),
+            ("nyquest", "minisign/Cargo.toml", "cli/Cargo.toml"),
+            ("nyquest-preset", "minisign/Cargo.toml", "cli/Cargo.toml"),
+        ] {
+            assert_eq!(
+                asked(one, name),
+                asked(other, name),
+                "`{name}` in {one} and in {other}"
             );
         }
     }

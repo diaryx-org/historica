@@ -8,7 +8,7 @@
 //! same. Decision 0076 is why there is one file.
 //!
 //! - **SHA-256.** [`digest`] is [`State::digest`], and what it is said to
-//!   compute is [`digest_of`], a function of the items nothing more is said
+//!   compute is `digest_of`, a function of the items nothing more is said
 //!   about. A proof can show a digest is *checked* wherever the code checks
 //!   one, and that the same items give the same digest; what SHA-256
 //!   computes is below the line.

@@ -5,6 +5,9 @@
 // takes the lane that waited for it (or a free one), its first parent
 // continues that lane, and its other parents open lanes of their own. Lanes
 // that waited for the same revision close into it.
+//
+// `../../src/lanes.rs` is the same layout. Both are tested against
+// `../../tests/lanes.json`.
 
 export interface Row {
   id: string;

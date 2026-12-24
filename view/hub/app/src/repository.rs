@@ -1217,3 +1217,18 @@ pub(crate) fn Settings(repo: Repo, members: Vec<String>, may_be_public: bool) ->
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ROW;
+
+    /// The lanes are drawn [`ROW`] to a row, beside rows the stylesheet sizes.
+    #[test]
+    fn a_row_is_as_tall_as_its_lanes() {
+        let rule = crate::HUB_CSS
+            .lines()
+            .find(|line| line.starts_with(".hub-row {"))
+            .expect("the rule for a row");
+        assert!(rule.contains(&format!(" height: {ROW}px;")), "{rule}");
+    }
+}

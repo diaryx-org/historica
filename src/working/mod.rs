@@ -856,7 +856,7 @@ pub struct Working<F = Disk> {
     /// anything at all.
     ///
     /// Decision 0043. Empty on a filesystem that reports no
-    /// [`Stamp`](crate::fs::Stamp), which is the whole of what such a
+    /// [`Stamp`], which is the whole of what such a
     /// filesystem loses: every digest below is worked out by reading.
     stamps: HashMap<String, Stamp>,
     modes: HashMap<String, bool>,

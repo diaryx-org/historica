@@ -126,7 +126,7 @@ pub struct Remark {
     /// A remark travels through whatever vocabulary its writer's tool
     /// keeps — a disclosure list, a colour scheme, a workflow state — and
     /// this crate has no business naming those. Read them with
-    /// [`Fields`](crate::Fields), which [`fig::Value`] implements.
+    /// [`Fields`], which [`fig::Value`] implements.
     pub meta: fig::Value,
 }
 

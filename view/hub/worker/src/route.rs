@@ -414,6 +414,16 @@ mod tests {
         }
     }
 
+    /// The auth worker takes a username by a list and a pattern of its own
+    /// (`handleOk`). The pattern here is [`handle_ok`]'s, whose cases are
+    /// below.
+    #[test]
+    fn the_auth_worker_takes_the_same_handles() {
+        let auth = include_str!("../../auth/src/auth.ts");
+        assert!(auth.contains(&format!("\nconst RESERVED = {RESERVED:?};\n")));
+        assert!(auth.contains("return /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/.test(handle) &&"));
+    }
+
     #[test]
     fn handles_and_slugs() {
         for handle in ["ada", "a", "ada-l", "x1"] {

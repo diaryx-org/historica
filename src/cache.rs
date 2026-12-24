@@ -411,7 +411,8 @@ impl Cache for NoCache {}
 
 /// Forward every method to whatever is behind the pointer, as
 /// [`Filesystem`](crate::fs::Filesystem) does: a capability that disappears
-/// behind an `Arc` is worse than one that was never there.
+/// behind an `Arc` is worse than one that was never there. `tests/forwarding.rs`
+/// fails where one is left to its default.
 macro_rules! forwarding {
     ($holder:ty) => {
         impl<T: Cache + ?Sized> Cache for $holder {

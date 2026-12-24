@@ -6,7 +6,8 @@
     "wasm": "cd .. && cargo build -p historica-view --lib --profile page --target wasm32-unknown-unknown && wasm-bindgen --target web --out-dir web/pkg ../target/wasm32-unknown-unknown/page/historica_view.wasm",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "test": "node --test test/graph.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",

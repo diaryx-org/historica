@@ -71,11 +71,17 @@ job
 > > # decides whose pages are left. So the job reads Cargo's output and fails on
 > > # it, rather than passing over a `target/doc/historica/` that may hold no
 > > # library.
+> > #
+> > # Then again with private items, for the links in a comment docs.rs does not
+> > # show: clippy does not look at them either. A public page may not link to a
+> > # private item, which the second run would allow and the first does not.
 > > id = doc
 > > name = Doc
 > > run = '''
 RUSTDOCFLAGS='-D warnings' cargo doc --workspace --all-features --no-deps 2>&1 |
   awk '{ print } /output filename collision/ { collided = 1 } END { exit collided }'
+RUSTDOCFLAGS='-D warnings -A rustdoc::private_intra_doc_links' \
+  cargo doc --workspace --all-features --no-deps --document-private-items
 '''
 > *
 > > # The workspace test suite, with every seeded search handed a fresh seed,
@@ -143,6 +149,8 @@ rustup run "$version" cargo build --workspace
 cargo fmt --all --check --manifest-path view/hub/Cargo.toml
 cargo clippy --manifest-path view/hub/Cargo.toml --workspace --all-targets -- -D warnings
 cargo test --manifest-path view/hub/Cargo.toml
+RUSTDOCFLAGS='-D warnings -A rustdoc::private_intra_doc_links' \
+  cargo doc --manifest-path view/hub/Cargo.toml --workspace --no-deps --document-private-items
 '''
 > > runner
 > > > components = rustfmt, clippy
@@ -171,6 +179,7 @@ want=$(sed -n 's/^wasm-bindgen = { version = "=\([^"]*\)".*/\1/p' view/Cargo.tom
 command -v pnpm >/dev/null || npm install -g pnpm
 cd view/web
 pnpm install --frozen-lockfile
+pnpm test
 pnpm wasm
 pnpm build
 '''

@@ -125,7 +125,7 @@ impl Wanted {
     ///
     /// `held` is what the folder was found to hash to, or `None` where nothing
     /// stands there. A file of lines is guarded by bytes, because
-    /// [`Filesystem::write_if`](crate::fs::Filesystem::write_if) can check and
+    /// [`Filesystem::write_if`] can check and
     /// write in one operation and that is worth the read; a file of bytes is
     /// guarded by the digest already in hand.
     fn replacing<F: Filesystem>(

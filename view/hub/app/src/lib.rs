@@ -8,7 +8,7 @@
 //! page's data rather than a page load, under the `client` feature.
 //!
 //! The components are unit's (diaryx-org/unit), the library Leaf and Diaryx
-//! draw with, under one [`unit::UnitRoot`]. Its theme's stylesheet is not in
+//! draw with, under one [`unit::UnitRoot()`]. Its theme's stylesheet is not in
 //! each page: the worker serves [`stylesheet`], unit's and the hub's own
 //! together, as one file a browser keeps.
 //!

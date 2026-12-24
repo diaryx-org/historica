@@ -435,6 +435,21 @@ fn blobs(
 mod tests {
     use super::*;
 
+    /// An archive past the worker's `MOST` or `WIDEST` is refused.
+    #[test]
+    fn a_batch_is_one_the_worker_takes() {
+        let worker = include_str!("../../worker/src/push.rs");
+        let limit = |name: &str| -> u64 {
+            let start = format!("\nconst {name}: usize = ");
+            let value = worker.split(&start).nth(1).expect(name);
+            let value = value.split(';').next().expect(name);
+            let (number, shift) = value.split_once(" << ").unwrap_or((value, "0"));
+            number.parse::<u64>().expect(name) << shift.parse::<u32>().expect(name)
+        };
+        assert!(MOST as u64 <= limit("MOST"));
+        assert!(WIDEST <= limit("WIDEST"));
+    }
+
     #[test]
     fn every_file_is_in_one_batch_and_no_batch_is_too_much() {
         let names: Vec<String> = (0..1000).map(|at| format!("{at:064x}")).collect();

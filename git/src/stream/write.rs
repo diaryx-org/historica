@@ -16,6 +16,7 @@ use std::io::{self, Write};
 
 use super::quote::quote;
 use super::{Blob, Change, Command, Commit, Content, DataRef, Person, Reset, Tag};
+use crate::carried::offset;
 
 /// Writes fast-import commands to whatever will take bytes.
 ///
@@ -268,13 +269,6 @@ impl<W: Write> Writer<W> {
         self.out.write_all(rest)?;
         self.out.write_all(b"\n")
     }
-}
-
-/// Minutes east of UTC, as git's `+HHMM`.
-fn offset(minutes: i32) -> String {
-    let sign = if minutes < 0 { '-' } else { '+' };
-    let minutes = minutes.abs();
-    format!("{sign}{:02}{:02}", minutes / 60, minutes % 60)
 }
 
 #[cfg(test)]

@@ -131,7 +131,7 @@ impl Catalogue {
     /// directory holds is the one question a held catalogue is not believed
     /// about — it is believed about where a digest is, and a reader checks
     /// that by hashing — so a caller wanting all of them asks for the pass
-    /// first. [`Store::payloads`] is the caller, and the assertion is here so
+    /// first. [`Store::payloads`](super::Store::payloads) is the caller, and the assertion is here so
     /// that the next one cannot arrive quietly.
     pub(super) fn iter(&self) -> impl Iterator<Item = (&RevisionId, &Located)> {
         debug_assert!(
