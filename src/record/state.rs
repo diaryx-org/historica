@@ -30,7 +30,8 @@ use crate::store::{REVISION_SUFFIX, Store};
 use crate::tree::{Kind, Tree};
 
 use super::{
-    Change, Joined, Plan, RecordError, Recorded, check_extension, content_of, joined_content,
+    Change, Joined, Plan, RecordError, Recorded, check_extension, check_message, content_of,
+    joined_content,
 };
 
 /// What one file is, in a [`Statement`].
@@ -284,6 +285,7 @@ pub fn state<F: Filesystem, C: Cache>(
             because: because.to_string(),
         })?;
     }
+    check_message(&statement.message)?;
     let plan = statement_plan(store, statement)?;
     if states_nothing(&plan) && statement.parents.len() < 2 {
         return Err(RecordError::NothingToRecord);

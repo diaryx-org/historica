@@ -5656,6 +5656,9 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         // the word of a cache.
         self.read_every_document()?;
         let bytes = document.write();
+        // Read back before it is written: a store holding a revision nothing
+        // can read does not open, and there is no command that takes one out.
+        RevisionDocument::parse(&bytes).map_err(|error| StoreError::Unwritable { error })?;
         let id = digest(&bytes);
         let path = within(&self.root.join(REVISIONS_DIR), name);
 
@@ -7096,6 +7099,12 @@ pub enum StoreError {
         /// The digest as given.
         document: RevisionId,
     },
+    /// A revision whose document this format could not read back, refused
+    /// before it was written.
+    Unwritable {
+        /// What a reader would have said, by the line it would have named.
+        error: ParseError,
+    },
     /// A bookmark name that cannot be a filename.
     UnusableName {
         /// The name as given.
@@ -7195,6 +7204,10 @@ impl fmt::Display for StoreError {
                 f,
                 "{document} is not a forgetting document this store holds, so it \
                  names nothing to destroy; comply with a stand-in once it is filed"
+            ),
+            StoreError::Unwritable { error } => write!(
+                f,
+                "nothing was written, because the revision could not be read back: {error}"
             ),
             StoreError::UnusableName { name, because } => {
                 write!(f, "`{name}` cannot be a bookmark: {because}")

@@ -1138,6 +1138,13 @@ depend on each other in.
   and the file states held between questions. What goes is read and hashed
   again, so no answer changes, and a host that says nothing gets what it had.
 
+- [0106 — What is filed can be read back](0106-what-is-filed-can-be-read-back.md)
+  A message holding a carriage return was filed as a revision the parser
+  refuses, and the store did not open again. It is refused before anything is
+  written, and `Store::insert_at` parses what it is about to write.
+  `record_even_unchanged` writes a revision that changed no file, for a
+  converter whose source holds one; `historica record` still refuses it.
+
 Not a decision, but the evaluation one of them rests on:
 [`docs/loro.md`](../loro.md) — the initial Loro evaluation, and the conditions
 that would reverse it.

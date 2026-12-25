@@ -7137,3 +7137,58 @@ fn a_changed_name_that_follows_nothing_is_refused_rather_than_a_new_root() {
         "the new name stands on the old: {shown}"
     );
 }
+
+/// Decision 0106: a message the format cannot hold is refused while the
+/// folder is as it was, so a `--move` beside it is not carried out.
+#[test]
+fn a_message_with_a_carriage_return_is_refused_before_a_move() {
+    let base = repository("message-carriage-return");
+    write(&base, "a.txt", "one\n");
+    out(recorded(&base, &["record", "-m", "Start"]));
+
+    for command in ["record", "amend"] {
+        let refused = recorded(
+            &base,
+            &[command, "--move", "a.txt=b.txt", "-m", "one\r\ntwo"],
+        );
+        assert!(!refused.status.success(), "{command}");
+        let said = String::from_utf8(refused.stderr).expect("printed text");
+        assert!(said.contains("carriage return"), "{command}: {said}");
+    }
+    assert!(base.join("a.txt").exists() && !base.join("b.txt").exists());
+    stdout(&base, &["log"]);
+}
+
+/// An editor that ends lines its own way is not a reason to lose what was
+/// written in it.
+#[cfg(unix)]
+#[test]
+fn a_message_from_an_editor_may_end_its_lines_with_crlf() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let base = repository("message-editor");
+    write(&base, "a.txt", "one\n");
+    let tools = scratch("message-editor-tools");
+    let editor = tools.join("editor");
+    fs::write(
+        &editor,
+        "#!/bin/sh\nprintf 'Start\\r\\n\\r\\nWith a body\\r\\n' > \"$1\"\n",
+    )
+    .expect("an editor");
+    fs::set_permissions(&editor, fs::Permissions::from_mode(0o755)).expect("it to be runnable");
+    let recorded = Command::new(env!("CARGO_BIN_EXE_historica"))
+        .env(
+            "HISTORICA_CACHE_DIR",
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/caches"),
+        )
+        .env("HISTORICA_AUTHOR", "Adam Harris <adam@example.com>")
+        .env("VISUAL", &editor)
+        .arg("-C")
+        .arg(&base)
+        .args(["record"])
+        .output()
+        .expect("the binary this test crate builds");
+    assert!(recorded.status.success(), "{recorded:?}");
+    let log = stdout(&base, &["log"]);
+    assert!(log.contains("With a body"), "{log}");
+}

@@ -581,6 +581,24 @@ pub fn check_extensions(recording: &Recording) -> Result<(), RecordError> {
     Ok(())
 }
 
+/// What a message refuses, before anything is written.
+///
+/// Decision 0002 rejects a carriage return anywhere in a revision document,
+/// the message included, so one that holds one would be filed as a revision
+/// nothing can read back, and a store with one does not open. Here for the
+/// reason [`check_restriction`] is, and asked again by everything that writes
+/// a message.
+pub fn check_message(message: &str) -> Result<(), RecordError> {
+    match message.contains('\r') {
+        true => Err(RecordError::UnusableMessage {
+            because: "it holds a carriage return, which would change a revision's \
+                      identity; end its lines with LF alone"
+                .to_owned(),
+        }),
+        false => Ok(()),
+    }
+}
+
 fn restricted(
     parents: &[RevisionId],
     moves: &[(String, String)],
@@ -1719,16 +1737,53 @@ pub fn record<F: Filesystem, C: Cache>(
     recording: &Recording,
     entropy: &mut impl Entropy,
 ) -> Result<Recorded, RecordError> {
+    recorded(store, working, recording, entropy, Unchanged::Refused)
+}
+
+/// [`record`], for work that already happened somewhere else, which writes a
+/// revision even where the folder differs from its parent in nothing.
+///
+/// Decision 0106. A person who records nothing has nothing to say, and
+/// [`record`] refuses. Another tool's history can hold a commit that changed
+/// no file, and it still says who, when and why, and other work stands on
+/// it. A converter that cannot write it has to leave it out and move what
+/// stands on it.
+pub fn record_even_unchanged<F: Filesystem, C: Cache>(
+    store: &mut Store<F, C>,
+    working: &Working<F>,
+    recording: &Recording,
+    entropy: &mut impl Entropy,
+) -> Result<Recorded, RecordError> {
+    recorded(store, working, recording, entropy, Unchanged::Written)
+}
+
+/// What becomes of a recording that states nothing about any file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unchanged {
+    /// [`RecordError::NothingToRecord`].
+    Refused,
+    /// A revision that states nothing but who, when and why.
+    Written,
+}
+
+fn recorded<F: Filesystem, C: Cache>(
+    store: &mut Store<F, C>,
+    working: &Working<F>,
+    recording: &Recording,
+    entropy: &mut impl Entropy,
+    unchanged: Unchanged,
+) -> Result<Recorded, RecordError> {
     // Asked before anything is planned, because a header this format cannot
     // hold is a fact about the request rather than about the folder, and a
     // refusal that had already filed an operation document is a refusal that
     // did something.
     check_extensions(recording)?;
+    check_message(&recording.message)?;
     let plan = plan(store, working, recording, entropy)?;
     // A merge that states nothing still says something: these two lines of
     // work are one now, which is what `04-merge.rev` is and why it names no
     // operation document at all.
-    if plan.is_empty() && recording.parents.len() < 2 {
+    if plan.is_empty() && recording.parents.len() < 2 && unchanged == Unchanged::Refused {
         return Err(RecordError::NothingToRecord);
     }
 
@@ -1920,6 +1975,7 @@ fn rewrite<F: Filesystem, C: Cache>(
     amendment: &Amendment,
     entropy: &mut impl Entropy,
 ) -> Result<Rewrite, RecordError> {
+    check_message(amendment.message.as_deref().unwrap_or_default())?;
     // Decision 0059: which act this is depends on whether the folder can
     // speak for the revision named. It states the head's content and can
     // state nothing else (0030), so a revision work stands on takes a new
@@ -2268,6 +2324,7 @@ pub fn abandon<F: Filesystem, C: Cache>(
     if abandoning.message.trim().is_empty() {
         return Err(RecordError::NoReasonGiven);
     }
+    check_message(&abandoning.message)?;
 
     let run = abandonment_plan(store, &abandoning.revision, abandoning.only)?;
     // A tombstone stands where the abandoned revision stood, which is a fact
@@ -2818,6 +2875,11 @@ pub enum RecordError {
         /// Why not.
         because: String,
     },
+    /// A message the format cannot hold.
+    UnusableMessage {
+        /// Why not.
+        because: String,
+    },
     /// A path the format cannot hold.
     UnusablePath {
         /// The path.
@@ -3276,6 +3338,9 @@ impl fmt::Display for RecordError {
             ),
             RecordError::UnusableHeader { key, because } => {
                 write!(f, "`{key}` cannot be a header here: {because}")
+            }
+            RecordError::UnusableMessage { because } => {
+                write!(f, "this cannot be a message here: {because}")
             }
             RecordError::UnusablePath { path, because } => {
                 write!(f, "`{path}` cannot be a path here: {because}")

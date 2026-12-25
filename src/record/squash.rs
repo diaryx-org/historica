@@ -23,7 +23,7 @@ use crate::store::{Name, REVISION_SUFFIX, Store};
 use crate::tree::{Kind, Tree};
 
 use super::state::{Stated, StatedContent, plan_onto};
-use super::{Change, Entropy, Plan, RecordError, carry, carrying_for, content_of};
+use super::{Change, Entropy, Plan, RecordError, carry, carrying_for, check_message, content_of};
 
 /// What a person supplies to squash a run of work.
 #[derive(Debug, Clone)]
@@ -211,6 +211,7 @@ pub fn squash<F: Filesystem, C: Cache>(
     squashing: &Squashing,
     entropy: &mut impl Entropy,
 ) -> Result<Squashed, RecordError> {
+    check_message(squashing.message.as_deref().unwrap_or_default())?;
     let run = squash_plan(store, &squashing.base, &squashing.tip)?;
     let mut documents = Vec::with_capacity(run.len());
     for id in &run {

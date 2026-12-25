@@ -16,7 +16,8 @@ use historica::record::squash::{Squashing, squash as squash_run, squash_plan};
 use historica::record::{
     Abandoning, Amendment, Clock, Kinds, Platform, Recording, Restriction,
     abandon as abandon_revision, abandonment_plan, amend as amend_revision, amendment_plan,
-    check_restriction, identity, plan as plan_for, record as record_revision, standing_on,
+    check_message, check_restriction, identity, plan as plan_for, record as record_revision,
+    standing_on,
 };
 use historica::tree::{Kind, TreeContest};
 use historica::working::Working;
@@ -168,6 +169,7 @@ pub fn record(base: &Path, root: PathBuf, arguments: Vec<String>) -> Result<u8, 
     // saying no is a refusal that did something.
     check_restriction(&recording(String::new(), placeholder(), String::new()))
         .map_err(Failure::error)?;
+    check_message(message.as_deref().unwrap_or_default()).map_err(Failure::error)?;
 
     for (from, to) in &moves {
         perform(&repository, from, to)?;
@@ -327,6 +329,7 @@ pub fn amend(root: PathBuf, arguments: Vec<String>) -> Result<u8, Failure> {
         )));
     }
 
+    check_message(message.as_deref().unwrap_or_default()).map_err(Failure::error)?;
     for (from, to) in &moves {
         perform(&repository, from, to)?;
     }
@@ -1378,7 +1381,9 @@ pub(super) fn from_an_editor(base: &Path) -> Result<String, Failure> {
     let message = fs::read_to_string(&path)
         .map_err(|error| Failure::error(format!("{}: {error}", path.display())))?;
     let _ = fs::remove_file(&path);
-    Ok(message)
+    // How an editor ends a line is the editor's, and a message holds no
+    // carriage return.
+    Ok(message.replace("\r\n", "\n"))
 }
 
 /// Say something when this machine's clock disagrees with the store.
