@@ -6527,104 +6527,6 @@ fn check_header<F: Filesystem + ?Sized>(files: &F, root: &Path) -> Result<(), St
     }
 }
 
-#[cfg(all(test, unix))]
-mod path_order_tests {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt as _;
-    use std::path::{Path, PathBuf};
-
-    use super::{plain, plain_order, sort_by_path};
-
-    /// Bytes drawn from the few that matter to a path's order: a separator, a
-    /// dot, and letters either side of both.
-    fn spelled(input: &[u8]) -> Vec<u8> {
-        input
-            .iter()
-            .map(|byte| b"/.!a~b/-"[usize::from(*byte) % 8])
-            .collect()
-    }
-
-    /// The order worked out from bytes is the order `Path` gives, for every
-    /// pair of paths spelled plainly, and nothing else is called plain.
-    #[test]
-    fn two_plain_paths_order_as_path_orders_them() {
-        bolero::check!().for_each(|input: &[u8]| {
-            let (left, right) = input.split_at(input.len() / 2);
-            let (left, right) = (spelled(left), spelled(right));
-            if !plain(&left) || !plain(&right) {
-                return;
-            }
-            let (one, other) = (
-                Path::new(OsStr::from_bytes(&left)),
-                Path::new(OsStr::from_bytes(&right)),
-            );
-            assert_eq!(
-                plain_order(&left, &right),
-                one.cmp(other),
-                "{one:?} against {other:?}"
-            );
-        });
-    }
-
-    /// What `Path` reads as something other than its bytes is not plain.
-    #[test]
-    fn a_path_path_would_rewrite_is_not_plain() {
-        for path in [
-            "a//b", "a/", "./a", "a/./b", "a/..", "../a", ".", "..", "//",
-        ] {
-            assert!(!plain(path.as_bytes()), "{path}");
-        }
-        for path in ["", "/", "a", "/a", "a/b", ".a", "a..", "a/.b/c..d", "..."] {
-            assert!(plain(path.as_bytes()), "{path}");
-        }
-    }
-
-    /// A slice holding one path that is not plain is sorted as `Path` sorts.
-    #[test]
-    fn a_slice_is_sorted_as_path_sorts_it_either_way() {
-        for paths in [
-            vec!["a.b", "a/x", "a", "ab", "a/b/c", "a-b"],
-            vec!["a.b", "a/x", "a//b", "..", "a", "!"],
-        ] {
-            let mut ours: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
-            let mut theirs = ours.clone();
-            sort_by_path(&mut ours, |path| path.as_path());
-            theirs.sort();
-            assert_eq!(ours, theirs);
-        }
-    }
-}
-
-#[cfg(test)]
-mod header_tests {
-    use super::{HeaderFault, read_header};
-
-    /// Decision 0069's gate, on any text at all: it answers, it opens only a
-    /// file whose first line is the preamble and whose block is empty, and
-    /// what it refuses it quotes, so the person holding it is told which line.
-    #[test]
-    fn the_header_opens_only_what_this_release_writes() {
-        bolero::check!().for_each(|input: &[u8]| {
-            let text = match input.split_first() {
-                Some((mode, rest)) if mode % 2 == 0 => {
-                    format!("historica\n{}", String::from_utf8_lossy(rest))
-                }
-                _ => String::from_utf8_lossy(input).into_owned(),
-            };
-            let mut lines = text.lines();
-            let (first, second) = (lines.next(), lines.next());
-            match read_header(&text) {
-                Ok(()) => {
-                    assert_eq!(first, Some(crate::format::PREAMBLE));
-                    assert!(matches!(second, None | Some("")), "{text:?}");
-                }
-                Err(HeaderFault::Format(found)) => assert_eq!(found, first.unwrap_or_default()),
-                Err(HeaderFault::Layout(found)) => assert_eq!(Some(found.as_str()), second),
-            }
-        });
-    }
-}
-
 /// What one of the store's directories holds, at any depth.
 ///
 /// Decision 0016: the walk recurses, so a person may arrange `operations/`
@@ -7252,3 +7154,101 @@ impl fmt::Display for StoreError {
 }
 
 impl std::error::Error for StoreError {}
+
+#[cfg(all(test, unix))]
+mod path_order_tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::path::{Path, PathBuf};
+
+    use super::{plain, plain_order, sort_by_path};
+
+    /// Bytes drawn from the few that matter to a path's order: a separator, a
+    /// dot, and letters either side of both.
+    fn spelled(input: &[u8]) -> Vec<u8> {
+        input
+            .iter()
+            .map(|byte| b"/.!a~b/-"[usize::from(*byte) % 8])
+            .collect()
+    }
+
+    /// The order worked out from bytes is the order `Path` gives, for every
+    /// pair of paths spelled plainly, and nothing else is called plain.
+    #[test]
+    fn two_plain_paths_order_as_path_orders_them() {
+        bolero::check!().for_each(|input: &[u8]| {
+            let (left, right) = input.split_at(input.len() / 2);
+            let (left, right) = (spelled(left), spelled(right));
+            if !plain(&left) || !plain(&right) {
+                return;
+            }
+            let (one, other) = (
+                Path::new(OsStr::from_bytes(&left)),
+                Path::new(OsStr::from_bytes(&right)),
+            );
+            assert_eq!(
+                plain_order(&left, &right),
+                one.cmp(other),
+                "{one:?} against {other:?}"
+            );
+        });
+    }
+
+    /// What `Path` reads as something other than its bytes is not plain.
+    #[test]
+    fn a_path_path_would_rewrite_is_not_plain() {
+        for path in [
+            "a//b", "a/", "./a", "a/./b", "a/..", "../a", ".", "..", "//",
+        ] {
+            assert!(!plain(path.as_bytes()), "{path}");
+        }
+        for path in ["", "/", "a", "/a", "a/b", ".a", "a..", "a/.b/c..d", "..."] {
+            assert!(plain(path.as_bytes()), "{path}");
+        }
+    }
+
+    /// A slice holding one path that is not plain is sorted as `Path` sorts.
+    #[test]
+    fn a_slice_is_sorted_as_path_sorts_it_either_way() {
+        for paths in [
+            vec!["a.b", "a/x", "a", "ab", "a/b/c", "a-b"],
+            vec!["a.b", "a/x", "a//b", "..", "a", "!"],
+        ] {
+            let mut ours: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            let mut theirs = ours.clone();
+            sort_by_path(&mut ours, |path| path.as_path());
+            theirs.sort();
+            assert_eq!(ours, theirs);
+        }
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::{HeaderFault, read_header};
+
+    /// Decision 0069's gate, on any text at all: it answers, it opens only a
+    /// file whose first line is the preamble and whose block is empty, and
+    /// what it refuses it quotes, so the person holding it is told which line.
+    #[test]
+    fn the_header_opens_only_what_this_release_writes() {
+        bolero::check!().for_each(|input: &[u8]| {
+            let text = match input.split_first() {
+                Some((mode, rest)) if mode % 2 == 0 => {
+                    format!("historica\n{}", String::from_utf8_lossy(rest))
+                }
+                _ => String::from_utf8_lossy(input).into_owned(),
+            };
+            let mut lines = text.lines();
+            let (first, second) = (lines.next(), lines.next());
+            match read_header(&text) {
+                Ok(()) => {
+                    assert_eq!(first, Some(crate::format::PREAMBLE));
+                    assert!(matches!(second, None | Some("")), "{text:?}");
+                }
+                Err(HeaderFault::Format(found)) => assert_eq!(found, first.unwrap_or_default()),
+                Err(HeaderFault::Layout(found)) => assert_eq!(Some(found.as_str()), second),
+            }
+        });
+    }
+}
