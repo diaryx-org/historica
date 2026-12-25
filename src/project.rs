@@ -257,6 +257,15 @@ pub enum ProjectError<E> {
         /// The file.
         file: FileId,
     },
+    /// A shown file of bytes whose size nothing here knows: its line was
+    /// written before sizes were and the source does not hold the bytes
+    /// (decision 0107).
+    UnknownSize {
+        /// The source revision.
+        revision: RevisionId,
+        /// The file.
+        file: FileId,
+    },
     /// A file the rule said was [held](Shown::Held) that no parent's
     /// projection shows, or that two of them show differently.
     NotHeld {
@@ -306,6 +315,12 @@ impl<E: fmt::Display> fmt::Display for ProjectError<E> {
                 f,
                 "{} leaves the file {file} undecided between two versions, and a projection \
                  would have to pick one",
+                revision.abbreviate(12)
+            ),
+            ProjectError::UnknownSize { revision, file } => write!(
+                f,
+                "{} states the file {file} without its size and its bytes are held \
+                 elsewhere, so the size a projection would state is unknown",
                 revision.abbreviate(12)
             ),
             ProjectError::NotHeld { revision, file } => write!(
@@ -512,7 +527,10 @@ fn held_at_bases<G: Filesystem, D: Cache, E>(
         };
         let held = match entry.kind {
             Kind::Lines => StatedContent::Lines(target.content(base, shown_as)?),
-            Kind::Whole => match entry.payload.zip(entry.size) {
+            // Decision 0107: a base whose line predates sizes is asked for
+            // the bytes; one that holds neither agrees with nothing, and the
+            // projection states the file again.
+            Kind::Whole => match entry.payload.zip(target.entry_size(entry)?) {
                 Some((payload, size)) => StatedContent::Whole { payload, size },
                 None => return Ok(None),
             },
@@ -783,14 +801,14 @@ where
                     });
                 }
                 (Kind::Whole, Shown::Whole) => {
-                    let (payload, size) =
-                        entry
-                            .payload
-                            .zip(entry.size)
-                            .ok_or(ProjectError::Undecided {
-                                revision,
-                                file: *file,
-                            })?;
+                    let payload = entry.payload.ok_or(ProjectError::Undecided {
+                        revision,
+                        file: *file,
+                    })?;
+                    let size = source.entry_size(entry)?.ok_or(ProjectError::UnknownSize {
+                        revision,
+                        file: *file,
+                    })?;
                     bytes.push(payload);
                     StatedContent::Whole { payload, size }
                 }

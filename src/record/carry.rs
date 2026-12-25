@@ -712,6 +712,19 @@ pub fn plan<F: Filesystem, C: Cache>(
             }
         };
 
+        // Decision 0107: a carried revision is a new one, and states the
+        // size of every payload it restates where this store can count it.
+        // A line written before sizes were, for bytes held elsewhere, is
+        // restated as it was: carrying a parent is no reason to refuse.
+        let mut sizes = previous.sizes.clone();
+        for (file, payload) in &previous.bytes {
+            if !sizes.contains_key(file)
+                && let Some(size) = store.payload_size(payload)?
+            {
+                sizes.insert(*file, size);
+            }
+        }
+
         let document = RevisionDocument {
             change: previous.change,
             parents,
@@ -728,7 +741,7 @@ pub fn plan<F: Filesystem, C: Cache>(
             edited,
             text: previous.text.clone(),
             bytes: previous.bytes.clone(),
-            sizes: previous.sizes.clone(),
+            sizes,
             extensions: previous.extensions.clone(),
             message: previous.message.clone(),
         };

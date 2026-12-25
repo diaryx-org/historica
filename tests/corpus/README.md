@@ -62,6 +62,10 @@ narrating the same one separately. Decision
 Two revisions that file a photograph and the entry it belongs to, where the
 entry's first content is the entry and the second revision's `edit` counts its
 positions into what that payload produced. Five invalid files pin the grammar.
+`before-sizes/` is those two revisions as they were written before a `bytes`
+line stated a size, under the digests they had then: decision
+[0107](../../docs/decisions/0107-a-line-written-before-sizes-is-read.md) reads
+them.
 Decision [0017](../../docs/decisions/0017-content-that-arrives-whole.md) is the
 argument.
 

@@ -67,8 +67,9 @@ pub enum Change {
     /// about to be named.
     ///
     /// Decision 0083: the size is counted in the read that took the digest,
-    /// so `record` always knows it, and a squash restates the one the tip's
-    /// tree states, which every `bytes` line gives (decision 0102).
+    /// so `record` always knows it. A squash restates the one the tip's tree
+    /// states, or counts the bytes where that line predates sizes (decision
+    /// 0107).
     Whole {
         /// The payload's digest.
         payload: RevisionId,
@@ -1552,9 +1553,9 @@ fn take<F: Filesystem, C: Cache>(
         // The parent's own statement, which in a parent is never contested:
         // 0008's divergence is between parents, not within one.
         let stated = store.tree(parent)?.entry(&file).cloned();
-        let Some((payload, size)) = stated
+        let Some((payload, entry)) = stated
             .filter(|entry| entry.kind == Kind::Whole)
-            .and_then(|entry| entry.payload.zip(entry.size))
+            .and_then(|entry| Some((entry.payload?, entry)))
         else {
             return refuse(NotTaken::NotContested);
         };
@@ -1569,6 +1570,12 @@ fn take<F: Filesystem, C: Cache>(
         if !store.holds_payload(&payload)? && !store.held_elsewhere(&payload)? {
             return refuse(NotTaken::Forgotten);
         }
+        // Decision 0107: a parent whose line predates sizes states none, and
+        // the revision taking its version states one. It is counted from the
+        // bytes where they are here, and where they are not nothing knows it.
+        let Some(size) = store.entry_size(&entry)? else {
+            return refuse(NotTaken::Unsized);
+        };
         // The survey read the folder's silence as dropping the file, which
         // is what `--accept` alone would do. Taken, it is stated instead.
         surveyed.dropped.remove(&file);
@@ -2583,6 +2590,10 @@ pub enum NotTaken {
     NotContested,
     /// The folder holds the path, and holds other bytes there.
     FolderDisagrees,
+    /// The parent's line states no size, having been written before sizes
+    /// were, and this store does not hold the bytes to count (decision
+    /// 0107).
+    Unsized,
     /// The bytes were forgotten (decision 0014), and nothing holds them.
     Forgotten,
 }
@@ -2718,6 +2729,13 @@ pub enum RecordError {
     SeveralAuthors {
         /// Each author, as the run spells them.
         authors: Vec<String>,
+    },
+    /// A file of bytes whose size nothing here knows: the line stating it
+    /// was written before sizes were, and its bytes are not held (decision
+    /// 0107).
+    UnknownSize {
+        /// Where it sits.
+        path: String,
     },
     /// A file of bytes the tip leaves undecided between two payloads.
     UndecidedBytes {
@@ -3079,6 +3097,11 @@ impl fmt::Display for RecordError {
                     .map(|author| format!("\n  {author}"))
                     .collect::<String>()
             ),
+            RecordError::UnknownSize { path } => write!(
+                f,
+                "{path} was recorded without its size and its bytes are held elsewhere, \
+                 so the size a new revision would state is unknown; fetch the bytes first"
+            ),
             RecordError::UndecidedBytes { path } => write!(
                 f,
                 "the tip leaves {path} undecided between two versions, and a \
@@ -3150,6 +3173,12 @@ impl fmt::Display for RecordError {
                     f,
                     "`{path}` is not a file of bytes this merge's parents state differently, \
                      so there is nothing to take"
+                ),
+                NotTaken::Unsized => write!(
+                    f,
+                    "the version of `{path}` to be taken was recorded without its size, and \
+                     its bytes are held elsewhere, so nothing here can count them; fetch \
+                     the bytes, or put the file in the folder, and its size is known"
                 ),
                 NotTaken::FolderDisagrees => write!(
                     f,

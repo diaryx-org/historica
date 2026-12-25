@@ -6,8 +6,8 @@
 //! third word is the one fact such a copy most often needs next, and the claim
 //! under test is that it is always the size of the bytes the digest beside it
 //! names: counted by `record` in the read that took the digest, kept by the
-//! tree, restated by a squash, required of every line (decision 0102), and
-//! held to by `check` wherever the bytes are here to count.
+//! tree, restated by a squash, read without one where a line was written
+//! before it (decision 0107), and held to by `check` wherever the bytes are here to count.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -121,34 +121,215 @@ fn a_recorded_photograph_states_its_size_beside_its_digest() {
     );
 }
 
-#[test]
-fn a_line_that_stops_at_its_digest_is_refused() {
-    // Decision 0102: the size is part of the line. A `bytes` line two words
-    // long, which releases before 0083 wrote, is refused.
-    let photo = "swtlmnkqvzyrxopwstlnmkqv";
-    let payload = "1e4e224e93380a25d4cd1be85d35db37f4064be4388822eba250894c6d6daa0d";
-    let document = format!(
-        "historica\nchange qpvuntsmwlrkzxonmvtplsyq\n\
-         author {AUTHOR}\nwhen 2025-08-19T00:47:11-06:00\n\
-         move {photo} photo.png\nbytes {photo} {payload}\n\nm"
-    );
-    let refused = RevisionDocument::parse(document.as_bytes()).expect_err("no size");
-    assert!(
-        matches!(&refused.kind, ParseErrorKind::MissingSize),
-        "{refused}"
-    );
-    assert_eq!(refused.line, 6, "at the line that states the payload");
-
-    // The corpus `tests/whole.rs` reads states a size on each, and writes
-    // back byte for byte.
+/// The corpus's two revisions as they were written before decision 0083,
+/// with the payloads they name, in a store of their own.
+fn store_written_before_sizes(test: &str) -> (PathBuf, RevisionId, RevisionId) {
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/whole");
-    let crop = fs::read(corpus.join("revisions/02-crop.rev.txt")).expect("the revision");
-    let parsed = RevisionDocument::parse(&crop).expect("the corpus reads");
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(test)
+        .join("history");
+    let _ = fs::remove_dir_all(root.parent().expect("a scratch directory"));
+    Store::init(&root).expect("a new store");
+    let mut revisions = Vec::new();
+    for name in ["01-start.rev.txt", "02-crop.rev.txt"] {
+        let bytes = fs::read(corpus.join("before-sizes").join(name)).expect("a revision");
+        revisions.push(historica::format::digest(&bytes));
+        fs::write(root.join("revisions").join(name), bytes).expect("filing it");
+    }
+    for entry in fs::read_dir(corpus.join("operations")).expect("the corpus") {
+        let entry = entry.expect("an entry");
+        fs::copy(
+            entry.path(),
+            root.join("operations").join(entry.file_name()),
+        )
+        .expect("a payload");
+    }
+    (root, revisions[0], revisions[1])
+}
+
+/// Take every copy of `payload` out of the store at `root`, as a copy that
+/// fetched without its bytes never had them.
+fn let_go_of(root: &Path, payload: &RevisionId) {
+    let mut removed = 0;
+    let mut stack = vec![root.join("operations")];
+    while let Some(directory) = stack.pop() {
+        for entry in fs::read_dir(&directory).expect("a listing") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if historica::format::digest(&fs::read(&path).expect("a file")) == *payload {
+                fs::remove_file(&path).expect("let go of");
+                removed += 1;
+            }
+        }
+    }
+    assert!(removed > 0, "the store held the bytes to begin with");
+}
+
+#[test]
+fn a_line_written_before_sizes_is_read_as_it_was_written() {
+    // Decision 0107: a `bytes` line two words long is what releases before
+    // 0083 wrote. It parses, states no size, and writes back byte for byte,
+    // so the revision keeps the digest it has always had.
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/whole");
+    for name in ["01-start.rev.txt", "02-crop.rev.txt"] {
+        let bytes = fs::read(corpus.join("before-sizes").join(name)).expect("the revision");
+        let document = RevisionDocument::parse(&bytes).expect("a two-word `bytes` line reads");
+        assert!(!document.bytes.is_empty());
+        assert!(document.sizes.is_empty());
+        assert_eq!(document.write(), bytes, "{name} writes back byte for byte");
+    }
+
+    // The same two revisions restated with sizes are other revisions.
+    let sized = fs::read(corpus.join("revisions/02-crop.rev.txt")).expect("the revision");
+    let parsed = RevisionDocument::parse(&sized).expect("the corpus reads");
     assert_eq!(
         parsed.sizes.keys().collect::<Vec<_>>(),
         parsed.bytes.keys().collect::<Vec<_>>()
     );
-    assert_eq!(parsed.write(), crop);
+    assert_eq!(parsed.write(), sized);
+}
+
+#[test]
+fn a_store_written_before_sizes_opens_checks_and_counts_what_it_holds() {
+    let (root, start, crop) = store_written_before_sizes("sizes-before");
+    let before: Vec<_> = {
+        let mut names: Vec<_> = fs::read_dir(root.join("revisions"))
+            .expect("a listing")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        names.sort();
+        names
+    };
+
+    let report = Store::check(&root);
+    assert!(
+        report.errors().next().is_none(),
+        "a store written before sizes checks: {:?}",
+        report.errors().collect::<Vec<_>>()
+    );
+
+    let store = Store::open(&root).expect("it opens");
+    assert!(store.get(&start).expect("readable").is_some());
+    let tree = store.tree(&crop).expect("the tree");
+    let photo = the_photo(&store, &crop);
+    let entry = tree.entry(&photo).expect("the photo");
+    assert_eq!(
+        entry.size, None,
+        "the line states none, and none is invented"
+    );
+    assert_eq!(
+        store.entry_size(entry).expect("counted"),
+        Some(69),
+        "the bytes are here, and are counted"
+    );
+
+    // Reading renamed nothing and wrote no revision.
+    let mut after: Vec<_> = fs::read_dir(root.join("revisions"))
+        .expect("a listing")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    after.sort();
+    assert_eq!(before, after);
+
+    // Without the bytes the size is unknown, and said to be.
+    let payload = entry.payload.expect("a payload");
+    drop(store);
+    let_go_of(&root, &payload);
+    let store = Store::open(&root).expect("it opens");
+    let tree = store.tree(&crop).expect("the tree");
+    let entry = tree.entry(&photo).expect("the photo");
+    assert_eq!(store.entry_size(entry).expect("asked"), None);
+}
+
+#[test]
+fn a_squash_over_lines_written_before_sizes_counts_the_bytes_it_holds() {
+    // A run recorded here and restated as releases before 0083 wrote it:
+    // the `bytes` lines stop at the digest, which renames both revisions.
+    let (base, mut store) = repository("sizes-before-squashed");
+    fs::write(base.join("entry.md"), "# A day\n").expect("the entry");
+    let start = record_folder(&base, &mut store, Vec::new(), "Start");
+    fs::create_dir_all(base.join("notes")).expect("a directory");
+    fs::write(base.join("notes/photo.png"), photograph(4_000)).expect("a photograph");
+    let added = record_folder(&base, &mut store, vec![start], "Add the photo");
+    fs::write(base.join("notes/photo.png"), photograph(69)).expect("the crop");
+    let tip = record_folder(&base, &mut store, vec![added], "Crop it");
+    let mut restate = |revision: &RevisionId, parent: RevisionId| {
+        let mut document = store
+            .get(revision)
+            .expect("readable")
+            .expect("held")
+            .clone();
+        assert!(!document.sizes.is_empty());
+        document.sizes.clear();
+        document.parents = BTreeSet::from([parent]);
+        store.insert(&document).expect("filing it")
+    };
+    let added = restate(&added, start);
+    let crop = restate(&tip, added);
+    let root = store.root().to_path_buf();
+    drop(store);
+    let squashing = Squashing {
+        base: start,
+        tip: crop,
+        message: None,
+        reviser: AUTHOR.to_owned(),
+        revised: Platform.now().expect("a clock"),
+    };
+
+    // A copy without the bytes cannot say how big they are, and a squash
+    // there states nothing rather than a line with no size or a guess.
+    let lacking = root
+        .parent()
+        .expect("a folder")
+        .with_file_name("sizes-before-lacking");
+    let _ = fs::remove_dir_all(&lacking);
+    copy_tree(root.parent().expect("a folder"), &lacking);
+    let mut store = Store::open(&root).expect("it opens");
+    let photo = the_photo(&store, &crop);
+    let payload = store
+        .tree(&crop)
+        .expect("the tree")
+        .entry(&photo)
+        .expect("the photo")
+        .payload
+        .expect("a payload");
+    let_go_of(&lacking.join("history"), &payload);
+    let mut without = Store::open(lacking.join("history")).expect("it opens");
+    let refused = squash(&mut without, &squashing, &mut Platform).expect_err("no size to state");
+    assert!(
+        matches!(&refused, historica::record::RecordError::UnknownSize { path } if path == "notes/photo.png"),
+        "{refused}"
+    );
+    assert!(refused.to_string().contains("held elsewhere"), "{refused}");
+
+    let squashed = squash(&mut store, &squashing, &mut Platform).expect("squashing");
+    let document = store
+        .get(&squashed.revision)
+        .expect("readable")
+        .expect("held");
+    assert_eq!(
+        document.sizes.get(&photo),
+        Some(&69),
+        "the new revision states the size the bytes have"
+    );
+    assert!(
+        Store::check(store.root()).errors().next().is_none(),
+        "and the store still checks"
+    );
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("a directory");
+    for entry in fs::read_dir(from).expect("a listing") {
+        let entry = entry.expect("an entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("a type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).expect("a copy");
+        }
+    }
 }
 
 #[test]

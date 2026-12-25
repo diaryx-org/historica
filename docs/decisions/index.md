@@ -1145,6 +1145,15 @@ depend on each other in.
   `record_even_unchanged` writes a revision that changed no file, for a
   converter whose source holds one; `historica record` still refuses it.
 
+- [0107 — A line written before sizes is read](0107-a-line-written-before-sizes-is-read.md)
+  0102 refused a `bytes` line with no size, on the premise that no store
+  held one; release candidates wrote them, and recording such a store again
+  renames it. The line is read and the revision keeps its digest. A new
+  revision still always states a size: from the line, or counted from the
+  bytes where the store holds them, and refused as unknown where it does
+  not. A merge taking a contested file no longer needs the folder to hold
+  it. Overturns 0102's refusal and keeps its `u64`.
+
 Not a decision, but the evaluation one of them rests on:
 [`docs/loro.md`](../loro.md) — the initial Loro evaluation, and the conditions
 that would reverse it.
