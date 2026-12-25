@@ -1160,7 +1160,17 @@ depend on each other in.
   brought forward by `historica-migrate`, a crate of its own that copies a
   store and restates what 1.0 would refuse: restated revisions are renamed,
   and so is everything citing them; claims naming them are left behind. The
-  library's `check` over the result is what ends the run. Overturns 0107.
+  library's `check` over the result is what ends the run. Overturns 0107;
+  0109 keeps the crate and makes it a series of steps.
+
+- [0109 — A store is migrated one form at a time](0109-a-store-is-migrated-one-form-at-a-time.md)
+  `historica-migrate` becomes a library of steps, one per version boundary
+  at which the stored form changed, run in order from the store's form to
+  the one asked for. A store records no form since rc.1, so its form is read
+  from what it holds. Each step owns its digest, grammar and `format.txt`, so
+  a later library cannot change what it writes; several steps give one map
+  of old digests to new. v0.2.0's numbered form is refused by name. An app
+  calls it with its own filesystem. Amends 0108: the crate is kept.
 
 Not a decision, but the evaluation one of them rests on:
 [`docs/loro.md`](../loro.md) — the initial Loro evaluation, and the conditions

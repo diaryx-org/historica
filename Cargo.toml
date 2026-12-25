@@ -47,8 +47,9 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)', 'cfg(v
 # `[package] version` of its own, because each is released on its own (and
 # `view` not at all); the version below is historica's alone.
 #
-# `migrate` is historica-migrate, which restates a store an earlier release
-# wrote in the form this one reads (decision 0108). It is not published.
+# `migrate` is historica-migrate, the steps that bring a store an earlier
+# release wrote to the form this one reads (decisions 0108 and 0109). It is not
+# published.
 #
 # `view/hub` is not a member. It is a workspace of its own inside `view/`,
 # because the hub's worker resolves the wasm-bindgen workers-rs needs and the

@@ -1,0 +1,8 @@
+# What recording does not take. One rule a line: `skip <path>`, `skip <path>/`
+# for everything under it, or `skip-suffix <ending>`. A `#` line says nothing.
+#
+# These are written by an operating system rather than by anyone, and this is a
+# default rather than a decision — delete any line you disagree with.
+skip-suffix .DS_Store
+skip-suffix Thumbs.db
+skip-suffix desktop.ini

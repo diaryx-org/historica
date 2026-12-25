@@ -49,9 +49,9 @@ argument in its rustdoc, and the choice behind it is written down in
 The binary decides nothing the library has not: every answer a command gives is
 one a caller can ask for directly.
 
-Beside them, four crates built on the library from outside it, each with its
-own version, decisions and changelog. Each was its own repository and moved
-here with its history:
+Beside them, crates built on the library from outside it, each with its own
+version. The first four have their own decisions and changelog, and each was
+its own repository and moved here with its history:
 
 | Directory | Crate | What it is |
 |---|---|---|
@@ -59,6 +59,7 @@ here with its history:
 | [`minisign/`](minisign) | `historica-minisign` | signed claims that vouch for a revision, and the keys a copy trusts |
 | [`remark/`](remark) | `historica-remark` | a reader's remarks on a chain, and the layer that carries them back |
 | [`view/`](view) | `historica-view` | a browser view of a store's history and the page a published copy is read through; in `view/hub`, a hub that serves one; and in `view/app`, the same pages in a window or a terminal |
+| [`migrate/`](migrate) | `historica-migrate` | the steps that bring a store an earlier release wrote to the form this one reads, one version at a time; a library an app can call, and a command over it (not published) |
 
 Each reaches only the library's public API, as any other caller would.
 `historica git …` and `historica minisign …` run `historica-git` and
@@ -131,6 +132,11 @@ spelling — `historica-2` — rather than a number, and the pre-1.0 spellings
 `historica-v0` through `historica-v5` are refused by name and never reused.
 This is the promise that would be expensive to retract, which is why it is the
 one 1.0 was cut for.
+
+A store a release before 1.0 wrote may hold a spelling 1.0 refuses, and the
+library does not read it. [`historica-migrate`](migrate) copies such a store
+forward, one form at a time, and says which revisions it renamed (decisions
+0108 and 0109).
 
 The **Rust API** promises ordinary semver, which before 1.0 it did not: a
 change a caller would have to edit their own code for takes a 2.0, and the

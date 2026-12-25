@@ -1,41 +1,147 @@
-//! Restates a store an earlier Historica wrote in the form 1.0 reads.
+//! Brings a store an earlier Historica wrote forward to the form this one
+//! reads, one version at a time.
 //!
-//! Historica 1.0 reads one format and refuses the rest (decision 0108), so a
-//! store written before it is brought forward here, once, and outside the
-//! library: nothing in `historica` knows an old form existed.
+//! Historica 1.0 reads one format and refuses the rest (decision 0108), and
+//! the library knows nothing of the forms before it. This crate is where they
+//! are known. It is a series of steps, one for each boundary at which the
+//! stored form changed, oldest first, and a migration runs every step from the
+//! form the store is in to the one asked for, as a database applies its
+//! migrations (decision 0109).
 //!
-//! A revision is named by the digest of its own bytes, so restating one renames
-//! it, and every revision that cites it by `parent` or `supersedes` is restated
-//! in turn. [`migrate`] therefore never works in place. It writes a second
-//! store beside the first and leaves the first alone, and [`Outcome`] says
-//! which revision became which.
+//! # The forms
 //!
-//! What it restates is listed in `restate`, and is not every form a release
-//! candidate ever wrote: a store holding one that is not listed fails the
-//! `check` that ends the run, and nothing is claimed about the copy.
+//! What each release wrote, from the tags and the decisions. A form is named
+//! for the first release that wrote it.
+//!
+//! | Form | Written by | What marks it | Here |
+//! |------|-----------|---------------|------|
+//! | [`Form::V0_2`] | v0.2.0, and development builds before rc.1 | `historica-v0` to `historica-v5` at the top of `historica.txt` and every document; rules in `skipped.txt` | refused: [`Error::Unsupported`] |
+//! | [`Form::Rc1`] | v1.0.0-rc.1 to rc.7 (there is no rc.3 tag) | a `bytes` line with no size; rc.1 to rc.4 also a `cache/` inside the store | restated to [`Form::V1`] |
+//! | [`Form::V1`] | v1.0.0-rc.8 and later | a `bytes` line always states its size | the form 1.0 reads |
+//!
+//! Releases that changed something without a new form:
+//!
+//! - **rc.5** kept its caches outside the store (decision 0078) and deletes a
+//!   `cache/` it finds. The step from [`Form::Rc1`] leaves one out.
+//! - **rc.6** let a copy go without the bytes of a file of bytes (the
+//!   proposal `bytes-held-elsewhere`). Nothing is spelled differently; a
+//!   payload is just absent.
+//! - **rc.8** wrote a size on every new `bytes` line (decision 0083), went on
+//!   reading a line without one, and a carry or a squash restated such a line
+//!   as it found it. So an rc.8 store can hold the older line, and is then in
+//!   [`Form::Rc1`] here.
+//! - **After rc.8**, a resolution that empties its file is spelled `nothing`,
+//!   and bookmarks under `names/change-sets/` are change sets (decision
+//!   0091). Both are new spellings, which no older store holds, so they need
+//!   no step.
+//!
+//! Before v0.2.0 the store had other markers and suffixes (decisions 0020
+//! and 0021); no tag wrote them, and such a folder is [`Error::NotAStore`].
+//!
+//! # How a store's form is known
+//!
+//! It is read from what the store holds. From rc.1 on, `historica.txt` begins
+//! with the unnumbered preamble and its header block is empty, so nothing
+//! says which release wrote a store, and a store an rc.1 wrote and nobody
+//! gave a file of bytes is already in the form 1.0 reads. [`survey`] asks
+//! each form no step brings forward, then each step, oldest first, for a
+//! file in its form, and the first that names one is the store's form.
+//!
+//! # What a migration does
+//!
+//! A revision is named by the digest of its bytes, so a restated revision
+//! has a new name, and so does every revision citing it by `parent` or
+//! `supersedes`. A migration therefore never works in place: it writes a
+//! second store, and the one it reads is never written. [`Outcome::renamed`]
+//! maps each revision's digest in the store read to its digest in the one
+//! written, across every step. A bookmark pinning a renamed revision pins
+//! what it became. A file under `claims/` naming one vouches for bytes the new
+//! store does not hold, so it is left out and listed in
+//! [`Outcome::claims_left`]. The same store in always gives the same store
+//! out, so copies migrated apart agree.
+//!
+//! A store brought to [`Form::LATEST`] is checked by the library's `check`
+//! before the run succeeds, which is what lets the steps be incomplete: a
+//! store holding something no step restates is reported as
+//! [`Error::Unsound`] rather than passed off as migrated.
+//!
+//! Nothing here prints or exits, and every file is reached through the
+//! [`Filesystem`] a host hands over: [`migrate_on`] for an app, [`migrate`]
+//! for a folder on disk.
+
+#![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
-use historica::format::digest;
-use historica::store::{FORMAT_FILE, FORMAT_NOTE, Store};
+use historica::fs::{Disk, Filesystem};
+use historica::store::Store;
 
-/// The line every document begins with.
-const PREAMBLE: &str = "historica";
+mod digest;
+mod error;
+mod form;
+mod stage;
+mod steps;
 
-/// What a run did.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Outcome {
+pub use error::Error;
+pub use form::Form;
+
+use stage::Stage;
+use steps::revision::is_revision;
+use steps::{STEPS, Step, UNSUPPORTED, Unsupported};
+
+/// What [`survey`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Survey {
+    /// The oldest form the store holds anything in.
+    pub form: Form,
+    /// A file below the store in that form, or `None` where the store is in
+    /// [`Form::LATEST`] and so holds nothing older.
+    pub evidence: Option<PathBuf>,
+    /// Whether a step brings the store forward from its form.
+    pub supported: bool,
     /// How many revision documents the store holds.
     pub revisions: usize,
-    /// Each revision that was restated, by the digest it had, and the digest it
-    /// has in the new store.
+}
+
+impl Survey {
+    /// Whether the store is in an older form than the library reads.
+    pub fn needs_migration(&self) -> bool {
+        self.form < Form::LATEST
+    }
+}
+
+impl fmt::Display for Survey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} revisions, in {}", self.revisions, self.form)?;
+        if let Some(evidence) = &self.evidence {
+            write!(f, " (as {} shows)", evidence.display())?;
+        }
+        if !self.needs_migration() {
+            writeln!(f, "; nothing to migrate")
+        } else if self.supported {
+            writeln!(f, "; a migration brings it to {}", Form::LATEST)
+        } else {
+            writeln!(f, "; nothing here brings it forward")
+        }
+    }
+}
+
+/// What a run did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    /// The form the store read was in.
+    pub from: Form,
+    /// The form the store written is in.
+    pub to: Form,
+    /// How many revision documents the store holds.
+    pub revisions: usize,
+    /// What each step did, in the order they ran.
+    pub steps: Vec<StepOutcome>,
+    /// Each revision that was restated, by the digest it had in the store
+    /// read, and the digest it has in the store written.
     pub renamed: BTreeMap<String, String>,
-    /// How many `bytes` lines were given the size they did not state.
-    pub sized: usize,
     /// Bookmarks that pinned a restated revision and now pin what it became.
     pub names: Vec<PathBuf>,
     /// Files under `claims/` that name a restated revision, and so vouch for
@@ -45,17 +151,55 @@ pub struct Outcome {
     /// hold. They are cited as before; if another copy holds one and restates
     /// it, the citation here no longer names it.
     pub cited_elsewhere: BTreeSet<String>,
+    /// Whether the library's `check` judged the store written. It does when
+    /// [`Outcome::to`] is [`Form::LATEST`], and cannot otherwise.
+    pub checked: bool,
+}
+
+/// What one step did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepOutcome {
+    /// The form it read.
+    pub from: Form,
+    /// The form it wrote.
+    pub to: Form,
+    /// How many revisions it renamed.
+    pub renamed: usize,
+    /// What it restated, and how many of each.
+    pub restated: Vec<Restated>,
+}
+
+/// A kind of thing a step restated, and how many.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restated {
+    /// What it was, for a person: "`bytes` lines given their size".
+    pub what: &'static str,
+    /// How many.
+    pub count: usize,
 }
 
 impl fmt::Display for Outcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
             f,
-            "{} revisions, {} restated ({} `bytes` lines given a size)",
+            "{} revisions, {} restated, from {} to {}",
             self.revisions,
             self.renamed.len(),
-            self.sized
+            self.from,
+            self.to
         )?;
+        for step in &self.steps {
+            write!(
+                f,
+                "step {} -> {}:",
+                step.from.first_written_by(),
+                step.to.first_written_by()
+            )?;
+            for restated in &step.restated {
+                write!(f, " {} {};", restated.count, restated.what)?;
+            }
+            writeln!(f, " {} revisions renamed", step.renamed)?;
+        }
         for (was, is) in &self.renamed {
             writeln!(f, "  {was} -> {is}")?;
         }
@@ -72,310 +216,189 @@ impl fmt::Display for Outcome {
         for cited in &self.cited_elsewhere {
             writeln!(f, "cited but not held, so cited as before: {cited}")?;
         }
+        if !self.checked {
+            writeln!(f, "not checked: the library reads {}", Form::LATEST)?;
+        }
         Ok(())
     }
 }
 
-/// Why a store was not migrated.
-#[derive(Debug)]
-pub enum Error {
-    /// Reading or writing a file failed.
-    Io(PathBuf, io::Error),
-    /// The folder to read has no `historica.txt` beginning with the preamble.
-    NotAStore(PathBuf),
-    /// The folder to write exists. Nothing is ever overwritten.
-    Exists(PathBuf),
-    /// A `bytes` line states no size and the store holds neither the payload
-    /// nor the document that stands where a forgotten one was, so nothing here
-    /// says how big it is.
-    UnknownSize {
-        /// The revision document holding the line.
-        revision: PathBuf,
-        /// The payload it names.
-        payload: String,
-    },
-    /// The new store was written and `check` found it unsound: most likely the
-    /// old one holds a form this crate does not restate. It is left where it
-    /// was written, to be read.
-    Unsound(PathBuf, Vec<String>),
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(path, error) => write!(f, "{}: {error}", path.display()),
-            Self::NotAStore(path) => write!(
-                f,
-                "{} is not a Historica store: it has no `historica.txt` beginning `{PREAMBLE}`",
-                path.display()
-            ),
-            Self::Exists(path) => write!(
-                f,
-                "{} exists, and a migration only writes a store that does not",
-                path.display()
-            ),
-            Self::UnknownSize { revision, payload } => write!(
-                f,
-                "{} names the bytes {payload} without their size, and this store does not hold \
-                 them; fetch them with the Historica that wrote the store, then migrate",
-                revision.display()
-            ),
-            Self::Unsound(path, findings) => {
-                writeln!(
-                    f,
-                    "the store written at {} does not pass `check`, so it is not a migration:",
-                    path.display()
-                )?;
-                for finding in findings {
-                    writeln!(f, "  {finding}")?;
-                }
-                Ok(())
-            }
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
-/// One revision document as the old store holds it.
-struct Old {
-    /// Where it is, below the store.
-    path: PathBuf,
-    text: String,
-}
-
-/// Copies the store at `from` to `to`, restating what 1.0 would refuse.
-///
-/// `from` is read and never written. `to` must not exist. Every file is copied
-/// to the path it had, since a path in a store is presentation; what differs
-/// is the bytes of the restated revisions, the bookmarks that pinned them, the
-/// claims left behind, and `format.txt`, which is the one this build writes.
+/// The form of the store at `store`, on disk. See [`survey_on`].
 ///
 /// # Errors
 ///
-/// See [`Error`]. After [`Error::Unsound`] the new store is on disk; after any
-/// other it may be partly written, and is safe to delete.
+/// [`Error::NotAStore`], or [`Error::Io`] where a file cannot be read.
+pub fn survey(store: &Path) -> Result<Survey, Error> {
+    survey_on(&Disk, store)
+}
+
+/// The form of the store at `store` on `files`, read from what it holds.
+/// Nothing is written.
+///
+/// # Errors
+///
+/// [`Error::NotAStore`], or [`Error::Io`] where a file cannot be read.
+pub fn survey_on<F: Filesystem>(files: &F, store: &Path) -> Result<Survey, Error> {
+    let stage = open(files, store)?;
+    surveyed(&stage, UNSUPPORTED, STEPS)
+}
+
+/// Copies the store at `from` to `to`, on disk, in [`Form::LATEST`]. See
+/// [`migrate_on`].
+///
+/// # Errors
+///
+/// See [`migrate_on`].
 pub fn migrate(from: &Path, to: &Path) -> Result<Outcome, Error> {
-    let about = from.join("historica.txt");
-    match fs::read_to_string(&about) {
-        Ok(text) if text.lines().next() == Some(PREAMBLE) => {}
-        _ => return Err(Error::NotAStore(from.to_owned())),
+    migrate_on(&Disk, from, to, Form::LATEST)
+}
+
+/// Copies the store at `from` to `to` on `files`, in `target`, running every
+/// step from the store's form to `target` in order.
+///
+/// `from` is read and never written. `to` must not exist. Every file is copied
+/// to the path it had, since a path in a store is presentation; what differs
+/// is what the steps restate, the revisions renamed because of it, the
+/// bookmarks that pinned them, and the claims left out. A store already in
+/// `target` is copied as it is.
+///
+/// # Errors
+///
+/// See [`Error`]. After [`Error::Unsound`] the new store is on disk; after an
+/// [`Error::Io`] it may be partly written, and is safe to delete; after any
+/// other, nothing was written.
+pub fn migrate_on<F: Filesystem>(
+    files: &F,
+    from: &Path,
+    to: &Path,
+    target: Form,
+) -> Result<Outcome, Error> {
+    run(files, from, to, target, UNSUPPORTED, STEPS)
+}
+
+/// The store at `root`, with every file it holds, refused unless its
+/// `historica.txt` begins with a preamble.
+fn open<'f, F: Filesystem>(files: &'f F, root: &Path) -> Result<Stage<'f>, Error> {
+    let about = root.join("historica.txt");
+    match files.read(&about) {
+        Ok(text) if text.starts_with(b"historica") => {}
+        _ => return Err(Error::NotAStore(root.to_owned())),
     }
-    if to.exists() {
+    Stage::read(files, root)
+}
+
+fn surveyed(
+    stage: &Stage<'_>,
+    unsupported: &[Unsupported],
+    steps: &[Step],
+) -> Result<Survey, Error> {
+    let revisions = stage.paths().filter(|path| is_revision(path)).count();
+    for form in unsupported {
+        if let Some(evidence) = (form.holds)(stage)? {
+            return Ok(Survey {
+                form: form.form,
+                evidence: Some(evidence),
+                supported: false,
+                revisions,
+            });
+        }
+    }
+    for step in steps {
+        if let Some(evidence) = (step.holds)(stage)? {
+            return Ok(Survey {
+                form: step.from,
+                evidence: Some(evidence),
+                supported: true,
+                revisions,
+            });
+        }
+    }
+    Ok(Survey {
+        form: Form::LATEST,
+        evidence: None,
+        supported: true,
+        revisions,
+    })
+}
+
+/// [`migrate_on`] with the lists of forms given, so a test can run steps of
+/// its own.
+fn run<F: Filesystem>(
+    files: &F,
+    from: &Path,
+    to: &Path,
+    target: Form,
+    unsupported: &[Unsupported],
+    steps: &[Step],
+) -> Result<Outcome, Error> {
+    let mut stage = open(files, from)?;
+    if files
+        .look(to)
+        .map_err(|error| Error::Io(to.to_owned(), error))?
+        .is_some()
+    {
         return Err(Error::Exists(to.to_owned()));
     }
-
-    let files = walk(from)?;
-    let mut olds = BTreeMap::new();
-    for path in &files {
-        if path.starts_with("revisions") && named(path, ".rev.txt") {
-            let bytes = read(&from.join(path))?;
-            // A document that is not UTF-8 is not one this can restate; it is
-            // copied as it is and `check` says what it thinks of it.
-            if let Ok(text) = String::from_utf8(bytes) {
-                olds.insert(
-                    digest(text.as_bytes()).to_string(),
-                    Old {
-                        path: path.clone(),
-                        text,
-                    },
-                );
-            }
-        }
+    let survey = surveyed(&stage, unsupported, steps)?;
+    if !survey.supported {
+        return Err(Error::Unsupported {
+            form: survey.form,
+            evidence: survey.evidence.unwrap_or_default(),
+        });
+    }
+    if target < survey.form {
+        return Err(Error::Behind {
+            store: survey.form,
+            target,
+        });
     }
 
     let mut outcome = Outcome {
-        revisions: olds.len(),
-        ..Outcome::default()
+        from: survey.form,
+        to: target,
+        revisions: survey.revisions,
+        steps: Vec::new(),
+        renamed: BTreeMap::new(),
+        names: Vec::new(),
+        claims_left: Vec::new(),
+        cited_elsewhere: BTreeSet::new(),
+        checked: false,
     };
-    let mut sizes = None;
-    let mut news: BTreeMap<String, String> = BTreeMap::new();
-    // Parents first, so that a revision is restated against what its parents
-    // became. Depth-first with a stack of its own, because a history is as
-    // deep as it is long.
-    for start in olds.keys() {
-        let mut stack = vec![start.clone()];
-        while let Some(id) = stack.last().cloned() {
-            if news.contains_key(&id) {
-                stack.pop();
-                continue;
-            }
-            let old = &olds[&id];
-            let waiting: Vec<String> = cited(&old.text)
-                .filter(|cited| olds.contains_key(*cited) && !news.contains_key(*cited))
-                .map(str::to_owned)
-                .collect();
-            if !waiting.is_empty() {
-                stack.extend(waiting);
-                continue;
-            }
-            for cited in cited(&old.text).filter(|cited| !olds.contains_key(*cited)) {
-                outcome.cited_elsewhere.insert(cited.to_owned());
-            }
-            let text = restate(old, &outcome.renamed, &mut outcome.sized, &mut |payload| {
-                if sizes.is_none() {
-                    sizes = Some(payload_sizes(from, &files)?);
-                }
-                Ok(sizes.as_ref().and_then(|sizes| sizes.get(payload).copied()))
-            })?;
-            let now = digest(text.as_bytes()).to_string();
-            if now != id {
-                outcome.renamed.insert(id.clone(), now);
-            }
-            news.insert(id, text);
-            stack.pop();
-        }
-    }
-
-    let restated: BTreeMap<&Path, &str> = olds
+    for step in steps
         .iter()
-        .map(|(id, old)| (old.path.as_path(), news[id].as_str()))
-        .collect();
-    for path in &files {
-        let source = from.join(path);
-        let bytes = if let Some(text) = restated.get(path.as_path()) {
-            text.as_bytes().to_vec()
-        } else if path == Path::new(FORMAT_FILE) {
-            FORMAT_NOTE.as_bytes().to_vec()
-        } else {
-            read(&source)?
-        };
-        let bytes = if path.starts_with("names") {
-            match repointed(&bytes, &outcome.renamed) {
-                Some(bytes) => {
-                    outcome.names.push(path.clone());
-                    bytes
-                }
-                None => bytes,
-            }
-        } else {
-            bytes
-        };
-        if path.starts_with("claims") && names_one(path, &bytes, &outcome.renamed) {
-            outcome.claims_left.push(path.clone());
-            continue;
+        .filter(|step| step.from >= survey.form && step.to <= target)
+    {
+        outcome.steps.push((step.restate)(&mut stage)?);
+    }
+    outcome.renamed = stage.renamed().clone();
+    outcome.names = stage.names.iter().cloned().collect();
+    outcome.cited_elsewhere = std::mem::take(&mut stage.cited_elsewhere);
+
+    let claims: Vec<PathBuf> = stage.paths_in("claims").map(Path::to_owned).collect();
+    for path in claims {
+        if names_one(&path, &stage.bytes(&path)?, &outcome.renamed) {
+            stage.remove(&path);
+            outcome.claims_left.push(path);
         }
-        let target = to.join(path);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|error| Error::Io(parent.to_owned(), error))?;
-        }
-        fs::write(&target, bytes).map_err(|error| Error::Io(target.clone(), error))?;
     }
 
-    let report = Store::check(to);
-    if !report.is_ok() {
-        return Err(Error::Unsound(
-            to.to_owned(),
-            report.errors().map(ToString::to_string).collect(),
-        ));
+    stage.write_to(to)?;
+
+    if target == Form::LATEST {
+        let report = Store::<F>::check_on(files, to);
+        if !report.is_ok() {
+            return Err(Error::Unsound(
+                to.to_owned(),
+                report.errors().map(ToString::to_string).collect(),
+            ));
+        }
+        outcome.checked = true;
     }
     Ok(outcome)
 }
 
-/// The header lines of a revision document: everything before the blank line
-/// that begins its message, which is anybody's words and is never read here.
-fn headers(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().take_while(|line| !line.is_empty())
-}
-
-/// The revisions a document cites.
-fn cited(text: &str) -> impl Iterator<Item = &str> {
-    headers(text).filter_map(|line| {
-        line.strip_prefix("parent ")
-            .or_else(|| line.strip_prefix("supersedes "))
-    })
-}
-
-/// One revision document in the form 1.0 reads. Every old form this crate
-/// knows is restated here, and there are two:
-///
-/// - a `parent` or `supersedes` line naming a revision that was itself
-///   restated names what it became, and the run of such lines is sorted again,
-///   since repeated headers are in the order of their values;
-/// - a `bytes` line that stops at its digest, as written before decision 0083,
-///   states the size `size_of` gives for the payload (decision 0102).
-fn restate(
-    old: &Old,
-    renamed: &BTreeMap<String, String>,
-    sized: &mut usize,
-    size_of: &mut dyn FnMut(&str) -> Result<Option<u64>, Error>,
-) -> Result<String, Error> {
-    let (head, message) = match old.text.find("\n\n") {
-        Some(at) => old.text.split_at(at + 1),
-        None => (old.text.as_str(), ""),
-    };
-    let mut lines: Vec<String> = Vec::new();
-    for line in head.lines() {
-        let words: Vec<&str> = line.split(' ').collect();
-        lines.push(match words[..] {
-            ["parent" | "supersedes", cited] if renamed.contains_key(cited) => {
-                format!("{} {}", words[0], renamed[cited])
-            }
-            ["bytes", file, payload] => {
-                let Some(size) = size_of(payload)? else {
-                    return Err(Error::UnknownSize {
-                        revision: old.path.clone(),
-                        payload: payload.to_owned(),
-                    });
-                };
-                *sized += 1;
-                format!("bytes {file} {payload} {size}")
-            }
-            _ => line.to_owned(),
-        });
-    }
-    for keyword in ["parent ", "supersedes "] {
-        let run: Vec<usize> = (0..lines.len())
-            .filter(|&at| lines[at].starts_with(keyword))
-            .collect();
-        let mut values: Vec<String> = run.iter().map(|&at| lines[at].clone()).collect();
-        values.sort();
-        for (at, value) in run.into_iter().zip(values) {
-            lines[at] = value;
-        }
-    }
-    let mut text = lines.join("\n");
-    if head.ends_with('\n') {
-        text.push('\n');
-    }
-    text.push_str(message);
-    Ok(text)
-}
-
-/// How many bytes each payload this store can speak for holds: every file in
-/// `operations/` by its own digest, and every payload that was forgotten by
-/// the `length` of the document standing where it was.
-fn payload_sizes(from: &Path, files: &[PathBuf]) -> Result<BTreeMap<String, u64>, Error> {
-    let mut sizes = BTreeMap::new();
-    for path in files.iter().filter(|path| path.starts_with("operations")) {
-        let bytes = read(&from.join(path))?;
-        sizes.insert(digest(&bytes).to_string(), bytes.len() as u64);
-        if named(path, ".ops.txt")
-            && let Ok(text) = std::str::from_utf8(&bytes)
-        {
-            let header = |keyword: &str| headers(text).find_map(|line| line.strip_prefix(keyword));
-            if let (Some(forgets), Some(length)) = (header("forgets "), header("length "))
-                && let Ok(length) = length.parse()
-            {
-                sizes.insert(forgets.to_owned(), length);
-            }
-        }
-    }
-    Ok(sizes)
-}
-
-/// A bookmark's file with its pin moved to what the pinned revision became, or
-/// `None` where it pins nothing that was restated.
-fn repointed(bytes: &[u8], renamed: &BTreeMap<String, String>) -> Option<Vec<u8>> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
-    let now = renamed.get(first.strip_prefix("revision ")?)?;
-    let end = if text.contains('\n') { "\n" } else { "" };
-    Some(format!("revision {now}{end}{rest}").into_bytes())
-}
-
-/// Whether a file under `claims/` names a restated revision, in its path or in
-/// what it says.
+/// Whether a file under `claims/` names a revision the store read held and
+/// the store written does not, in its path or in what it says.
 fn names_one(path: &Path, bytes: &[u8], renamed: &BTreeMap<String, String>) -> bool {
     let path = path.to_string_lossy();
     let text = String::from_utf8_lossy(bytes);
@@ -384,35 +407,5 @@ fn names_one(path: &Path, bytes: &[u8], renamed: &BTreeMap<String, String>) -> b
         .any(|was| path.contains(was.as_str()) || text.contains(was.as_str()))
 }
 
-fn named(path: &Path, suffix: &str) -> bool {
-    path.file_name()
-        .is_some_and(|name| name.to_string_lossy().ends_with(suffix))
-}
-
-fn read(path: &Path) -> Result<Vec<u8>, Error> {
-    fs::read(path).map_err(|error| Error::Io(path.to_owned(), error))
-}
-
-/// Every file below `root`, as a path relative to it, in a stable order.
-fn walk(root: &Path) -> Result<Vec<PathBuf>, Error> {
-    let mut files = Vec::new();
-    let mut directories = vec![PathBuf::new()];
-    while let Some(directory) = directories.pop() {
-        let here = root.join(&directory);
-        let entries = fs::read_dir(&here).map_err(|error| Error::Io(here.clone(), error))?;
-        for entry in entries {
-            let entry = entry.map_err(|error| Error::Io(here.clone(), error))?;
-            let path = directory.join(entry.file_name());
-            let kind = entry
-                .file_type()
-                .map_err(|error| Error::Io(root.join(&path), error))?;
-            if kind.is_dir() {
-                directories.push(path);
-            } else if kind.is_file() {
-                files.push(path);
-            }
-        }
-    }
-    files.sort();
-    Ok(files)
-}
+#[cfg(test)]
+mod tests;

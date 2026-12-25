@@ -1,0 +1,54 @@
+historica
+
+This folder is a Historica store: the recorded history of the files beside it.
+
+Everything in it is text you can read, and none of it needs Historica to read.
+Identity comes from content — a document is named by the SHA-256 of its own
+bytes, which `shasum -a 256` prints — so a filename here is only ever
+presentation. Renaming anything in this folder breaks nothing, and filing it
+into directories of your own breaks nothing either.
+
+  revisions/      one file per revision: who recorded what, when, and why, and
+                  which revisions came before it, filed under the year and
+                  month it was recorded in.
+  operations/     what each revision did, filed under the revision that did it,
+                  at the path the file had, under that same year and month. A
+                  `.ops.txt` file lists the lines that revision deleted and
+                  inserted; every other file there is a file's own content,
+                  stored whole.
+  names/          bookmarks, one line each, and at most one more: a second
+                  line saying `private` keeps the bookmark's own name out of
+                  an `export`. A bookmark's name is its path below here
+                  without `.txt`, so a name may have directories in it —
+                  `names/feature/x.txt` is the bookmark `feature/x`. The only
+                  files here that change.
+  skipped/        what recording does not take, one rule to a file. A rule
+                  is a key, a space, and a value: `skip <path>` and `skip
+                  <path>/`, or `skip-name <name>` and `skip-name <name>/`,
+                  where the name is one path component and `*` is any run of
+                  characters in it. `private` and `private-name` say the same
+                  things and are not written into an `export`.
+  format.txt      every grammar above, spelled out: what each line of each
+                  document means, and how to materialise a file from them
+                  with an editor and `shasum`. Read that one if you have no
+                  Historica and want your files back.
+
+The first line of this file states the format. A reader that does not know
+that format refuses the store rather than guessing at what it would be
+leaving out.
+
+Under that line is a blank one, and under that this note, which is for you and
+which nothing reads. The gap between them is reserved: it is where a later
+Historica will state what a store uses that this one had no name for, so that
+an older reader is told it is old rather than left to read the store wrong. It
+is empty in every store this release writes, and a reader meeting anything
+there refuses the store and says so. Keep the blank line if you write a note
+of your own here.
+
+Whether this copy is whole is a different question from whether it contradicts
+itself, and `historica check --complete` asks both. Plain `check` fails only on
+a store that disagrees with itself; `--complete` also fails where a revision
+names bytes this copy does not hold, which is what a backup about to be trusted
+— or a sync that should have finished — is asking.
+
+`historica help` lists what the tool can do with all of this.

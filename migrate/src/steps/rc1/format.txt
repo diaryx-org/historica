@@ -1,0 +1,385 @@
+How to read this store without Historica
+========================================
+
+Everything here is UTF-8 text with Unix line endings, and every document is
+named by the SHA-256 of its own bytes. `shasum -a 256 <file>` prints that
+digest, and it is the only name a document has: a filename is presentation
+and may be anything.
+
+Every document begins with the preamble line `historica`, which names the one
+format this store keeps. A reader that meets any other spelling there refuses
+that document rather than guessing at what it would be leaving out.
+
+Two identifiers appear throughout and are never digests, because they are
+spelled in an alphabet no hexadecimal digest can be:
+
+  a change ID    24 characters from `k` to `z`. The piece of work a revision
+                 is a version of. Amending produces a new revision with the
+                 same change ID.
+  a file ID      24 characters from `k` to `z`. A file, for as long as it
+                 exists, whatever path it is at. Paths are properties of a
+                 file, never its identity.
+
+
+historica.txt — what this folder is, and what it uses
+------------------------------------------------------
+
+  historica
+
+  This folder is a Historica store: the recorded history of the files
+  beside it.
+  ...
+
+The first line is the preamble, the same one every document here begins with,
+and it is what a reader checks before it reads anything else. Then a blank
+line, then a note for whoever opens the folder, which no reader parses.
+
+Between the preamble and the blank line is a block of headers, and it is
+empty. Nothing this format defines is written there. It is reserved, so that a
+later Historica has somewhere to say what a store uses that this one had no
+name for: a reader meeting a line it does not know there refuses the store and
+says a newer Historica likely wrote it, rather than reading the parts it
+recognises and calling the result a history. So the blank line matters if you
+write a note of your own — a note beginning on the second line is read as one
+of those headers, and refused as one.
+
+The block can be here because this file is not hashed and nothing references
+it. It could not be in a document: a document is named by the digest of its
+own bytes, so a line added to one renames it, and a store could not gain a
+gate without every revision in it changing identity.
+
+
+revisions/*.rev.txt — who recorded what, when, and why
+------------------------------------------------------
+
+  historica
+  change qpvuntsmwlrkzxonmvtplsyq
+  author Adam Harris <adam@example.com>
+  when 2026-08-19T09:12:04-06:00
+  add nrqvtkzlmwyxsptonvqrklmz notes.txt
+  add swtlmnkqvzyrxopwstlnmkqv README.md
+  text nrqvtkzlmwyxsptonvqrklmz 3eca7ea48b0da0ad30bee679c92c7b68d487547068b6914d10a64e8cedb03f51
+  text swtlmnkqvzyrxopwstlnmkqv 11db37f8c5cb4384341f3e5240d5c7f4d6fb3bdf90d95337f7c57b456a5eb162
+
+  Start the notes both hands will edit
+
+A root, so no `parent` line. Headers, then one blank line, then the message
+verbatim; a document with no message has no blank line either. Headers appear
+in this order, and repeated ones are sorted by the value that follows them:
+
+  change <change ID>              exactly once.
+  parent <digest>                 a revision this one is recorded against.
+                                  None means a root; two or more means a merge.
+  supersedes <digest>             a revision this one replaces.
+  author <name and address>       who did the work.
+  when <RFC 3339 timestamp>       when they did it.
+  revised-by <name and address>   who rewrote it, if that is someone else.
+  revised <RFC 3339 timestamp>    when it was rewritten. Present exactly when
+                                  `supersedes` is.
+  add <file ID> <path>            a file this revision brings into existence.
+  move <file ID> <path>           where a file this revision moves goes.
+  mode <file ID> <plain|executable>
+                                  whether a file can be run, stated by the
+                                  revision that changes it. A file no `mode`
+                                  line has ever named is plain.
+  drop <file ID>                  a file this revision removes from the file
+                                  set. Its history is untouched.
+  edit <file ID> <digest>         the document in `operations/` that says what
+                                  this revision did to that file.
+  text <file ID> <digest>         the payload in `operations/` an added file
+                                  arrives as, read as lines.
+  bytes <file ID> <digest> <size>
+                                  the payload that is a file's whole content,
+                                  which has no lines and never merges, and how
+                                  many bytes it holds: what `wc -c` prints for
+                                  it, in decimal with no leading zero. A line
+                                  that stops at the digest is refused.
+  link <file ID> <target>         where a link points, stated by the revision
+                                  that adds it — where `text` or `bytes` would
+                                  have stated content — and restated by any
+                                  revision that changes it. The target is the
+                                  rest of the line, and has two spellings:
+
+                                    link kx.. file:<file ID>
+                                    link kx.. ../elsewhere/notes.txt
+
+                                  The first is a link to a file *in this
+                                  history*, by identity, so it follows that
+                                  file through every rename. The second is the
+                                  string a person wrote, kept as the string it
+                                  is, for a target this history knows nothing
+                                  about. No revision may drop a file while a
+                                  `file:` link still names it.
+  <tool>.<fact> <value>           a header some other tool wrote, and the dot
+                                  is what says so: no header this format
+                                  defines holds one, as in
+                                  `diaryx.review-url`. Ignore it; it hashes
+                                  like everything else.
+
+Paths are slash-separated and relative to the folder beside this one, and
+spelled in Unicode normal form C — so `café.md` holds one U+00E9 rather than
+`e` and a combining acute. That is what most things write; if your editor
+writes the other one, the two look identical and only one of them parses.
+
+
+operations/*.ops.txt — what a revision did to one file
+-------------------------------------------------------
+
+  historica
+  result cb6ada97d1b93c8500aa1b3312fade8453a118126196c2a0f257b801f7b56118
+
+  delete 2 1
+  -charlie
+  insert 3
+  +echo
+
+Preamble, then headers, then one blank line, then the operations.
+
+  result <digest>   the SHA-256 of the file this document produces. Every
+                    document this tool writes states one. It is the
+                    checkpoint: replay the operations by hand, `shasum -a 256`
+                    the file you get, and compare.
+  forgets <digest>  this document stands in for another whose bytes were
+                    destroyed. See "Forgetting" below.
+
+Each operation is a line, then the lines it concerns:
+
+  insert <at>          followed by one `+line` per item inserted.
+  delete <at> <count>  followed by one `-line` per item removed, quoted
+                       verbatim so a replay can check itself.
+
+**Positions are indices into the state at the revision's parents**, counted
+from zero, and none of them move. `delete 2 1` then `insert 3` both count into
+the same fixed file, which is what lets you check a document by eye against
+one state. An insert at a position goes before whatever that state held there;
+an insert at the state's length goes at the end.
+
+Operations are sorted by position, never overlap, and never state one fact
+twice, so exactly one byte sequence spells any set of operations.
+
+Two lines stand outside the item grammar, and both begin with a backslash:
+
+  \ no newline   the item above it is the file's last and ends without a
+                 newline. Only a file's last item may.
+  \ forgotten    the item above it had its text destroyed. See below.
+
+An item's own text may hold anything, including a carriage return; the
+document's newline is the terminator, and the text is everything before it.
+
+
+operations/*.ops.txt — a merge's file, stated whole
+----------------------------------------------------
+
+A file at a merge whose parents disagree is stated by reference rather than as
+a delta. It is filed under the same suffix, and its body is what tells the two
+apart: this one begins with `keep` or a bare `insert`.
+
+  historica
+  result 6ca6c14ef2adc8050792d39e9f46b2500af1b9cb71287b3124bc73b8a040c7bf
+
+  keep 3eca7ea48b0da0ad30bee679c92c7b68d487547068b6914d10a64e8cedb03f51 0 1
+  keep 10dcea499a0cf3294873721b1ba43287cc7493b83b7d0aa668047e8f2eaec271 0 1
+  keep 3eca7ea48b0da0ad30bee679c92c7b68d487547068b6914d10a64e8cedb03f51 1 1
+  insert
+  +foxtrot
+  keep cbddb8c4c5a54826d39742b1fd53b9a5b4fa9c25cd919c2b82f7aa54198aa502 0 1
+
+The pieces are the file, in file order, and assembling them is concatenation.
+
+  keep <digest> <first> <count>   a run of items taken from another document,
+                                  counted in that document's order. A document
+                                  "mints" the items its `+` lines insert, in
+                                  the order they appear; a payload mints its
+                                  lines. `keep D 0 1` is D's first such item.
+  insert                          followed by one `+line` per item, exactly as
+                                  above, `\ no newline` included.
+
+A run kept is a run *named*, never restated, which is why a resolution is not
+self-contained prose: reading one means opening the documents it names. That
+is the price of the property it buys — a kept line survives under its own
+name, so a branch that edits it merges with it rather than colliding with a
+copy of it.
+
+Pieces are maximal. Two `keep`s of one document whose ranges meet are one
+`keep`, and two `insert`s that meet are one `insert`, so exactly one byte
+sequence spells any resolution. A `result` is mandatory here.
+
+A merge that leaves the file with nothing in it has no pieces to state. Its
+body is the one line `nothing`, and its `result` is the digest of no bytes,
+which is what `shasum -a 256 < /dev/null` prints. A body with no lines at all
+is not that: it is a document cut short.
+
+
+operations/<anything else> — a file's own content
+--------------------------------------------------
+
+Every other file in `operations/` is a payload: a file's content, stored
+whole, with no format of its own. Its only claim is its digest. A `text` line
+names one that is read as lines; a `bytes` line names one that is not.
+
+A payload that was forgotten is not there, and a document stands where it
+was — see "Forgetting" below.
+
+A payload a `bytes` line names may also be missing because this copy never
+took it, or let it go: another copy holds it. Nothing stands where it was, and
+nothing needs to. The digest is the whole of what the revision says, and any
+copy holding bytes that hash to it can supply them. A `text` payload is never
+left behind like this, because every later version of the file is built on
+it.
+
+
+What a file holds at a revision
+--------------------------------
+
+One recursive rule, with no algorithm in it:
+
+  - a file **created** here (a `text` line) is that payload;
+  - a file **edited** here (an `edit` line naming an operation document) is
+    the parent's state with those operations applied;
+  - a file at a **merge whose parents leave it identically** is that agreed
+    state, and the merge says nothing about it;
+  - a file at a **merge whose parents differ** is its resolution: fetch each
+    `keep`'s run from the document it names, splice the inserts, concatenate.
+
+A file a `link` line names holds none of that: it holds a target, stated by the
+most recent revision to state one. Where two concurrent revisions state
+different targets, the one in the revision with the lower digest wins, exactly
+as it does for two concurrent `move`s.
+
+Every step is one you can do with an editor, and `result` is what you check it
+against. You never have to walk back further than the nearest resolution,
+because a resolution *is* the file.
+
+A merge that states nothing where its parents differ needs the merge
+algorithm — the one thing here that is not arithmetic. This tool never writes
+one, and `docs/decisions/0007-content-and-merge.md` in the Historica source
+describes what reading one takes.
+
+
+Forgetting
+----------
+
+A line can be destroyed without rewriting history. What replaces the document
+holding it is a document with the same shape — the same operations, at the
+same positions, with the same counts and terminators — and `\ forgotten` where
+the text was. It carries `forgets <digest>` naming what it stands in for.
+
+An item forgotten anywhere is forgotten everywhere: if any document that
+quotes it says `\ forgotten`, it is gone, and a file materialising through it
+shows the marker where the lines were. A state showing a marker is not checked
+against a `result`, because those are not the bytes anybody hashed.
+
+A payload of bytes has no lines and no shape to keep, so forgetting one
+destroys the file and leaves this in its place — a document, filed at the name
+the payload had, with the document suffix that says it is one:
+
+  historica
+  forgets 11db37f8c5cb4384341f3e5240d5c7f4d6fb3bdf90d95337f7c57b456a5eb162
+  length 38
+
+Two headers, no blank line, and nothing under it: `forgets` is the payload
+whose bytes were destroyed, still named by the revision's `bytes` line, and
+`length` is how many bytes there were. A `length` header is how you tell this
+apart from the other two grammars in this folder, since neither of them has
+one. That count is the only shape such a
+file has, and keeping it is what lets a reader say how much is gone rather
+than only that something is. There is nothing left to materialise, so the
+file cannot be written out at any revision that held it — what a person does
+about that is record the `drop` that says the file is gone.
+
+
+names/*.txt — bookmarks
+-----------------------
+
+One line each, and at most one more, and the only files here that change. The
+bookmark's name is its path below `names/` without `.txt`, so `names/main.txt`
+is the bookmark `main` and `names/feature/x.txt` is the bookmark `feature/x`.
+A name may have directories in it, and `feature` may be a bookmark while
+`feature/x` is another.
+
+A name is spelled the way a tracked path is: relative, with no empty component
+and no `.` or `..`, no leading or trailing space, no control character, and in
+Unicode normal form C. A backslash is not a separator here and not a character
+either — it is refused, because a name that is one directory on one machine
+and two on another is a bookmark that changes shape when its store is copied.
+
+  change <change ID>   follows the work forward as it is amended.
+  revision <digest>    a pin, which does not move.
+  file <file ID>       a file, wherever it is.
+
+A second line, if there is one, is the word `private`, and it says that the
+bookmark's own name stays out of an `export`. It makes no claim about the
+target and cannot disagree with it. What it withholds is the name and nothing
+else: the revisions a bookmark points at are in the copy already, or the
+bookmark would not have been a candidate to travel.
+
+Names under `change-sets/` are change sets (decision 0091), and every one is a
+pin. `change-sets/<id>` is the tip of a line proposed beside the history,
+where `<id>` is the change of the line's opening revision: one that records
+nothing and whose message is the proposal. `change-sets/<id>/submitted`,
+`/accepted` and `/declined` pin the tip its proposer finished at, the merge
+that took it in, and the tombstone that abandoned it. Unlike any other pin,
+the tip and `submitted` move: forward along the line, as it grows and as
+copies meet.
+
+
+Directories another tool wrote
+-------------------------------
+
+A directory beside these that is not named here belongs to whichever tool
+wrote it. Historica parses nothing in one and reports nothing about one; what
+it does know is how each travels, which is declared once per name rather than
+worked out per tool:
+
+  claims/   travels and unions. Immutable files, each named for what it
+            holds, which a receive adds to without ever overwriting a name it
+            already has. A copy carries them too, except a file that names a
+            revision the copy was not given, and anything filed under that
+            file's name with more after it. Two stores holding one name hold
+            one file, so there is nothing to merge. Adding is all that ever
+            happens: an export bringing a copy up to date carries what the
+            copy lacks and takes nothing away, however much else that run
+            withdraws, because a name missing at one end means "not yet
+            arrived" and never "deleted". A directory in it belongs to the
+            tool of that name, as `claims/git/` does to historica-git; the
+            files directly in it, the months and `heads/` are
+            historica-minisign's.
+  trust/    local only. It never crosses a store boundary, in either
+            direction, by any operation. Copy it yourself if you mean to.
+
+Both are decided by `docs/decisions/0046-who-vouches-for-a-revision.md`, which
+gave them to a signing tool outside Historica. A directory nobody reserved
+travels nowhere: leaving a file behind can be undone by copying it again, and
+carrying one that should have stayed cannot.
+
+`cache/` is a third kind, and Historica's own: derived, nobody's, and
+deletable without loss. Earlier releases kept what Historica had read there;
+Historica keeps that outside the store now, and deletes a `cache/` it finds in
+one.
+
+All of that is about directories somebody else wrote. Where Historica speaks
+about its own layout is the header block in `historica.txt`, described above,
+and a store that says nothing there uses nothing this file does not describe.
+
+
+Checking a store by hand
+-------------------------
+
+  find revisions operations -type f -exec shasum -a 256 {} +
+
+Both directories nest — a revision is filed under the year and month it was
+recorded in, and what it did is filed under it at the path each file had — so
+this walks rather than globs. Depth means nothing to a reader: a file in this
+folder is what its bytes are, wherever it sits.
+
+Every digest a document names should appear in that output. Every `result`
+should match the file you get by replaying. Nothing else in this folder is
+hashed, this file included.
+
+`historica check --complete` is that same walk with the tool holding the pen.
+Plain `check` hashes every file here and fails where the store contradicts
+itself; `--complete` asks the second question — whether every byte a revision
+names is present — and fails where it is not. Without the flag a shortfall is
+a note and the command still succeeds, because a copy still being delivered is
+not a broken one. A backup about to be trusted, or a sync that should have
+finished, is asking the second question.

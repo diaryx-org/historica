@@ -1,0 +1,7 @@
+historica
+result 821578e0bb344406a4b1d01b717e483f6c8db1f08a40326d9ce1a64e3dc964a8
+
+delete 1 1
+-second line
+insert 1
++second line, edited

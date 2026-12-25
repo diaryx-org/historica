@@ -1,24 +1,32 @@
 [package]
 name = "historica-migrate"
 # Its own version rather than the workspace's, which is historica's.
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Restates a store an earlier Historica wrote in the form 1.0 reads"
+description = "Brings a store an earlier Historica wrote forward to the form this one reads, one version at a time"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-# Not released: it is run from this repository against the few stores written
-# before 1.0, and is deleted once none are left. Decision 0108.
+# Not released. Decision 0109 makes it a library an app can call, which is a
+# reason it could be published one day; whether it is, is a separate call.
 publish = false
+
+[lib]
+path = "src/lib.rs"
 
 [[bin]]
 name = "historica-migrate"
 path = "src/main.rs"
 
 [dependencies]
-# The library beside it, for the three things this needs from the format it
-# writes toward: the digest, the note a store carries about itself, and `check`
-# over the result. Reading the old forms is this crate's alone, which is the
-# point of it.
+# The library beside it, for the filesystem a host hands over and for `check`
+# over a result written in the form this release reads. Nothing that describes
+# a form is taken from it: the digest, the note a store carries about itself
+# and every grammar a step reads or writes are this crate's own, so that a
+# later change to the library cannot change what an earlier step writes
+# (decision 0109).
 historica = { version = "1.0.0-rc.8", path = ".." }
+# The digest a document is named by, held here rather than taken from the
+# library for the reason above.
+sha2 = "0.11.0"
