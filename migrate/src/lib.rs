@@ -10,7 +10,7 @@
 //! store beside the first and leaves the first alone, and [`Outcome`] says
 //! which revision became which.
 //!
-//! What it restates is listed in [`restate`], and is not every form a release
+//! What it restates is listed in `restate`, and is not every form a release
 //! candidate ever wrote: a store holding one that is not listed fails the
 //! `check` that ends the run, and nothing is claimed about the copy.
 
