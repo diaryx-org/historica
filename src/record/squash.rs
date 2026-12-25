@@ -383,18 +383,14 @@ fn stating<F: Filesystem, C: Cache>(
             // 0008 leaves a payload two concurrent revisions each stated
             // undecided rather than pick one, and a squash stating either
             // would be the choice nobody made. Decision 0083: the size is the
-            // one the tip's tree states. Decision 0107: where that line was
-            // written before sizes were, it is counted from the bytes, and
-            // where they are not here the squash says it cannot know.
+            // one the tip's tree states, beside the payload it states.
             Kind::Whole => {
-                let payload = is.payload.ok_or_else(|| RecordError::UndecidedBytes {
-                    path: is.path.clone(),
-                })?;
-                let size = store
-                    .entry_size(is)?
-                    .ok_or_else(|| RecordError::UnknownSize {
-                        path: is.path.clone(),
-                    })?;
+                let (payload, size) =
+                    is.payload
+                        .zip(is.size)
+                        .ok_or_else(|| RecordError::UndecidedBytes {
+                            path: is.path.clone(),
+                        })?;
                 StatedContent::Whole { payload, size }
             }
             Kind::Lines => StatedContent::Lines(store.content(tip, file)?),

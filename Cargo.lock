@@ -531,6 +531,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "historica-migrate"
+version = "0.1.0"
+dependencies = [
+ "historica",
+]
+
+[[package]]
 name = "historica-minisign"
 version = "0.2.0"
 dependencies = [

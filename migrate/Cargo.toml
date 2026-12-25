@@ -1,0 +1,24 @@
+[package]
+name = "historica-migrate"
+# Its own version rather than the workspace's, which is historica's.
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Restates a store an earlier Historica wrote in the form 1.0 reads"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+# Not released: it is run from this repository against the few stores written
+# before 1.0, and is deleted once none are left. Decision 0108.
+publish = false
+
+[[bin]]
+name = "historica-migrate"
+path = "src/main.rs"
+
+[dependencies]
+# The library beside it, for the three things this needs from the format it
+# writes toward: the digest, the note a store carries about itself, and `check`
+# over the result. Reading the old forms is this crate's alone, which is the
+# point of it.
+historica = { version = "1.0.0-rc.8", path = ".." }

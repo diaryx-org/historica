@@ -47,13 +47,16 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)', 'cfg(v
 # `[package] version` of its own, because each is released on its own (and
 # `view` not at all); the version below is historica's alone.
 #
+# `migrate` is historica-migrate, which restates a store an earlier release
+# wrote in the form this one reads (decision 0108). It is not published.
+#
 # `view/hub` is not a member. It is a workspace of its own inside `view/`,
 # because the hub's worker resolves the wasm-bindgen workers-rs needs and the
 # page pins the one its bindings were generated with.
 # `view/app`, the hub's pages in a window or a terminal, is another, so that
 # Blitz and wgpu stay out of this lock file.
 [workspace]
-members = ["cli", "xtask", "git", "minisign", "remark", "view"]
+members = ["cli", "xtask", "git", "migrate", "minisign", "remark", "view"]
 
 # The version lives here rather than in `[package]` above so that one line is
 # the whole answer to "what does this repository call itself" — `ship bump`

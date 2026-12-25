@@ -1154,6 +1154,14 @@ depend on each other in.
   not. A merge taking a contested file no longer needs the folder to hold
   it. Overturns 0102's refusal and keeps its `u64`.
 
+- [0108 — A store written before 1.0 is migrated](0108-a-store-written-before-1-0-is-migrated.md)
+  1.0 reads one format, so the library refuses a `bytes` line with no size
+  again and everything 0107 added to read one is gone. An old store is
+  brought forward by `historica-migrate`, a crate of its own that copies a
+  store and restates what 1.0 would refuse: restated revisions are renamed,
+  and so is everything citing them; claims naming them are left behind. The
+  library's `check` over the result is what ends the run. Overturns 0107.
+
 Not a decision, but the evaluation one of them rests on:
 [`docs/loro.md`](../loro.md) — the initial Loro evaluation, and the conditions
 that would reverse it.

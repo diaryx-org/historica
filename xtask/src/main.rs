@@ -438,6 +438,7 @@ mod tests {
         for manifest in [
             "cli/Cargo.toml",
             "git/Cargo.toml",
+            "migrate/Cargo.toml",
             "minisign/Cargo.toml",
             "remark/Cargo.toml",
             "view/Cargo.toml",

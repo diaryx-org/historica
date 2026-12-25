@@ -3502,34 +3502,6 @@ impl<F: Filesystem, C: Cache> Store<F, C> {
         Ok(held)
     }
 
-    /// How many bytes a payload holds, counted from the bytes, or `None` where
-    /// this store does not hold them.
-    ///
-    /// Decision 0107. A `bytes` line written before sizes were states none,
-    /// and a revision stating that payload again has to state one: this is
-    /// where it comes from. The bytes counted are the bytes hashed, so the
-    /// number describes the payload the digest names. Nothing is guessed for
-    /// a payload held elsewhere or forgotten.
-    pub fn payload_size(&self, id: &RevisionId) -> Result<Option<u64>, StoreError> {
-        let mut size = 0u64;
-        let held = self.payload_in_pieces(id, &mut |piece| {
-            size += piece.len() as u64;
-            Ok(())
-        })?;
-        Ok(held.then_some(size))
-    }
-
-    /// The size of the payload a tree entry settles on: the one its `bytes`
-    /// line states, or the one counted from the bytes where the line states
-    /// none and this store holds them (decision 0107).
-    pub fn entry_size(&self, entry: &crate::tree::Entry) -> Result<Option<u64>, StoreError> {
-        match (entry.size, entry.payload) {
-            (Some(size), _) => Ok(Some(size)),
-            (None, Some(payload)) => self.payload_size(&payload),
-            (None, None) => Ok(None),
-        }
-    }
-
     /// Whether bytes a revision names are held elsewhere: this store does not
     /// hold them, and nothing here forgets them.
     ///
