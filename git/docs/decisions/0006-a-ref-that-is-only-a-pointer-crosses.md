@@ -25,7 +25,10 @@ to be written into both designs already.
   tagger and a message of its own, and historica has nowhere for either. Its
   `from` is deliberately *not* followed into a bookmark: a bookmark there would
   say the tag crossed, when what crossed is where it pointed, and the difference
-  is the kind of thing a person only discovers after pushing.
+  is the kind of thing a person only discovers after pushing. *Overturned by*
+  [0018](0018-what-git-has-comes-back-as-git-had-it.md): the
+  bookmark crosses, and the object crosses with it, as a file beside the
+  revision.
 
 - **A ref that is neither stays where it is.** `refs/remotes/`, `refs/notes/`,
   and whatever else a repository keeps are facts about somewhere else. A
@@ -98,9 +101,11 @@ for it built from a stream rather than a repository, because a repository cannot
 reach the case on the machine this was written on.
 
 ## Deferred
-- **An annotated tag**, which needs somewhere for a tagger and a message and is
+- ~~**An annotated tag**, which needs somewhere for a tagger and a message and is
   therefore the same shape of question decision 0005 answered for a signature —
-  but a bigger one, because a tag is an object rather than a header on one.
+  but a bigger one, because a tag is an object rather than a header on one.~~
+  [0018](0018-what-git-has-comes-back-as-git-had-it.md) files the
+  object under `claims/git/`.
 - **Which branch was checked out**, if it should be a fact the store keeps
   rather than one the conversion picks.
 - ~~**Deleting a ref the store no longer names**, which is what a conversion onto

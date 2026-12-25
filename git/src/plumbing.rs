@@ -31,8 +31,11 @@ pub struct Pointed {
     /// The commit reached.
     pub commit: String,
     /// Whether the ref named a tag object rather than the commit itself — an
-    /// annotated tag, which decision 0006 does not follow into a bookmark.
+    /// annotated tag.
     pub annotated: bool,
+    /// The object the ref names: the tag, for an annotated one, and otherwise
+    /// the commit again.
+    pub object: String,
 }
 
 impl Repository {
@@ -72,14 +75,15 @@ impl Repository {
         let out = self.ask(
             &[
                 "for-each-ref",
-                "--format=%(objecttype) %(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end) %(refname)",
+                "--format=%(objecttype) %(objectname) %(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end) %(refname)",
             ],
             &[],
         )?;
         let mut refs = BTreeMap::new();
         for line in String::from_utf8_lossy(&out).lines() {
-            let mut words = line.splitn(3, ' ');
-            let (Some(kind), Some(oid), Some(name)) = (words.next(), words.next(), words.next())
+            let mut words = line.splitn(4, ' ');
+            let (Some(kind), Some(object), Some(oid), Some(name)) =
+                (words.next(), words.next(), words.next(), words.next())
             else {
                 continue;
             };
@@ -88,6 +92,7 @@ impl Repository {
                 Pointed {
                     commit: oid.to_owned(),
                     annotated: kind == "tag",
+                    object: object.to_owned(),
                 },
             );
         }
@@ -400,6 +405,36 @@ impl Repository {
     /// The bytes of each of these commits, in the order they were asked for,
     /// from one process however many there are.
     pub fn commits_bytes(&self, oids: &[&str]) -> Result<Vec<Vec<u8>>, Error> {
+        self.objects_bytes("commit", oids)
+    }
+
+    /// The same, for tags that are objects of their own.
+    pub fn tags_bytes(&self, oids: &[&str]) -> Result<Vec<Vec<u8>>, Error> {
+        self.objects_bytes("tag", oids)
+    }
+
+    /// Have git write the tag object these bytes are, and say which it is.
+    ///
+    /// Git's own object in git's own repository, as
+    /// [`Repository::commit_signed_as`]'s is. `--literally`, because without
+    /// it git refuses tags it once made itself, such as one with no tagger;
+    /// the caller compares the object ID. The stream's `tag` command cannot say a ref whose name is not the
+    /// one the object states.
+    pub fn make_tag(&self, object: &[u8]) -> Result<String, Error> {
+        let out = self.ask(
+            &["hash-object", "-t", "tag", "-w", "--literally", "--stdin"],
+            object,
+        )?;
+        Ok(String::from_utf8_lossy(&out).trim().to_owned())
+    }
+
+    /// Move a ref to `to`, provided it still stands at `from`: the null object
+    /// ID where it should not exist yet.
+    pub fn move_ref(&self, reference: &str, to: &str, from: &str) -> Result<(), Error> {
+        self.run(&["update-ref", reference, to, from])
+    }
+
+    fn objects_bytes(&self, wanted: &str, oids: &[&str]) -> Result<Vec<Vec<u8>>, Error> {
         if oids.is_empty() {
             return Ok(Vec::new());
         }
@@ -408,19 +443,19 @@ impl Repository {
         let mut rest = out.as_slice();
         let mut found = Vec::with_capacity(oids.len());
         for _ in oids {
-            let commit = (|| {
+            let object = (|| {
                 let line = rest.iter().position(|byte| *byte == b'\n')?;
                 let head = std::str::from_utf8(&rest[..line]).ok()?;
                 let mut words = head.split(' ');
                 let (_, kind, size) = (words.next()?, words.next()?, words.next()?);
-                let size: usize = (kind == "commit").then(|| size.parse().ok())??;
+                let size: usize = (kind == wanted).then(|| size.parse().ok())??;
                 let body = rest.get(line + 1..line + 1 + size)?;
                 rest = rest.get(line + size + 2..)?;
                 Some(body.to_vec())
             })();
-            found.push(
-                commit.ok_or_else(|| self.unreadable("cat-file", "an answer was not a commit"))?,
-            );
+            found.push(object.ok_or_else(|| {
+                self.unreadable("cat-file", &format!("an answer was not a {wanted}"))
+            })?);
         }
         Ok(found)
     }

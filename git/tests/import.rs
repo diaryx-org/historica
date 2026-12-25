@@ -57,12 +57,8 @@ fn the_corpus_converts_into_a_store_that_checks() {
 
     assert_eq!(report.commits, 6, "the fixture history is six commits");
     assert_eq!(
-        report.revisions, 5,
-        "five of them changed something, or joined two lines of work"
-    );
-    assert_eq!(
-        report.empty, 1,
-        "the empty commit has no revision; what stood on it stands on its parent"
+        report.revisions, 6,
+        "each is a revision, the one that changed nothing included"
     );
 
     // Decision 0006: a branch and a lightweight tag are both only pointers, so
@@ -77,10 +73,10 @@ fn the_corpus_converts_into_a_store_that_checks() {
     );
 
     // Decision 0001: what could not cross is stated rather than dropped. The
-    // annotated tag is the one ref that does not, because it is an object with
-    // a tagger and a message rather than a pointer.
+    // annotated tag is the one ref that does not: it crosses as git's own
+    // object (git decision 0018), and a stream does not hold one.
     let said = report.uncarried.join("\n");
-    for expected in ["committer", "annotated tag", "changed nothing"] {
+    for expected in ["committer", "annotated tag"] {
         assert!(
             said.contains(expected),
             "the report should say what happened to {expected}:\n{said}"

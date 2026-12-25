@@ -501,23 +501,24 @@ fn a_branch_git_deleted_stays_deleted_across_writes() {
     }
 }
 
-/// A new branch grown from a commit that changed nothing — which the store
-/// folded into its parent and the record does not name — still imports, on
-/// the parent's revision.
+/// A commit that changed nothing is a revision like any other (decision
+/// 0018), the first commit included, so what stands on one is the commit it
+/// was, and a branch can grow from one later.
 #[test]
-fn a_branch_grown_from_an_excluded_empty_commit_imports() {
+fn commits_that_changed_nothing_come_back() {
     let Some(_) = git() else { return };
     let origin = folder("again-empty-origin");
-    build(&origin);
-    run(
-        &origin,
-        &["commit", "--quiet", "--allow-empty", "-m", "Nothing"],
-    );
+    fs::create_dir_all(&origin).expect("a fresh directory");
+    run(&origin, &["init", "--quiet", "--initial-branch=main", "."]);
+    run(&origin, &["config", "commit.gpgsign", "false"]);
+    let nothing = ["commit", "--quiet", "--allow-empty", "-m", "Nothing"];
+    run(&origin, &nothing);
+    commit(&origin, "a.txt", "Second");
+    run(&origin, &nothing);
     let empty = run(&origin, &["rev-parse", "HEAD"]);
-    commit(&origin, "c.txt", "Third");
-    let store = folder("again-empty-store");
-    let first = import::from_repository(&origin, &store).expect("the import");
-    assert_eq!((first.revisions, first.empty), (3, 1), "{first:?}");
+    run(&origin, &nothing);
+    commit(&origin, "c.txt", "Fifth");
+    let store = comes_back_the_same(&origin, "again-empty");
 
     run(&origin, &["checkout", "--quiet", "-b", "feature", &empty]);
     commit(&origin, "d.txt", "On the empty one");
@@ -526,20 +527,220 @@ fn a_branch_grown_from_an_excluded_empty_commit_imports() {
     assert_eq!(again.bookmarks, vec!["feature".to_owned()], "{again:?}");
 }
 
-/// An annotated tag is reported once, not once per way of finding it.
+/// Make a commit of HEAD's tree and parent whose message is these bytes, and
+/// put the branch on it.
+fn say(at: &Path, message: &[u8]) {
+    let tree = run(at, &["rev-parse", "HEAD^{tree}"]);
+    let parent = run(at, &["rev-parse", "HEAD"]);
+    let mut commit = format!(
+        "tree {tree}\nparent {parent}\nauthor Ada <ada@example.com> 1767348245 -0700\n\
+         committer Ada <ada@example.com> 1767348245 -0700\n\n"
+    )
+    .into_bytes();
+    commit.extend_from_slice(message);
+    let file = at.join(".git/commit.tmp");
+    fs::write(&file, commit).expect("a file");
+    let file = file.to_str().expect("a path");
+    let args = ["hash-object", "-t", "commit", "--literally", "-w", file];
+    let oid = run(at, &args);
+    run(at, &["reset", "--quiet", "--hard", &oid]);
+}
+
+/// Historica holds a message as text with no carriage return in it, and git
+/// holds bytes. The store reads, and the commits are the ones they were.
 #[test]
-fn an_annotated_tag_is_reported_once() {
+fn a_message_historica_cannot_hold_comes_back_exactly() {
+    let Some(_) = git() else { return };
+    let origin = folder("again-message-origin");
+    build(&origin);
+    for message in [
+        &b"From a web form\r\n\r\nWith a body\r\n"[..],
+        b"One\rtwo\n",
+        b"caf\xe9\n",
+        b"\r\n",
+        b"",
+    ] {
+        say(&origin, message);
+    }
+    let store = comes_back_the_same(&origin, "again-message");
+    let errors = Store::check(store.join(STORE_DIR)).errors().count();
+    assert_eq!(errors, 0, "the store checks");
+    let held = Store::open(store.join(STORE_DIR)).expect("the store opens");
+    let messages: Vec<String> = held
+        .revisions()
+        .map(|(_, document)| document.message.clone())
+        .collect();
+    let plain = "From a web form\n\nWith a body\n".to_owned();
+    assert!(messages.contains(&plain), "{messages:?}");
+}
+
+/// The refs, and each tag's object, as one string to compare.
+fn tags(at: &Path) -> String {
+    let format = "--format=%(refname) %(objecttype) %(objectname) %(*objectname)";
+    run(at, &["for-each-ref", format, "refs/tags"])
+}
+
+/// An annotated tag comes back as the object it was: one whose ref has a name
+/// the object does not state, one with no tagger, and one on another tag.
+#[test]
+fn annotated_tags_come_back() {
     let Some(_) = git() else { return };
     let origin = folder("again-annotated-origin");
     build(&origin);
-    run(&origin, &["tag", "-a", "v1", "-m", "A tag with a message"]);
-    let store = folder("again-annotated-store");
+    run(
+        &origin,
+        &["tag", "-a", "v1", "-m", "The first\n\nAt length", "HEAD~1"],
+    );
+    run(&origin, &["tag", "-a", "v2", "-m", "The second"]);
+    run(&origin, &["tag", "light"]);
+    run(
+        &origin,
+        &["tag", "-a", "on-a-tag", "-m", "A tag on v1", "v1"],
+    );
+    let v1 = run(&origin, &["rev-parse", "refs/tags/v1"]);
+    run(&origin, &["update-ref", "refs/tags/rel/one", &v1]);
+    let head = run(&origin, &["rev-parse", "HEAD"]);
+    let old = origin.join(".git/tag.tmp");
+    fs::write(&old, format!("object {head}\ntype commit\ntag v0\n\nOld\n")).expect("a file");
+    let old = old.to_str().expect("a path");
+    let v0 = run(
+        &origin,
+        &["hash-object", "-t", "tag", "--literally", "-w", old],
+    );
+    run(&origin, &["update-ref", "refs/tags/v0", &v0]);
+
+    let store = comes_back_the_same(&origin, "again-annotated");
+    let repo = folder("again-annotated-back");
+    let written = export::to_repository(&store, &repo).expect("the write");
+    assert_eq!(references(&repo), references(&origin));
+    assert_eq!(tags(&repo), tags(&origin));
+    let said = written.uncarried.join("\n");
+    assert!(!said.contains("annotated"), "{said}");
+
+    // Nothing is left to do, on either side.
+    let written = export::to_repository(&store, &repo).expect("the write again");
+    assert!(written.references.is_empty(), "{written:?}");
+    assert!(written.held_back.is_empty(), "{written:?}");
+    let again = import::from_repository(&repo, &store).expect("the import back");
+    assert!(
+        again.bookmarks.is_empty() && again.moved.is_empty(),
+        "{again:?}"
+    );
+    let written = export::to_repository(&store, &origin).expect("a write where they came from");
+    assert!(written.held_back.is_empty(), "{written:?}");
+    assert_eq!(tags(&repo), tags(&origin));
+}
+
+/// A tag made again on its commit is the tag now, in the repository written
+/// before too. One moved to another commit is not followed: a bookmark on a
+/// revision is pinned, annotated or not.
+#[test]
+fn an_annotated_tag_made_again_is_the_later_one() {
+    let Some(_) = git() else { return };
+    let origin = folder("again-retag-origin");
+    build(&origin);
+    run(&origin, &["tag", "-a", "v1", "-m", "The first"]);
+    let store = folder("again-retag-store");
+    let repo = folder("again-retag-repo");
+    let step = || {
+        let imported = import::from_repository(&origin, &store).expect("the import");
+        let written = export::to_repository(&store, &repo).expect("the write");
+        assert!(written.held_back.is_empty(), "{written:?}");
+        imported.uncarried.join("\n")
+    };
+    step();
+    let first = references(&origin);
+    assert_eq!(references(&repo), first);
+
+    let later = [
+        "-c",
+        "user.name=Ada",
+        "-c",
+        "user.email=ada@example.com",
+        "tag",
+        "-f",
+        "-a",
+        "v1",
+        "-m",
+        "Again",
+    ];
+    // Not through `run`, whose moment is always the same one.
+    let made = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&origin)
+        .args(later)
+        .env("GIT_COMMITTER_DATE", "2026-01-03T03:04:05-07:00")
+        .output()
+        .expect("git runs");
+    assert!(made.status.success(), "{made:?}");
+    step();
+    let again = references(&origin);
+    assert_ne!(again, first);
+    assert_eq!(references(&repo), again);
+
+    run(&origin, &["tag", "-f", "-a", "v1", "-m", "Moved", "HEAD~1"]);
+    let said = step();
+    assert!(said.contains("tag `v1` points elsewhere"), "{said}");
+    assert_eq!(references(&repo), again);
+}
+
+/// A tag somebody makes lightweight in git, where a write had put it, is not
+/// made annotated again by the next write.
+#[test]
+fn a_write_does_not_undo_a_tag_made_lightweight() {
+    let Some(_) = git() else { return };
+    let origin = folder("again-lightened-origin");
+    build(&origin);
+    run(&origin, &["tag", "-a", "v1", "-m", "The first"]);
+    let store = comes_back_the_same(&origin, "again-lightened");
+    let repo = folder("again-lightened-back");
+    export::to_repository(&store, &repo).expect("the write");
+    run(&repo, &["config", "tag.gpgsign", "false"]);
+    run(&repo, &["tag", "-f", "v1", "v1^{commit}"]);
+    let lightened = references(&repo);
+
+    let written = export::to_repository(&store, &repo).expect("a write before an import");
+    assert_eq!(written.held_back.len(), 1, "{written:?}");
+    import::from_repository(&repo, &store).expect("the import");
+    let written = export::to_repository(&store, &repo).expect("a write after it");
+    assert!(written.held_back.is_empty(), "{written:?}");
+    assert_eq!(references(&repo), lightened);
+}
+
+/// The object names its commit. Where the revision becomes another one, what
+/// is put there is a tag that is only a pointer, and the report says so.
+#[test]
+fn an_annotated_tag_is_not_put_on_another_commit() {
+    let Some(_) = git() else { return };
+    let origin = folder("again-elsewhere-origin");
+    build(&origin);
+    run(&origin, &["tag", "-a", "v1", "-m", "The first"]);
+    let store = folder("again-elsewhere-store");
+    import::from_repository(&origin, &store).expect("the import");
+
+    let repo = folder("again-elsewhere-repo");
+    fs::create_dir_all(&repo).expect("a directory");
+    run(&repo, &["init", "--quiet", "--object-format=sha256", "."]);
+    let written = export::to_repository(&store, &repo).expect("the write");
+    let tagged = run(&repo, &["rev-parse", "refs/tags/v1"]);
+    assert_eq!(tagged, run(&repo, &["rev-parse", "refs/heads/main"]));
+    let said = written.uncarried.join("\n");
+    assert!(said.contains("one annotated tag is on a commit"), "{said}");
+    let written = export::to_repository(&store, &repo).expect("the write again");
+    assert!(written.references.is_empty(), "{written:?}");
+}
+
+/// A tag on a tree has no revision to be on, and is said once.
+#[test]
+fn an_annotated_tag_on_no_commit_is_reported_once() {
+    let Some(_) = git() else { return };
+    let origin = folder("again-tree-tag-origin");
+    build(&origin);
+    run(&origin, &["tag", "-a", "v1", "-m", "A tree", "HEAD^{tree}"]);
+    let store = folder("again-tree-tag-store");
     let report = import::from_repository(&origin, &store).expect("the import");
     let said = report.uncarried.join("\n");
-    assert!(
-        said.contains("one annotated tag did not cross"),
-        "one tag, said once:\n{said}"
-    );
+    assert!(said.contains("one annotated tag did not cross"), "{said}");
 }
 
 /// A repository under SHA-256 spells the null object ID sixty-four wide, and
@@ -561,6 +762,7 @@ fn a_sha256_repository_is_written_onto() {
     );
     run(&origin, &["config", "commit.gpgsign", "false"]);
     commit(&origin, "a.txt", "Start");
+    run(&origin, &["tag", "-a", "v1", "-m", "The first"]);
     let store = folder("again-sha256-store");
     import::from_repository(&origin, &store).expect("the import");
 
@@ -579,6 +781,7 @@ fn a_sha256_repository_is_written_onto() {
     let written = export::to_repository(&store, &repo).expect("the write");
     assert_eq!(written.commits, 1, "{written:?}");
     assert!(!references(&repo).contains_key("refs/historica/staging"));
+    assert_eq!(references(&repo), references(&origin));
 }
 
 /// Adopting an existing checkout replays in scratch space: staged, unstaged,
@@ -1062,14 +1265,7 @@ fn an_annotated_tag_on_a_held_commit_does_not_stop_a_second_import() {
 
     let again = import::from_repository(&origin, &store).expect("the second import");
     assert_eq!(again.revisions, 1, "the new commit is recorded: {again:?}");
-    assert!(
-        again
-            .uncarried
-            .iter()
-            .any(|note| note.contains("annotated tag did not cross")),
-        "the tag is still said rather than dropped quietly: {:?}",
-        again.uncarried
-    );
+    assert_eq!(again.bookmarks, vec!["v1".to_owned()], "{again:?}");
 }
 
 /// Commit everything in `at` as it stands now.

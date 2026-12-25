@@ -110,4 +110,6 @@ the commit it was put into, and a file cut at any byte is no signature.
   and it also moves the refs and brings the index up.
 - **Signing a revision somebody else recorded**, or one recorded before the
   repository asked for signatures, by naming it.
-- **A signed tag.** An annotated tag does not cross at all (0006).
+- ~~**A signed tag.** An annotated tag does not cross at all (0006).~~
+  [0018](0018-what-git-has-comes-back-as-git-had-it.md): one made in
+  git crosses with its signature, being the same object.

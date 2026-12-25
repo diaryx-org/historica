@@ -35,6 +35,7 @@ use crate::remembered::{Commits, DIRECTORY, Left, Refs};
 use crate::signed;
 use crate::stream::{Blob, Change, Command, Commit, Content as Carried, DataRef, Mark, Mode};
 use crate::stream::{Person, Reset, Signature, Writer};
+use crate::tagged::{self, Tag};
 
 mod error;
 
@@ -184,6 +185,10 @@ pub fn to_repository(folder: &Path, repository: &Path) -> Result<Report, Error> 
         )),
     }
 
+    // Last, since a tag is on a commit, and which commits there are is settled
+    // only now.
+    tag(&repository, &git_dir, &mut written)?;
+
     let mut report = std::mem::take(&mut written.report);
     report.onto = onto;
     if colocated {
@@ -307,6 +312,93 @@ fn send(
     }
     Refs::write(git_dir, &left)?;
     Ok(written)
+}
+
+/// Put each filed tag on the commit its revision became (decision 0018).
+///
+/// The object names its commit, so where the revision became another one the
+/// object is not that commit's tag, and what goes there is a tag that is only
+/// a pointer. The report says so.
+fn tag(repository: &Repository, git_dir: &Path, written: &mut Written) -> Result<(), Error> {
+    if written.tagged.is_empty() {
+        return Ok(());
+    }
+    let commits = Commits::read(git_dir)?;
+    let current = repository.refs()?;
+    let null = repository.null_oid()?;
+    let mut left = Refs::read(git_dir)?.to_map();
+    let mut elsewhere = 0;
+    for (reference, (revision, tag)) in &written.tagged {
+        let Some(commit) = commits.oid_of(revision) else {
+            continue;
+        };
+        let now = current.get(reference);
+        // A tag somebody made in git, on this commit, as import found it. What
+        // is filed may be the one it was before `git tag -f`, and git's own is
+        // not to be put back to that.
+        if let (Some(now), Some(left)) = (now, left.get(reference))
+            && !left.made
+            && now.object == left.oid
+            && now.commit == commit
+        {
+            continue;
+        }
+        let was = left.get(reference).map(|left| left.oid.as_str());
+        let mut target = commit;
+        if tag.commit() == Some(commit) {
+            // Git is given the object only where it is not already there, and
+            // a file that is not the object it says is no tag.
+            let there = now.is_some_and(|pointed| pointed.object == tag.oid());
+            let refused = decided(Some(tag.oid()), now, was).is_held_back();
+            if there || refused || make(repository, tag)? {
+                target = tag.oid();
+            }
+        }
+        let made = match decided(Some(target), now, was) {
+            Decided::Already => left.get(reference).is_some_and(|left| left.made),
+            Decided::HeldBack(because) => {
+                let line = format!("`{reference}` was not moved: {because}");
+                written.report.held_back.push(line);
+                continue;
+            }
+            Decided::Move => {
+                let from = now.map_or(null.as_str(), |pointed| pointed.object.as_str());
+                repository.move_ref(reference, target, from)?;
+                written.report.references.push(reference.clone());
+                written.moved.insert(reference.clone());
+                true
+            }
+        };
+        if target != tag.oid() {
+            elsewhere += 1;
+        }
+        let oid = target.to_owned();
+        left.insert(reference.clone(), Left { oid, made });
+    }
+    Refs::write(git_dir, &left)?;
+    match elsewhere {
+        0 => {}
+        1 => written.report.note(
+            "one annotated tag is on a commit this repository has as another, so what \
+             crossed is a lightweight tag where it was"
+                .to_owned(),
+        ),
+        many => written.report.note(format!(
+            "{many} annotated tags are on commits this repository has as others, so \
+             what crossed is a lightweight tag where each was"
+        )),
+    }
+    Ok(())
+}
+
+/// Give git a tag's objects, and say whether they are the ones it states.
+fn make(repository: &Repository, tag: &Tag) -> Result<bool, Error> {
+    for object in &tag.objects {
+        if repository.make_tag(&object.bytes)? != object.oid {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether any commit just sent states a filed signature that was not made
@@ -685,7 +777,22 @@ fn catch_up(
 /// it is always a whole conversion: nothing is remembered, so nothing is left
 /// out.
 pub fn to_stream<W: Write>(folder: &Path, out: W) -> Result<Report, Error> {
-    convert(folder, out, &Known::nothing()).map(|written| written.report)
+    convert(folder, out, &Known::nothing()).map(|written| {
+        let mut report = written.report;
+        match written.tagged.len() {
+            0 => {}
+            1 => report.note(
+                "one annotated tag is not in the stream; it is an object git is \
+                 given once the commit it names is there"
+                    .to_owned(),
+            ),
+            many => report.note(format!(
+                "{many} annotated tags are not in the stream; each is an object git \
+                 is given once the commit it names is there"
+            )),
+        }
+        report
+    })
 }
 
 /// What the repository already holds, and where it stands.
@@ -733,6 +840,9 @@ struct Written {
     moved: BTreeSet<String>,
     /// Refs deleted this time.
     deleted: BTreeSet<String>,
+    /// Refs that are to be a filed tag, and the revision each is on. Not in
+    /// the stream, which is [`tag`]'s to put right.
+    tagged: BTreeMap<String, (RevisionId, Tag)>,
     /// Each revision sent that has a signature filed for it, and the one its
     /// commit states.
     stated: Settled,
@@ -743,6 +853,9 @@ fn convert<W: Write>(folder: &Path, out: W, known: &Known<'_>) -> Result<Written
     let mut conversion = Conversion {
         writer: Writer::new(out),
         shelf: shelf(&folder.join(STORE_DIR))?,
+        tags: tagged::Shelf::read(&folder.join(STORE_DIR))
+            .map_err(|error| Error::io(&folder.join(STORE_DIR).join(signed::DIRECTORY), error))?,
+        tagged: BTreeMap::new(),
         stated: Settled::new(),
         placed: BTreeMap::new(),
         sent: BTreeMap::new(),
@@ -774,6 +887,7 @@ fn convert<W: Write>(folder: &Path, out: W, known: &Known<'_>) -> Result<Written
         ours: conversion.ours,
         moved: conversion.moved,
         deleted: conversion.deleted,
+        tagged: conversion.tagged,
         stated: conversion.stated,
     })
 }
@@ -792,6 +906,10 @@ struct Conversion<W> {
     writer: Writer<W>,
     /// The signatures filed in the store, beside what historica reads.
     shelf: signed::Shelf,
+    /// The annotated tags filed there too.
+    tags: tagged::Shelf,
+    /// Which of those a ref is to be: [`Written::tagged`].
+    tagged: BTreeMap<String, (RevisionId, Tag)>,
     /// Which of them each commit sent states.
     stated: Settled,
     /// Where each visible revision is in git: the mark it was sent under, or
@@ -863,6 +981,7 @@ impl<W: Write> Conversion<W> {
             let author = person(&document.author, &document.when, &id)?;
             let committer = self.committer(document, &author);
             let signature = self.signature(&id, document, known);
+            let message = self.message(document);
 
             // Every commit is parked on one staging ref, and fast-import
             // continues a ref's tip when a commit names no parent. A second
@@ -883,7 +1002,7 @@ impl<W: Write> Conversion<W> {
                 committer,
                 encoding: None,
                 signature,
-                message: document.message.as_bytes().to_vec(),
+                message,
                 from: parents.first().cloned(),
                 merges: parents.iter().skip(1).cloned().collect(),
                 changes,
@@ -1096,6 +1215,25 @@ impl<W: Write> Conversion<W> {
         }
     }
 
+    /// The message, in the bytes git had it in.
+    ///
+    /// Where historica could not hold those, import kept them under
+    /// `git.message`. They are this message only while it still reads as they
+    /// do: an amendment carries the header and may have reworded what it was
+    /// kept for.
+    fn message(&mut self, document: &historica::format::RevisionDocument) -> Vec<u8> {
+        if let Some(value) = document.extensions.get(carried::MESSAGE) {
+            match carried::read(value) {
+                Some(bytes) if carried::plain(&bytes) == document.message => return bytes,
+                Some(_) => {}
+                None => {
+                    self.unreadable.insert(carried::MESSAGE.to_owned());
+                }
+            }
+        }
+        document.message.as_bytes().to_vec()
+    }
+
     /// The signature, where the revision still has a right to one.
     ///
     /// A signature is a claim about exact bytes, so a revision that supersedes
@@ -1285,6 +1423,22 @@ impl<W: Write> Conversion<W> {
         }
 
         for (reference, placed, target, branch) in wanted {
+            // An annotated tag is put there after the stream, once the commit
+            // it names is known to be the one this revision became. Unless
+            // neither it nor a pointer in its place may go there, which is
+            // known already.
+            if let Some(name) = reference.strip_prefix(TAGS)
+                && let Some(tag) = self.tags.of(&target, name)
+            {
+                let filed = DataRef::Oid(tag.oid().to_owned());
+                let refused = self.decide(&reference, &filed, known).is_held_back()
+                    && self.decide(&reference, &placed, known).is_held_back();
+                if !refused {
+                    named.insert(target);
+                    self.tagged.insert(reference, (target, tag));
+                    continue;
+                }
+            }
             if self.place(&reference, placed, known)? {
                 named.insert(target);
                 if branch {
@@ -1314,11 +1468,15 @@ impl<W: Write> Conversion<W> {
         // had before this tool ever wrote here — is not this tool's to delete,
         // however the store feels about it.
         for (reference, left) in known.refs.iter() {
-            if !left.made || self.ours.contains_key(reference) || self.held_back_names(reference) {
+            if !left.made
+                || self.ours.contains_key(reference)
+                || self.tagged.contains_key(reference)
+                || self.held_back_names(reference)
+            {
                 continue;
             }
             match known.current.get(reference) {
-                Some(pointed) if pointed.commit == left.oid => {
+                Some(pointed) if pointed.object == left.oid => {
                     self.write(&Command::Reset(Reset {
                         reference: reference.as_bytes().to_vec(),
                         from: Some(DataRef::Oid(known.null.clone())),
@@ -1378,52 +1536,17 @@ impl<W: Write> Conversion<W> {
         self.held_back.iter().any(|line| line.starts_with(&quoted))
     }
 
-    /// Decision 0007's rule for one ref: the side that moved it since the last
-    /// write is the side that is right, and git having moved it is a reason to
-    /// `import` before writing rather than a reason to overwrite.
+    /// [`decided`], for a ref and what the store would have it name.
     fn decide(&self, reference: &str, target: &DataRef, known: &Known) -> Decided {
-        let now = known.current.get(reference);
-        let left = known.refs.left(reference);
-        match now {
-            None => match left {
-                // Git deleted a ref this tool made. The store still names it,
-                // and recreating it would undo a deletion somebody meant.
-                Some(_) => Decided::HeldBack(
-                    "git deleted it since the last write, and the store still names \
-                     it; `import` carries the deletion across, or point the bookmark \
-                     somewhere and write again"
-                        .to_owned(),
-                ),
-                None => Decided::Move,
-            },
-            Some(pointed) => {
-                if pointed.annotated {
-                    return Decided::HeldBack(
-                        "git has it as an annotated tag, which is an object of its own \
-                         and not this tool's to replace"
-                            .to_owned(),
-                    );
-                }
-                if let DataRef::Oid(oid) = target
-                    && *oid == pointed.commit
-                {
-                    return Decided::Already;
-                }
-                match left {
-                    Some(left) if left == pointed.commit => Decided::Move,
-                    Some(_) => Decided::HeldBack(
-                        "git moved it since the last write; `import` first, so that \
-                         the store sees where it went"
-                            .to_owned(),
-                    ),
-                    None => Decided::HeldBack(
-                        "git already has it, pointing elsewhere, and this tool never \
-                         wrote it; `import` first, so that the store sees it"
-                            .to_owned(),
-                    ),
-                }
-            }
-        }
+        let target = match target {
+            DataRef::Oid(oid) => Some(oid.as_str()),
+            DataRef::Mark(_) => None,
+        };
+        decided(
+            target,
+            known.current.get(reference),
+            known.refs.left(reference),
+        )
     }
 
     fn mark(&mut self) -> Mark {
@@ -1534,6 +1657,56 @@ enum Decided {
     Move,
     Already,
     HeldBack(String),
+}
+
+impl Decided {
+    fn is_held_back(&self) -> bool {
+        matches!(self, Decided::HeldBack(_))
+    }
+}
+
+/// Decision 0007's rule for one ref: the side that moved it since the last
+/// write is the side that is right, and git having moved it is a reason to
+/// `import` before writing rather than a reason to overwrite.
+///
+/// `target` is the object the store would have there, where it is one git
+/// already has a name for, `now` is what git has, and `left` is what the last
+/// conversion left.
+fn decided(target: Option<&str>, now: Option<&Pointed>, left: Option<&str>) -> Decided {
+    let Some(pointed) = now else {
+        return match left {
+            // Git deleted a ref this tool made. The store still names it,
+            // and recreating it would undo a deletion somebody meant.
+            Some(_) => Decided::HeldBack(
+                "git deleted it since the last write, and the store still names \
+                 it; `import` carries the deletion across, or point the bookmark \
+                 somewhere and write again"
+                    .to_owned(),
+            ),
+            None => Decided::Move,
+        };
+    };
+    if target == Some(pointed.object.as_str()) {
+        return Decided::Already;
+    }
+    match left {
+        Some(left) if left == pointed.object => Decided::Move,
+        _ if pointed.annotated => Decided::HeldBack(
+            "git has it as an annotated tag the store does not hold; `import` \
+             first, so that the store sees it"
+                .to_owned(),
+        ),
+        Some(_) => Decided::HeldBack(
+            "git moved it since the last write; `import` first, so that \
+             the store sees where it went"
+                .to_owned(),
+        ),
+        None => Decided::HeldBack(
+            "git already has it, pointing elsewhere, and this tool never \
+             wrote it; `import` first, so that the store sees it"
+                .to_owned(),
+        ),
+    }
 }
 
 /// The marks file `git fast-import --export-marks` writes: `:<mark> <oid>`.

@@ -248,7 +248,7 @@ travels with `cp -r`.
   bytes rather than historica's writes. Walking each unheld tip back to the
   nearest held commit would close that, at the cost of one `rev-list` per tip,
   when somebody measures a repository where it matters.
-- **A commit that changed nothing** maps to its parent's revision and is kept
+- ~~**A commit that changed nothing** maps to its parent's revision and is kept
   out of the record, since a record naming two commits for one revision would
   answer the reverse question two ways. It is re-read on every import and
   folded into its parent again, which is cheap and slightly untidy; and a new
@@ -256,7 +256,9 @@ travels with `cp -r`.
   place, so the import asks git for its parents and walks the first-parent
   line until it reaches one it can. That works and is a second question git
   did not need to be asked; recording the empty commit against its parent's
-  revision in a form that does not disturb the reverse lookup would remove it.
+  revision in a form that does not disturb the reverse lookup would remove it.~~
+  [0018](0018-what-git-has-comes-back-as-git-had-it.md): it is a
+  revision of its own. A store converted before that still answers this way.
 - ~~**A branch git deleted is reported on every import** until the bookmark is
   removed, since the record keeps the line that would otherwise let a write
   recreate the branch. Noisy rather than wrong, and gone the day historica's

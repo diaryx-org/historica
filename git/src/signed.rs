@@ -65,25 +65,7 @@ pub struct Shelf(BTreeMap<RevisionId, BTreeMap<RevisionId, PathBuf>>);
 impl Shelf {
     /// List what is filed in the store at `store`, which may be nothing.
     pub fn read(store: &Path) -> io::Result<Self> {
-        let mut shelf = Self::default();
-        let entries = match fs::read_dir(store.join(DIRECTORY)) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(shelf),
-            Err(error) => return Err(error),
-        };
-        for entry in entries {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some((revision, id)) = name.to_str().and_then(named) else {
-                continue;
-            };
-            shelf
-                .0
-                .entry(revision)
-                .or_default()
-                .insert(id, entry.path());
-        }
-        Ok(shelf)
+        listed(store, SUFFIX).map(Self)
     }
 
     /// The signatures filed for `revision`, lowest file digest first.
@@ -109,9 +91,32 @@ impl Shelf {
     }
 }
 
+/// Every file in [`DIRECTORY`] whose name ends in `suffix`, by the revision
+/// and then the file digest its name states.
+pub(crate) fn listed(
+    store: &Path,
+    suffix: &str,
+) -> io::Result<BTreeMap<RevisionId, BTreeMap<RevisionId, PathBuf>>> {
+    let mut found: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+    let entries = match fs::read_dir(store.join(DIRECTORY)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(found),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((revision, id)) = name.to_str().and_then(|name| named(name, suffix)) else {
+            continue;
+        };
+        found.entry(revision).or_default().insert(id, entry.path());
+    }
+    Ok(found)
+}
+
 /// The revision and the file digest a name states.
-fn named(name: &str) -> Option<(RevisionId, RevisionId)> {
-    let (revision, id) = name.strip_suffix(SUFFIX)?.split_once('.')?;
+fn named(name: &str, suffix: &str) -> Option<(RevisionId, RevisionId)> {
+    let (revision, id) = name.strip_suffix(suffix)?.split_once('.')?;
     Some((revision.parse().ok()?, id.parse().ok()?))
 }
 
@@ -162,10 +167,6 @@ fn render(revision: &RevisionId, over: &RevisionId, signature: &Signature) -> Op
 }
 
 /// File `signature`, made over the commit `over` names, for `revision`.
-///
-/// Written at the store's root and renamed into place, so that a file here is
-/// whole or absent, and an `export` running meanwhile carries no half of one:
-/// what is loose at the root travels nowhere.
 pub fn write(
     store: &Path,
     revision: &RevisionId,
@@ -178,7 +179,19 @@ pub fn write(
             "a signature that is not what a file here can say",
         )
     })?;
-    let name = format!("{revision}.{}{SUFFIX}", digest(&bytes));
+    file(
+        store,
+        &format!("{revision}.{}{SUFFIX}", digest(&bytes)),
+        &bytes,
+    )
+}
+
+/// Put `bytes` in [`DIRECTORY`] under `name`.
+///
+/// Written at the store's root and renamed into place, so that a file here is
+/// whole or absent, and an `export` running meanwhile carries no half of one:
+/// what is loose at the root travels nowhere.
+pub(crate) fn file(store: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let directory = store.join(DIRECTORY);
     fs::create_dir_all(&directory)?;
     let beside = store.join(format!(".{name}.tmp"));

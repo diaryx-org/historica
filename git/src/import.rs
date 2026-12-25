@@ -37,7 +37,9 @@ use crate::identity::Identity;
 use crate::ignored;
 use crate::plumbing::{Pointed, Repository};
 use crate::remembered::{Commits, Left, Refs};
+use crate::signed;
 use crate::stream::{Change, Command, Commit, DataRef, Mark, Person, Reader};
+use crate::tagged::{self, Object, Tag};
 use crate::tree::{Tree, Trees};
 
 mod error;
@@ -56,9 +58,6 @@ pub struct Report {
     pub commits: usize,
     /// Revisions written to the store.
     pub revisions: usize,
-    /// Commits that changed nothing and are not a merge, which historica has
-    /// no revision for. Their descendants stand on their parent instead.
-    pub empty: usize,
     /// Commits the store already held, which were recognised and not
     /// converted again.
     pub held: usize,
@@ -176,8 +175,8 @@ pub fn from_repository(repository: &Path, folder: &Path) -> Result<Report, Error
         "--reference-excluded-parents".to_owned(),
         // An annotated tag on a commit the store already holds is excluded
         // with it, and git refuses the whole export over the tag rather than
-        // leave it out. Nothing is lost by leaving it out: an annotated tag
-        // does not cross, and git's refs, not the stream, are what count it.
+        // leave it out. Nothing is lost by leaving it out: a tag is read from
+        // git's refs and git's objects, not from the stream.
         "--tag-of-filtered-object=drop".to_owned(),
     ]);
     for pointed in current.values() {
@@ -258,7 +257,11 @@ pub fn from_repository(repository: &Path, folder: &Path) -> Result<Report, Error
         .is_some_and(|head| converted.agreed.contains_key(head));
     let mut left = converted.known.refs.to_map();
     for (reference, oid) in converted.agreed {
-        let made = converted.known.refs.made(&reference);
+        // A tag at another object than a write left it at is one somebody made
+        // again in git, and is theirs from here on.
+        let made = converted.known.refs.made(&reference)
+            && (!reference.starts_with("refs/tags/")
+                || converted.known.refs.left(&reference) == Some(oid.as_str()));
         left.insert(reference, Left { oid, made });
     }
     // A branch whose bookmark went with it leaves the record too: the line
@@ -348,13 +351,10 @@ struct Asked {
 struct Converted {
     report: Report,
     known: Known,
-    /// Every commit recorded this time, and the revision it became. Not the
-    /// commits that changed nothing: those became their parent, and a record
-    /// naming two commits for one revision would answer the reverse question
-    /// two ways.
+    /// Every commit recorded this time, and the revision it became.
     recorded: BTreeMap<String, RevisionId>,
-    /// Every ref whose bookmark now says what git says, and the commit both
-    /// point at.
+    /// Every ref whose bookmark now says what git says, and the object git
+    /// has it at.
     agreed: BTreeMap<String, String>,
     /// Every branch git deleted whose bookmark went with it, so that the
     /// record stops holding the line that kept it.
@@ -451,6 +451,7 @@ fn convert<R: BufRead>(
         signatures: 0,
         encodings: 0,
         tags: 0,
+        tagged: BTreeMap::new(),
         refs: BTreeMap::new(),
         ref_oids: BTreeMap::new(),
         agreed: BTreeMap::new(),
@@ -507,12 +508,12 @@ fn convert<R: BufRead>(
             (Command::Commit(commit), Some(tree), Some(parent)) => {
                 conversion.commit(store, commit, tree, parent)?;
             }
-            // An annotated tag is an object with a tagger and a message of its
-            // own, and historica has nowhere for either. Its `from` is not
-            // followed into a bookmark, because a bookmark would say the tag
-            // crossed when what crossed is where it pointed. Counted here only
-            // where the stream is the sole account of the refs; where git is
-            // asked, git's answer counts them once.
+            // An annotated tag crosses as the object git has (decision 0018),
+            // and a stream only describes one: `--signed-tags=strip` has taken
+            // the signature out, and the object ID is the commit's as rewritten.
+            // Its `from` is not followed into a bookmark, because a bookmark
+            // alone would say the tag was a lightweight one. Counted here only
+            // where the stream is the sole account of the refs.
             (Command::Tag(_), _, _) if asked.is_none() => conversion.tags += 1,
             (Command::Reset(reset), _, _) => conversion.moved(reset),
             _ => {}
@@ -524,12 +525,18 @@ fn convert<R: BufRead>(
     // otherwise.
     if let Some(Asked { current, stayed }) = asked {
         conversion.refs.clear();
+        let mut tags = annotated(repository, &current)?;
         for (reference, pointed) in current {
             if pointed.annotated {
-                if reference.starts_with("refs/tags/") {
+                let Some(tag) = tags.remove(&reference) else {
+                    continue;
+                };
+                // On a tree or a blob, there is no revision for it to be on.
+                if tag.commit().is_none() {
                     conversion.tags += 1;
+                    continue;
                 }
-                continue;
+                conversion.tagged.insert(reference.clone(), tag);
             }
             // Neither a branch nor a tag was asked of the export, so its
             // commit is not dangling: it was never meant to arrive. It is
@@ -556,7 +563,7 @@ fn convert<R: BufRead>(
                 Some(revision) => {
                     conversion
                         .ref_oids
-                        .insert(reference.clone(), pointed.commit);
+                        .insert(reference.clone(), pointed.object);
                     conversion.refs.insert(reference, revision);
                 }
                 None => conversion.dangling += 1,
@@ -594,6 +601,46 @@ fn convert<R: BufRead>(
     })
 }
 
+/// Every ref under `refs/tags/` that names a tag object, with the object, and
+/// the one that is on where it is on another tag.
+fn annotated(
+    repository: Option<&Repository>,
+    current: &BTreeMap<String, Pointed>,
+) -> Result<BTreeMap<String, Tag>, Error> {
+    let Some(repository) = repository else {
+        return Ok(BTreeMap::new());
+    };
+    let mut found = BTreeMap::new();
+    let mut wanted: Vec<(String, String)> = current
+        .iter()
+        .filter(|(reference, pointed)| pointed.annotated && reference.starts_with("refs/tags/"))
+        .map(|(reference, pointed)| (reference.clone(), pointed.object.clone()))
+        .collect();
+    // One question to git for each depth, and there is nearly always one.
+    while !wanted.is_empty() {
+        let oids: Vec<&str> = wanted.iter().map(|(_, oid)| oid.as_str()).collect();
+        let objects = repository.tags_bytes(&oids)?;
+        let mut beneath = Vec::new();
+        for ((reference, oid), bytes) in wanted.into_iter().zip(objects) {
+            let object = Object { oid, bytes };
+            if let Some((on, "tag")) = object.on() {
+                beneath.push((reference.clone(), on.to_owned()));
+            }
+            let name = reference["refs/tags/".len()..].to_owned();
+            found
+                .entry(reference)
+                .or_insert(Tag {
+                    name,
+                    objects: Vec::new(),
+                })
+                .objects
+                .push(object);
+        }
+        wanted = beneath;
+    }
+    Ok(found)
+}
+
 /// One conversion in progress.
 struct Conversion<'a> {
     /// The repository, where there is one to ask questions of.
@@ -617,12 +664,15 @@ struct Conversion<'a> {
     committers: usize,
     signatures: usize,
     encodings: usize,
+    /// Annotated tags that did not cross.
     tags: usize,
+    /// Annotated tags that do, by ref.
+    tagged: BTreeMap<String, Tag>,
     /// Where each ref of the stream ended up, played forward exactly as the
     /// stream moves them: a `commit` moves the ref it names, and a `reset`
     /// moves the ref it names to wherever it says.
     refs: BTreeMap<String, RevisionId>,
-    /// The commit each of git's refs points at, where git was asked.
+    /// The object each of git's refs names, where git was asked.
     ref_oids: BTreeMap<String, String>,
     /// Every ref whose bookmark now says what git says.
     agreed: BTreeMap<String, String>,
@@ -748,12 +798,18 @@ impl Conversion<'_> {
         if commit.encoding.is_some() {
             self.encodings += 1;
         }
+        // A message historica would refuse, or would hold as other bytes than
+        // git has, is recorded readable and carried exact.
+        let message = carried::plain(&commit.message);
+        if message.as_bytes() != commit.message {
+            extensions.insert(carried::MESSAGE.to_owned(), carried::spell(&commit.message));
+        }
 
         let mut recording = Recording {
             parents,
             author: spell(author),
             when: when(author)?,
-            message: String::from_utf8_lossy(&commit.message).into_owned(),
+            message,
             moves,
             at,
             accepted: Default::default(),
@@ -792,14 +848,16 @@ impl Conversion<'_> {
                 .collect()
         };
 
-        let mut outcome = record::record(store, &working, &recording, &mut identity);
+        // A commit that changed nothing still happened, and what stands on it
+        // names it, so it is a revision that states no file.
+        let mut outcome = record::record_even_unchanged(store, &working, &recording, &mut identity);
         // Two branches that each wrote a file of bytes leave a merge that
         // has to say which it keeps, and git's tree already said: the folder
         // holds what the merge commit holds. Asked after the refusal rather
         // than surveyed before, since only a merge of bytes is ever refused.
         if let Err(record::RecordError::UnacceptedAttachments { paths }) = &outcome {
             recording.accepted = paths.iter().cloned().collect();
-            outcome = record::record(store, &working, &recording, &mut identity);
+            outcome = record::record_even_unchanged(store, &working, &recording, &mut identity);
         }
         match outcome {
             Ok(recorded) => {
@@ -811,16 +869,6 @@ impl Conversion<'_> {
                 }
                 self.landed(commit, &reference, &oid, recorded.revision, true);
             }
-            // A commit that changed nothing and joins nothing is not a
-            // revision historica can write — `record` says so rather than
-            // writing an empty one. Its descendants stand on its parent, so
-            // the shape of the history is kept even though the commit is not.
-            Err(record::RecordError::NothingToRecord) => {
-                self.report.empty += 1;
-                if let Some(parent) = recording.parents.first() {
-                    self.landed(commit, &reference, &oid, *parent, false);
-                }
-            }
             Err(other) => return Err(Error::Record(Box::new(other))),
         }
         Ok(())
@@ -828,7 +876,7 @@ impl Conversion<'_> {
 
     /// Note where a commit landed, by every name the rest of the stream or
     /// git might use for it — and, where it was recorded rather than
-    /// recognised or folded into its parent, for the repository's record.
+    /// recognised, for the repository's record.
     fn landed(
         &mut self,
         commit: &Commit,
@@ -947,6 +995,12 @@ impl Conversion<'_> {
 
             if let (Ok(_), Some(oid)) = (&outcome, self.ref_oids.get(&reference)) {
                 self.agreed.insert(reference.clone(), oid.clone());
+                // The object beside the bookmark, and only where the bookmark
+                // says where it is: a write asks for one by the other.
+                if let Some(tag) = self.tagged.get(&reference) {
+                    tagged::write(store.root(), &revision, tag)
+                        .map_err(|error| Error::io(store.root().join(signed::DIRECTORY), error))?;
+                }
             }
             match outcome {
                 Ok(Named::New) => self.report.bookmarks.push(name),
@@ -1075,9 +1129,9 @@ impl Conversion<'_> {
                 // because the store already holds it.
                 DataRef::Oid(oid) => self.named(oid)?,
             };
-            // An empty commit maps to its own parent, so a merge of a branch
-            // that ended in one can name the same revision twice. historica
-            // takes a set of parents, not a list.
+            // Two commits are one revision where an older store folded one that
+            // changed nothing into its parent ([`Conversion::named`]), and a
+            // merge can name both. historica takes a set of parents, not a list.
             if !parents.contains(&revision) {
                 parents.push(revision);
             }
@@ -1088,8 +1142,8 @@ impl Conversion<'_> {
     /// The revision a commit the export left out already is.
     ///
     /// Usually the record or the store answers at once. The exception is a
-    /// commit that changed nothing: it was folded into its parent when it was
-    /// read and kept out of the record, so a new branch grown from it names a
+    /// commit that changed nothing, in a store converted before decision 0018:
+    /// it was folded into its parent, so a new branch grown from it names a
     /// commit neither side can place. Its tree is its parent's, so its
     /// revision is its parent's too, and git is asked for the parent — up the
     /// first-parent line, as many times as it takes.
@@ -1178,16 +1232,13 @@ impl Conversion<'_> {
         if self.tags > 0 {
             let tags = self.tags;
             self.report.note(if tags == 1 {
-                "one annotated tag did not cross; it is an object with a tagger \
-                 and a message of its own, and historica has nowhere for either — \
-                 a lightweight tag, which is only a pointer, crosses as a bookmark"
+                "one annotated tag did not cross; the ones that do are on a commit, \
+                 and read from the repository that has them"
                     .to_owned()
             } else {
                 format!(
-                    "{tags} annotated tags did not cross; each is an object with a \
-                     tagger and a message of its own, and historica has nowhere for \
-                     either — a lightweight tag, which is only a pointer, crosses \
-                     as a bookmark"
+                    "{tags} annotated tags did not cross; the ones that do are on a \
+                     commit, and read from the repository that has them"
                 )
             });
         }
@@ -1268,21 +1319,6 @@ impl Conversion<'_> {
                 "{dangling} refs named something this stream did not carry, and \
                  nothing names them now"
             ));
-        }
-        if self.report.empty > 0 {
-            let empty = self.report.empty;
-            self.report.note(if empty == 1 {
-                "one commit changed nothing and was not a merge; historica writes \
-                 no revision for one, and what stood on it now stands on what it \
-                 stood on"
-                    .to_owned()
-            } else {
-                format!(
-                    "{empty} commits changed nothing and were not merges; historica \
-                     writes no revision for one, and what stood on them now stands \
-                     on what they stood on"
-                )
-            });
         }
         self.report
     }

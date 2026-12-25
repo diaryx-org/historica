@@ -1,10 +1,11 @@
 //! The git facts historica has no word for, carried across as headers.
 //!
 //! A commit is a function of the revision it came from (decision 0004), except
-//! for three facts: a committer distinct from the author, a signature, and the
-//! order of a merge's parents (decision 0012). All three are in the commit's
-//! own bytes, so a revision that cannot state them cannot be written back as
-//! the commit it came from.
+//! for four facts: a committer distinct from the author, a signature, the
+//! order of a merge's parents (decision 0012), and a message historica cannot
+//! hold as it stands (decision 0018). All of them are in the commit's own
+//! bytes, so a revision that cannot state them cannot be written back as the
+//! commit it came from.
 //!
 //! Historica's decisions 0065 and 0070 give them a place: a key with a dot in
 //! it is another tool's vocabulary, parsed, hashed with everything else, never
@@ -42,6 +43,20 @@ pub const SIGNATURE_KIND: &str = "git.signature-kind";
 /// rather than by digest, because a change survives the amendment or the carry
 /// that gives a parent a new digest. Decision 0012.
 pub const PARENTS: &str = "git.parents";
+
+/// The message's own bytes, where [`plain`] is not the same message.
+///
+/// Decision 0018. Historica's messages are UTF-8 with no carriage return in
+/// them, and git's are any bytes at all.
+pub const MESSAGE: &str = "git.message";
+
+/// A commit's message as a revision can hold it: read as UTF-8, with every
+/// line ended by a line feed.
+pub fn plain(message: &[u8]) -> String {
+    String::from_utf8_lossy(message)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+}
 
 /// Change IDs as one header value, single-spaced.
 ///
@@ -335,6 +350,13 @@ mod tests {
         assert_eq!(read.name, b"  padded", "the trailing space is what goes");
         assert_eq!(read.email, padded.email);
         assert_eq!(read.seconds, padded.seconds);
+    }
+
+    #[test]
+    fn a_plain_message_holds_no_carriage_return_and_no_stray_bytes() {
+        assert_eq!(plain(b"One\r\n\r\ntwo\rthree\n"), "One\n\ntwo\nthree\n");
+        assert_eq!(plain(b"Caf\xe9"), "Caf\u{fffd}");
+        assert_eq!(plain("Café\n".as_bytes()), "Café\n");
     }
 
     fn change(byte: u8) -> ChangeId {

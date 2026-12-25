@@ -17,7 +17,7 @@ store is written out as a git repository.
 
 ```console
 $ historica-git import ~/Code/some-repo ~/Code/some-repo-as-historica
-read 6 commits, recorded 5 revisions in /Users/adam/Code/some-repo-as-historica/history
+read 6 commits, recorded 6 revisions in /Users/adam/Code/some-repo-as-historica/history
 
 bookmarks:
   - main
@@ -27,12 +27,9 @@ what did not cross:
   - 6 commits name a committer other than their author; historica records one
     person, so the author is the revision's and the committer is a
     `git.committer` header beside it
-  - one annotated tag did not cross; it is an object with a tagger and a
-    message of its own, and historica has nowhere for either — a lightweight
-    tag, which is only a pointer, crosses as a bookmark
 
 $ historica-git write ~/Code/some-repo-as-historica ~/Code/some-repo-again
-read 5 revisions, wrote 5 commits in /Users/adam/Code/some-repo-again
+read 6 revisions, wrote 6 commits in /Users/adam/Code/some-repo-again
 
 refs:
   - refs/heads/main
@@ -87,9 +84,16 @@ A branch whose name has structure in it — `feat/presync-hook`, and every branc
 Claude Code creates — crosses as itself, since historica's decision 0071 makes a
 bookmark's name its path below `names/`.
 
-What still does not cross is a message encoding, a submodule, and an annotated
-tag, which is an object with a tagger and a message rather than a pointer. Each
-is reported rather than dropped quietly.
+An annotated tag is a bookmark too, and the tag object, signature and all, is
+filed beside the revision it is on, under `history/claims/git/`. A message
+historica cannot hold, such as one whose lines end in CRLF, is recorded
+readable and carried exact in a `git.message` header. A commit that changed no
+file is a revision like any other.
+[Decision 0018](docs/decisions/0018-what-git-has-comes-back-as-git-had-it.md)
+is all three.
+
+What still does not cross is a message encoding, a submodule, and a tag on a
+tree or a blob. Each is reported rather than dropped quietly.
 
 Both conversions can be run again onto what they made before —
 [decision 0007](docs/decisions/0007-a-conversion-onto-what-it-made-before.md).

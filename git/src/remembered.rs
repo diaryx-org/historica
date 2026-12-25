@@ -117,7 +117,7 @@ impl Commits {
 /// this tool is the one that put it there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Left {
-    /// The commit the ref pointed at.
+    /// The object the ref named: a commit, or an annotated tag.
     pub oid: String,
     /// Whether a write of this tool's created or moved the ref — as opposed to
     /// an import finding git and the store already in agreement about a ref

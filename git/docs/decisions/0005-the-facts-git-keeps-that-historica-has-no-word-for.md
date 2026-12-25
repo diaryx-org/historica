@@ -92,14 +92,18 @@ of the ones anybody would want to drive git with.
   model gained `gpgsig`, both ways, which the reader and the writer are held to
   as one rule like everything else there.
 - The uncarried set from this end is now the encoding, a submodule, and an
-  annotated tag. None of the three is a header that would fix it.
+  annotated tag. None of the three is a header that would fix it. *Amended:*
+  [0018](0018-what-git-has-comes-back-as-git-had-it.md) carries an
+  annotated tag on a commit, as a file and not a header.
 - A conversion of a store that has been amended since it was imported writes
   commits that are honestly unsigned rather than dishonestly signed, and the
   count is in the report.
 
 ## Deferred
 
-- **The encoding**, above, and with it what a non-UTF-8 message is.
+- **The encoding**, above. ~~And with it what a non-UTF-8 message is.~~
+  [0018](0018-what-git-has-comes-back-as-git-had-it.md) carries such a
+  message exact, in a header beside the readable one.
 - **Whether `gpgsig` and `encoding` are written in the order git writes them**
   when a commit carries both. The corpus has no such commit and neither has any
   repository this has been pointed at, so the order here is the observed one for
